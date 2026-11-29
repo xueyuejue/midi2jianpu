@@ -446,6 +446,13 @@ std::string droppedLyricNote(const MidiData& data);
 // 默认 true 让旧调用点（只读体检、不改开关）行为不变。
 std::string midiLyricHint(const MidiData& data, int selectedTrack, bool useMidiLyrics = true);
 
+// 外部歌词真正采用时的一句话：「外部歌词优先，MIDI 内置歌词已让位」。
+// CLI 与网页 lyric_info 共用同一句，避免命令行说了让位、网页却把
+// midi_lyric_info 的「自带 N 个音节」与「按 LRC 解析 N 字」并列却不解释
+// 谁生效。传进来的 data 必须已经按 useMidiLyrics 开关清过 midiLyrics：
+// 关掉内置歌词时不能再声称有词让位。没有内置歌词时返回空串。
+std::string externalLyricYieldHint(const MidiData& data);
+
 // 按精确 tick 对齐：一批音节吸附到 [tick, spanEnd) 内真实存在的旋律音头，
 // 单音节批次就覆盖整段（这正是一字多音），多字批次在段内均分。
 LyricAssignment assignMidiLyrics(const MidiData& data, int mainTrack);

@@ -833,8 +833,9 @@ int main(int argc, char** argv) {
         }
         if (!lyricLines.empty()) {
             lyricPtr = &lyricLines;
-            if (!data.midiLyrics.empty())
-                std::cout << "外部歌词优先，MIDI 内置歌词已让位\n";
+            // 与网页 lyric_info 共用同一句让位说明，CLI 输出逐字不变。
+            const std::string yieldHint = m2j::externalLyricYieldHint(data);
+            if (!yieldHint.empty()) std::cout << yieldHint << "\n";
         }
     }
 

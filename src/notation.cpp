@@ -3841,6 +3841,15 @@ std::string droppedLyricNote(const MidiData& data) {
            std::to_string(pick.droppedSyllables) + " 个音节已忽略";
 }
 
+std::string externalLyricYieldHint(const MidiData& data) {
+    // 这句话只在「外部歌词真的被采用、而文件本来带词」时成立。调用方
+    // （CLI 读完 --lyrics、网页 lyric_info）都必须先按各自的关内置歌词
+    // 开关清过 midiLyrics：清掉后本函数返回空串，不会白说一句让位。
+    // 两处共用同一份字面文案，日后改口不必分别记着改 CLI 和网页。
+    if (data.midiLyrics.empty()) return std::string();
+    return "外部歌词优先，MIDI 内置歌词已让位";
+}
+
 std::string emptyTrackHint(const MidiData& data, int track) {
     const std::vector<TrackSummary> tracks = trackSummaries(data);
     const TrackSummary* mine = nullptr;

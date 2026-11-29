@@ -4469,6 +4469,40 @@ if (existsSync(twoLyrics76)) {
   check(count(xml, '<type>16th</type><dot/>') === 0,
     'WASM MusicXML 第一组不再写成附点十六分');
 }
+// ---- 117. v1.191.0 外部歌词覆盖内置歌词：网页体检必须说清谁让位 ----
+// CLI 在 src/main.cpp 说明「外部歌词优先，MIDI 内置歌词已让位」，网页此前
+// 把 midi_lyric_info 的「自带 5 个歌词音节」与 lyric_info 的「按 LRC 解析」
+// 并列显示却不解释哪份词真正上了谱。这里锁住两处口径与关开关后的说法。
+{
+  const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'karaoke.mid')));
+  const lrc = readFileSync(path.join(FIXTURES, 'enhanced.lrc'), 'utf8');
+  const p = mod._malloc(midi.length);
+  mod.HEAPU8.set(midi, p);
+  const n = mod.lengthBytesUTF8(lrc) + 1;
+  const lp = mod._malloc(n);
+  mod.stringToUTF8(lrc, lp, n);
+  mod._midi2jianpu_set_track(-1);
+  mod._midi2jianpu_set_use_midi_lyrics(1);
+  const info = mod.UTF8ToString(mod._midi2jianpu_lyric_info(p, midi.length, lp)) || '';
+  const builtin = mod.UTF8ToString(mod._midi2jianpu_midi_lyric_info(p, midi.length)) || '';
+  check(info.includes('外部歌词优先，MIDI 内置歌词已让位'),
+    'lyric_info 与 CLI 同口径说明内置歌词已让位', info);
+  check(builtin.includes('自带 5 个歌词音节') && builtin.includes('轨 1'),
+    '文件提示仍如实报出内置歌词在哪条轨', builtin);
+
+  mod._midi2jianpu_set_use_midi_lyrics(0);
+  const infoOff = mod.UTF8ToString(mod._midi2jianpu_lyric_info(p, midi.length, lp)) || '';
+  const builtinOff = mod.UTF8ToString(mod._midi2jianpu_midi_lyric_info(p, midi.length)) || '';
+  check(!infoOff.includes('已让位') && builtinOff.includes('已忽略 MIDI 内置歌词'),
+    '关掉内置歌词后不再声称有词让位', infoOff + ' | ' + builtinOff);
+  mod._midi2jianpu_set_use_midi_lyrics(1);
+
+  const empty = mod._malloc(1);
+  mod.stringToUTF8('', empty, 1);
+  const infoEmpty = mod.UTF8ToString(mod._midi2jianpu_lyric_info(p, midi.length, empty)) || '';
+  check(infoEmpty === '', '没贴歌词时 lyric_info 不凭空说让位', infoEmpty);
+  mod._free(empty); mod._free(lp); mod._free(p);
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

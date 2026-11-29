@@ -11958,6 +11958,25 @@ int main() {
               "HTML 仍是两组三连音标记（三端同源）");
     }
 
+    std::cout << "\n测试 v1.191.0：外部歌词让位提示 CLI/网页共用同一句\n";
+    {
+        MidiData d;
+        d.division = 480;
+        LyricEvent evIn;
+        evIn.tick = 0; evIn.text = "内置"; evIn.track = 1;
+        d.midiLyrics.push_back(evIn);
+        const std::string phrase = "外部歌词优先，MIDI 内置歌词已让位";
+        check(externalLyricYieldHint(d) == phrase,
+              "文件带内置歌词时给出让位说明（与 CLI 逐字相同）");
+        MidiData off = d;
+        off.midiLyrics.clear();   // 模拟 --no-midi-lyrics / 网页关内置歌词
+        check(externalLyricYieldHint(off).empty(),
+              "关掉内置歌词后不再声称有词让位");
+        MidiData none;
+        check(externalLyricYieldHint(none).empty(),
+              "文件本来无词时不说让位");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

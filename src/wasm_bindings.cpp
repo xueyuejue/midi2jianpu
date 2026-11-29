@@ -578,6 +578,21 @@ const char* midi2jianpu_lyric_info(const uint8_t* midiData, int size,
     size_t dropped = 0;
     const std::vector<m2j::LyricLine> lines = parseLyricsAuto(text, data, &dropped);
 
+    // CLI 在外部歌词真正采用时会说「MIDI 内置歌词已让位」，网页此前把
+    // midi_lyric_info 的「此文件自带 N 个歌词音节」与这里的「按 LRC 解析
+    // N 字」并列显示，却不说哪份词真正上了谱——用户以为两份词都生效。
+    // 与 CLI 共用同一句提示、同一个条件（applyRenderPipeline 已按开关
+    // 清过 midiLyrics，关掉内置歌词时不会再多说一句）。lines 而非 chars
+    // 作条件也和 CLI 的 `!lyricLines.empty()` 对齐：解析出行但一个字都
+    // 挂不上时，CLI 仍然说让位，网页也不能沉默。
+    const std::string yieldHint = lines.empty()
+        ? std::string() : m2j::externalLyricYieldHint(data);
+    auto appendYieldHint = [&]() {
+        if (yieldHint.empty()) return;
+        if (!g_result.empty()) g_result += "；";
+        g_result += yieldHint;
+    };
+
     // 数「字」而不是数行：JSON 歌词每个字自成一行，数行对用户没有意义；
     // 按 UTF-8 首字节计数，与谱面上真正印出来的字数一致。
     size_t chars = 0;
@@ -599,6 +614,7 @@ const char* midi2jianpu_lyric_info(const uint8_t* midiData, int size,
             ? std::to_string(dropped) + " " + unit +
               "全部被忽略（数值超出谱面时间轴范围，或歌词条目格式错误）"
             : std::string("未识别出歌词行（LRC 要 [mm:ss.xx]，JSON 要 start_beat + text）");
+        appendYieldHint();
         return g_result.c_str();
     }
     g_result += std::string("按 ") + (isLrc ? "LRC" : "JSON") + " 解析 " +
@@ -629,6 +645,7 @@ const char* midi2jianpu_lyric_info(const uint8_t* midiData, int size,
         }
         if (!missing.empty()) g_result += "（" + missing + "）";
     }
+    appendYieldHint();
     return g_result.c_str();
 }
 

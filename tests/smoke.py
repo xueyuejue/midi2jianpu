@@ -6907,6 +6907,20 @@ def main():
           "HTML 两组三连音标记，与文本/XML 同源",
           str(html_pt.count("class='trip'")))
 
+    group("[167] v1.191.0 外部歌词让位说明 CLI 与网页同源")
+    kar = os.path.join(FIXTURES, "karaoke.mid")
+    enh = os.path.join(FIXTURES, "enhanced.lrc")
+    phrase = "外部歌词优先，MIDI 内置歌词已让位"
+    rc_y, out_y, err_y = run(exe, kar, "--lyrics", enh)
+    rc_n, out_n, _ = run(exe, kar)
+    rc_off, out_off, _ = run(exe, kar, "--no-midi-lyrics", "--lyrics", enh)
+    check(rc_y == 0 and phrase in out_y,
+          "CLI 外部歌词覆盖内置歌词时逐字说明让位", (out_y or err_y)[-240:])
+    check(rc_n == 0 and phrase not in out_n,
+          "不贴外部歌词时不说让位", out_n[:200])
+    check(rc_off == 0 and phrase not in out_off and "已忽略 MIDI 内置歌词" in out_off,
+          "关掉内置歌词后不再声称有词让位", out_off[:240])
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")
