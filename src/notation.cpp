@@ -4452,6 +4452,15 @@ ExpressionMap::ExpressionMap(const MidiData& data) {
                 if (prevRaw <= 0 || prevRaw >= div / 8) continue;   // 前导音必须极短
                 if (curRaw < div / 4) continue;                    // 主音必须够长
                 if (curRaw < 4 * prevRaw) continue;                // 短前长后
+                // 倚音必须「在」主音之前，且那一刻只有它自己：
+                //   同 tick 的一短一长是和弦成员（导出器把 note-off 与下一颗
+                //   note-on 写成同一 tick 时也会留下极短音），三个输出层碰到
+                //   倚音是「整组同 tick 音一起跳过」，判成倚音就把同 tick 的长音
+                //   一起删掉——整小节变空、--verify 还报自检通过。
+                //   同 tick 上另有一颗音时同理：跳过整组会连那颗一起吞掉。
+                // 显式排除这两种情况，倚音位永远只剩它自己，整组跳过才是安全的。
+                if (cur->startTicks <= prev->startTicks) continue;
+                if (i >= 2 && chv[i - 2]->startTicks == prev->startTicks) continue;
                 const long gap = cur->startTicks - (prev->startTicks + prevRaw);
                 if (gap < -div / 8 || gap > div / 16) continue;    // 紧贴主音头部
                 graceNotes_.insert({prev->startTicks, prev->channel});

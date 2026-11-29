@@ -289,6 +289,7 @@ struct PrintedBar {
 struct PrintedTrack {
     long noteCount = -1;          // 小标题里写的「N 音符」
     int voiceTag = 0;             // 小标题里的「· 声部k」（0 = 没有这个后缀）
+    std::string header;           // 小标题原文（报告里指认空行用）
     std::vector<PrintedBar> bars;
 };
 
@@ -317,6 +318,7 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             PrintedTrack pt;
             pt.noteCount = ncount;
             pt.voiceTag = vtag;
+            pt.header = line;
             tracks.push_back(pt);
             sawHeader = true;
             continue;
@@ -348,6 +350,22 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             if (pb.text.empty() && !pb.ok) continue;    // 纯空白段
             tracks.back().bars.push_back(pb);
         }
+    }
+
+    // 1b) 整行印出 0 个音的谱行
+    //
+    // 小标题写着「N 音符」，行里却一个小节都认不出来（只有 ` |`）。这种输出
+    // 会让下面的拍数核对因为「0 个可判小节」整行跳过，报告只剩一句「本次未做
+    // 拍数核对」——谱面明明是空的，自检却说不出问题。v1.194.0 修的同 tick 倚音
+    // 误判（整组音被当倚音连锅端）就是这样一份空谱拿到了「自检通过」。
+    // 判据保守：只要有一个小节认得出（含整节休止 `0`）就不算空，绝不误伤。
+    for (const auto& t : tracks) {
+        if (t.noteCount < 1) continue;
+        bool anyTone = false;
+        for (const auto& b : t.bars) {
+            if (b.ok || !b.text.empty()) { anyTone = true; break; }
+        }
+        if (!anyTone) r.emptyLines.push_back(t.header);
     }
 
     // 2) 逐行逐小节对
@@ -792,6 +810,15 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
                  + fmtBeats(it.printed) + " 拍 / 拍号应 " + fmtBeats(it.want)
                  + " 拍：`" + it.text + "`";
         }
+    }
+    // 空行单独说：一拍都没印出来的谱行，与「某小节少印几拍」是两回事，
+    // 混在同一句里会让人以为只是排版差了几拍。
+    if (!r.emptyLines.empty()) {
+        std::string part = pfx + "文本谱有 " + std::to_string(r.emptyLines.size())
+            + " 行一个小节都没印出来（谱面是空的）：";
+        for (const auto& l : r.emptyLines)
+            part += "\n  [FAIL] 印出 0 个音：" + l;
+        out = r.issues.empty() ? part : (out + "\n" + part);
     }
     if (!r.approx.empty()) {
         out += "\n" + pfx + "提示：" + std::to_string(r.approx.size())

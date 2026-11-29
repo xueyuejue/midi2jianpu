@@ -2199,6 +2199,62 @@ int main() {
               "通道 1 的短音流未被误判成倚音（阈值与隔离双重保险）");
     }
 
+    // ---- 同 tick 的极短音不是倚音（v1.194.0）----
+    //
+    // 一短一长同时起音在 MIDI 里很常见（和弦里有一颗被瞬间放掉、导出器把
+    // note-off 写成和下一颗 note-on 同 tick）。旧判据只看「前一音极短 + 后一音
+    // 够长 + 尾部紧贴主音头部」，同 tick 时 gap = -prevRaw 也落在容差里，于是
+    // 短音被判成倚音；而文本 / HTML / MusicXML 遇到倚音是「把整组同 tick 的
+    // 音一起跳过」，同 tick 的长音跟着消失，整小节变空，--verify 还报自检通过。
+    {
+        std::cout << "\n测试同 tick 的极短音不判倚音（v1.194.0）\n";
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.trackNames[0] = "Mel";
+        auto add = [&](long t, long dur, int p, int ch, int trk) {
+            NoteEvent n;
+            n.startTicks = t; n.durationTicks = dur; n.rawDurationTicks = dur;
+            n.pitch = p; n.track = trk; n.channel = ch; n.velocity = 90;
+            d.notes.push_back(n);
+        };
+        add(0, 55, 65, 0, 0);        // 极短 F4，与 G4 同一个音头
+        add(0, 1920, 67, 0, 0);      // 同 tick 长音 G4
+        add(1920, 1920, 69, 0, 0);   // 下一小节 A4
+
+        ExpressionMap e(d);
+        check(!e.isGraceNote(0, 0), "同 tick 的极短音不再判成倚音");
+        check(!e.noteAt(0, 0).hasGrace() && !e.noteAt(1920, 0).hasGrace(),
+              "同 tick 的两颗音都不挂倚音标记");
+
+        // 谱面必须把长音留在第 1 小节（旧版这里是整小节休止 `0 - - -`）
+        const std::string txt = formatJianpu(d, KeyEstimate{0, true});
+        const size_t bodyAt = txt.find("音符)");
+        const std::string body = bodyAt == std::string::npos ? txt
+                                                            : txt.substr(bodyAt);
+        check(body.find("0 - - -") == std::string::npos,
+              "第 1 小节不再退化成整小节休止，实际: " + body);
+        check(body.find("5") != std::string::npos,
+              "同 tick 的长音 G4 仍在谱面上，实际: " + body);
+
+        // 三颗音同 tick（两颗极短 + 稍后长音）：倚音还会不会顺手吞掉同 tick 的普通音
+        MidiData d2;
+        d2.division = 480;
+        d2.timeSig = TimeSignature{4, 2, true};
+        d2.trackNames[0] = "Mel";
+        auto add2 = [&](long t, long dur, int p) {
+            NoteEvent n;
+            n.startTicks = t; n.durationTicks = dur; n.rawDurationTicks = dur;
+            n.pitch = p; n.track = 0; n.channel = 0; n.velocity = 90;
+            d2.notes.push_back(n);
+        };
+        add2(0, 55, 65);
+        add2(0, 55, 66);
+        add2(20, 1920, 67);
+        ExpressionMap e2(d2);
+        check(!e2.isGraceNote(0, 0), "同 tick 上另有一颗音时也不判倚音");
+    }
+
     // ---- 真实曲目零回归：蝶衣碎雪（2 轨 / 无 marker / prog 0）-----
     // 这份基线曲不应出现任何乐器名与倚音，谱面与历史版本一致。
     {
@@ -10554,6 +10610,28 @@ int main() {
             const TextVerifyReport r = verifyTextScore(
                 score("8", {"1 2 3 4", "1 2 3"}), d, false);
             check(r.ok(), "末小节不满按惯例放行");
+        }
+        // 整条谱行一个小节都没印出来（v1.194.0）：
+        // 小标题写着 N 音符、行里只有 ` |`。旧版把这种行整行跳过，报告只剩
+        // 「没有可比对的小节，本次未做拍数核对」——谱面是空的，自检却说不出
+        // 问题。同 tick 倚音误判把整组音连锅端（v1.193.0 及以前）正是这样
+        // 拿到「自检通过」的。
+        {
+            MidiData d = makeSong(2, fourFour);
+            const TextVerifyReport r = verifyTextScore(score("8", {""}), d, false);
+            check(!r.ok() && r.emptyLines.size() == 1,
+                  "印出 0 个音的谱行必须报缺陷（旧版算通过）");
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(rep.find("一个小节都没印出来") != std::string::npos &&
+                      rep.find("每小节拍数守恒") == std::string::npos,
+                  "报告不再宣称拍数守恒，实际: " + rep);
+        }
+        // 整节休止 `0 - - -` 不是空行：认得出小节就不判空
+        {
+            MidiData d = makeSong(2, fourFour);
+            const TextVerifyReport r = verifyTextScore(
+                score("8", {"0 - - -", "1 2 3 4"}), d, false);
+            check(r.emptyLines.empty(), "整节休止的谱行不算空行");
         }
         // 记法覆盖：三连音 / 和弦 / 休止 / 八分 / 附点与十六分
         {

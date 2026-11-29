@@ -52,7 +52,12 @@ struct TextVerifyReport {
     // 因为成因完全不同，提示语也不同。
     std::vector<TextBarIssue> approxGrid;
 
-    bool ok() const { return issues.empty(); }
+    // 整行一个小节都没印出来（谱行小标题写着「N 音符」，行里却只有小节线）。
+    // 存小标题原文，报告里直接指认是哪一行。v1.194.0 之前这类输出能拿到
+    // 「本次未做拍数核对」的中性结论——谱面明明是空的，自检却说不出问题。
+    std::vector<std::string> emptyLines;
+
+    bool ok() const { return issues.empty() && emptyLines.empty(); }
 };
 
 // 体检一段文本简谱（含页眉与小标题，与写盘的那一份逐字相同）。

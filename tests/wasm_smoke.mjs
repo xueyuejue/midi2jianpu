@@ -4540,6 +4540,37 @@ if (existsSync(twoLyrics76)) {
   mod._midi2jianpu_set_track(-1);
   mod._free(p);
 }
+// ---- 119. v1.194.0 同 tick 的极短音不是倚音，网页也不许丢音 ----
+// 第 1 小节 tick 0 上是「极短 F4 + 4 拍 G4」。旧判据把 F4 当倚音，三个输出层
+// 都是「整组同 tick 音一起跳过」，G4 跟着消失，这一小节只剩 `0 - - -`。
+// 网页走的是同一条 C++ 渲染链，这里锁住它在 wasm 里的表现。
+{
+  const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'onset_grace.mid')));
+  const p = mod._malloc(midi.length);
+  mod.HEAPU8.set(midi, p);
+  mod._midi2jianpu_set_track(-1);
+  // 前面几组动过移调 / 宫音，这里复位到默认，否则唱名与 CLI 对不上。
+  mod._midi2jianpu_set_transpose(0);
+  mod._midi2jianpu_set_gong(-1, 99);
+  mod._midi2jianpu_set_use_pentatonic(1);
+  // 调号必须显式传「自动」（-1, 1）：这两个形参没有默认值，省略就等于
+  // 指定 C 小调，唱名会整体错位（第一次写这组时就踩到了）。
+  const txt = mod.UTF8ToString(mod._midi2jianpu_parse(p, midi.length, -1, 1)) || '';
+  check(!txt.includes('0 - - -'),
+    '网页文本谱第 1 小节不再退化成整小节休止（旧版丢音）', txt.slice(-260));
+  check(txt.includes('4%%') && txt.includes('5 - - -'),
+    '极短音与同 tick 长音都还在网页文本谱里', txt.slice(-260));
+  const html = mod.UTF8ToString(mod._midi2jianpu_html(p, midi.length, -1, 1)) || '';
+  const firstMeasure = html.split("class='measure'")[1] || '';
+  check(!/<div class='measure'><span class='marks'><span class='rest'/.test(html) &&
+        firstMeasure.slice(0, 400).includes('>5'),
+    '网页 HTML 第 1 小节仍印出 G4（旧版是整小节休止）', firstMeasure.slice(0, 200));
+  const xml = mod.UTF8ToString(mod._midi2jianpu_musicxml(p, midi.length, -1, 1)) || '';
+  check((xml.match(/<pitch>/g) || []).length === 4,
+    '网页导出的 MusicXML 四颗音一颗不少',
+    String((xml.match(/<pitch>/g) || []).length));
+  mod._free(p);
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

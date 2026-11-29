@@ -3247,6 +3247,13 @@ def main() -> None:
         f.write(gbdata)
     print(f"wrote {gbmid} ({len(gbdata)} bytes)")
 
+    # 同 tick 极短音不是倚音、长音不许被吞（v1.194.0 回归闸门）
+    ogmid = os.path.join(here, "onset_grace.mid")
+    with open(ogmid, "wb") as f:
+        ogdata = build_onset_grace()
+        f.write(ogdata)
+    print(f"wrote {ogmid} ({len(ogdata)} bytes)")
+
     # 外部歌词改选旋律轨后，和弦检测同步排除人声（v1.186 回归闸门）
     lcmid = os.path.join(here, "lyric_chord.mid")
     with open(lcmid, "wb") as f:
@@ -4837,6 +4844,36 @@ def build_grace_bend() -> bytes:
 
     return (b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV)
             + t0.render() + t1.render())
+
+
+def build_onset_grace() -> bytes:
+    """同 tick 的极短音不是倚音，长音不许被吞掉（v1.194.0 回归闸门）。
+
+    第 1 小节 tick 0 上有两颗音：F4 只有 55 tick（< 1/8 拍，落在倚音判据的
+    「前导音极短」里），G4 是 1920 tick 的长音。旧判据只要「前一音极短 +
+    后一音够长 + 尾部紧贴」，同 tick 时 gap = -55 也落在容差内，于是 F4 被
+    当成 G4 的倚音；而三个输出层遇到倚音是「整组同 tick 音一起跳过」——
+    G4 跟着消失，第 1 小节只剩 `0 - - -`（整小节休止），MusicXML 第 1 小节
+    一个音都没有，而 --verify 照样报「自检通过、每小节拍数守恒」（休止填满
+    小节也是守恒）。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Mel"))
+    t1.add(0, bytes([0xC0, 0x00]))
+    t1.note(0, 65, 0x5A, 0, 55)      # 极短 F4，与 G4 同一个音头
+    t1.note(0, 67, 0x5A, 0, 1920)    # 同 tick 长音 G4（旧版被一起跳过）
+    t1.note(0, 69, 0x5A, 1920, 1920)  # A4
+    t1.note(0, 71, 0x5A, 3840, 1920)  # B4
+
+    return (b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV)
+            + t0.render() + t1.render())
+
 
 
 if __name__ == "__main__":

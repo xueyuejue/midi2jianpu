@@ -6921,6 +6921,39 @@ def main():
     check(rc_off == 0 and phrase not in out_off and "已忽略 MIDI 内置歌词" in out_off,
           "关掉内置歌词后不再声称有词让位", out_off[:240])
 
+    group("[168] v1.194.0 同 tick 的极短音不再当倚音，长音不许被吞")
+    og = os.path.join(FIXTURES, "onset_grace.mid")
+    with tempfile.TemporaryDirectory() as td:
+        og_xml = os.path.join(td, "og.xml")
+        og_html = os.path.join(td, "og.html")
+        rc_ox, _, err_ox = run(exe, og, "--musicxml", og_xml)
+        rc_oh, _, _ = run(exe, og, "--html", og_html)
+        rc_ot, txt_og, _ = run(exe, og, "--verify")
+        xml_og = open(og_xml, encoding="utf-8").read()
+        html_og = open(og_html, encoding="utf-8").read()
+    check(rc_ox == 0 and rc_oh == 0 and rc_ot == 0,
+          "onset_grace 三种输出都成功", "%d/%d/%d %s" % (rc_ox, rc_oh, rc_ot,
+                                                        err_ox[-200:]))
+    # 第 1 小节 tick 0 上是「极短 F4 + 4 拍 G4」，旧版把 F4 当倚音后整组跳过，
+    # 这一小节退化成整小节休止 `0 - - -`，XML 里一个音都没有。
+    check("0 - - -" not in txt_og,
+          "第 1 小节不再退化成整小节休止（旧版丢音）", txt_og[-260:])
+    check("(1 音符)" in txt_og and "4%%" in txt_og,
+          "极短音仍在谱面上（单列一条谱行）", txt_og[-260:])
+    first_measure = xml_og.split("<measure number=\"2\"")[0]
+    check("<octave>4</octave></pitch><duration>1920</duration>" in first_measure,
+          "MusicXML 第 1 小节保住 4 拍长音 G4", first_measure[-300:])
+    check(xml_og.count("<pitch>") == 4,
+          "MusicXML 四颗音一颗不少", str(xml_og.count("<pitch>")))
+    # HTML：主声部 3 小节 + 极短音那条谱行 1 小节 = 4 个 .measure；
+    # 第 1 小节必须印出 G4（旧版这里是一整小节休止 `0`）。
+    first_html_measure = html_og.split("class='measure'")[1][:400]
+    check(html_og.count("class='measure'") == 4 and ">5" in first_html_measure,
+          "HTML 第 1 小节仍印出 G4（旧版是整小节休止）",
+          first_html_measure[:200])
+    check("一个小节都没印出来" not in txt_og,
+          "自检没有报出空谱行（说明谱面确实有音）", txt_og[-200:])
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")
