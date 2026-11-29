@@ -1073,6 +1073,19 @@ int main() {
               "选中没词的轨时不能说「此文件没有」，实际: " + noLyric);
         check(midiLyricHint(d, 2).find("「自动」") != std::string::npos,
               "选中没词的轨时给出可操作的建议");
+        // v1.192.0：外部歌词已在用时，内置歌词整体让位。此时再说「选回自动
+        // 才会用上」是假建议——自动模式仍优先外部歌词，照做只会换掉旋律轨。
+        const std::string extHint = midiLyricHint(d, 2, true, true);
+        check(extHint.find("外部歌词优先，MIDI 内置歌词已让位") != std::string::npos &&
+                  extHint.find("「自动」") == std::string::npos,
+              "外部歌词在场时不再建议选回自动，实际: " + extHint);
+        check(midiLyricHint(d, -1, true, true).find(
+                  "；外部歌词优先，MIDI 内置歌词已让位") != std::string::npos,
+              "自动模式也说明内置歌词已让位，实际: " + midiLyricHint(d, -1, true, true));
+        check(midiLyricHint(d, 1, true, true).find(
+                  "轨 1 自带 5 个歌词音节；外部歌词优先，MIDI 内置歌词已让位") !=
+                  std::string::npos,
+              "选中自带词的轨同样说明让位，实际: " + midiLyricHint(d, 1, true, true));
 
         // 轨道诊断里的「歌词 N 字」必须数可唱音节，不能数 0x05 事件数：
         // d 的歌词轨有 9 条事件（含 @KMIDI / - / / 等），只有 5 个字。
@@ -11958,7 +11971,8 @@ int main() {
               "HTML 仍是两组三连音标记（三端同源）");
     }
 
-    std::cout << "\n测试 v1.191.0：外部歌词让位提示 CLI/网页共用同一句\n";
+    std::cout << "\n测试 v1.191.0/v1.192.0：外部歌词让位提示 CLI/网页共用同一句，"
+                 "按轨选择时不再建议「选回自动」\n";
     {
         MidiData d;
         d.division = 480;

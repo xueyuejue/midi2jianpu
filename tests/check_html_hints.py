@@ -25,6 +25,7 @@ v1.174.0 补同一类问题的另一半：提示栏里的「歌词：已加载 N
   python tests/check_html_hints.py --self-test    # 纯逻辑自测（内存样本）
 """
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -205,6 +206,31 @@ def check_track_label_shows_instrument(src):
     return errs
 
 
+def check_builtin_lyric_external_flag(src):
+    """内置歌词提示必须知道「外部歌词在不在用」（v1.192.0）。
+
+    `midi_lyric_info` 走全曲解析，能说出内置歌词在哪条轨；但只有第三个参数
+    （歌词框是否非空）能让它在「选中一条没词的轨」时改口。漏传时页面会说
+    「把轨道选回「自动」才会用上」——自动模式仍优先外部歌词，照做只会换掉
+    旋律轨，内置歌词还是不会生效。这个参数由网页从 `lyricsText` 现算，
+    不能指望 wasm 里的旧全局（updateFileHints 常在新歌词落到 wasm 之前跑）。
+    """
+    body = function_body(src, "function updateFileHints")
+    if body is None:
+        return ["缺少 updateFileHints() 函数"]
+    m = re.search(r"_midi2jianpu_midi_lyric_info\(([^)]*)\)", body)
+    if not m:
+        return ["updateFileHints 没有调用 midi_lyric_info"]
+    args = [a.strip() for a in m.group(1).split(",")]
+    if len(args) < 3:
+        return ["midi_lyric_info 没传「外部歌词在不在用」的第三个参数，"
+                "选中没词的轨时会建议选回自动（外部歌词仍优先，建议是假的）"]
+    if "lyricsText" not in args[2]:
+        return ["midi_lyric_info 的第三个参数不是从歌词框现算的，"
+                "会读到上一次转换留下的旧状态"]
+    return []
+
+
 def check(src):
     """返回错误信息列表；空列表表示全部通过。"""
     errs = []
@@ -227,7 +253,8 @@ def check(src):
     return (errs + check_lyric_entries(src) + check_tempo_hint_format(src)
             + check_lyric_dropped_wording(src) + check_convert_failure(src)
             + check_render_controls(src) + check_meta_source(src)
-            + check_track_label_shows_instrument(src))
+            + check_track_label_shows_instrument(src)
+            + check_builtin_lyric_external_flag(src))
 
 
 def self_test():
@@ -254,6 +281,8 @@ def self_test():
     parts += [lyric_block(a) for a, _ in LYRIC_RULES]
     parts.append(
         "function updateFileHints() {\n"
+        "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1,\n"
+        "    ($('lyricsText').value || '').trim() ? 1 : 0);\n"
         "  var f = wasmMod._midi2jianpu_lyric_format(lp);\n"
         "  if (f === 1) tmsg += '，LRC 已按 tempo map 分段对齐';\n"
         "  hints.push('歌词：已忽略 ' + drp +\n"
@@ -356,8 +385,19 @@ def self_test():
     assert len(got) == 2 and all("吞掉" in e for e in got), \
         "标签退回 else if 应报两条：%s" % got
 
+    # 内置歌词提示漏传「外部歌词在不在用」：应报一条并点出「假的」。
+    good_ext = ("  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1,\n"
+                "    ($('lyricsText').value || '').trim() ? 1 : 0);\n")
+    assert good_ext in good
+    got = check(good.replace(good_ext,
+                             "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1);\n"))
+    assert len(got) == 1 and "假的" in got[0], "漏传外部歌词标志应报：%s" % got
+    got = check(good.replace(good_ext,
+                             "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1, 0);\n"))
+    assert len(got) == 1 and "旧状态" in got[0], "第三参数不是现算应报：%s" % got
+
     print("check_html_hints 自测通过（正确/缺 set/颠倒/漏刷/格式漏判/"
-          "dropped 文案/失败态/漏绑渲染/调号来源/轨道乐器名 十类样本）")
+          "dropped 文案/失败态/漏绑渲染/调号来源/轨道乐器名/外部歌词标志 十一类样本）")
     return 0
 
 
@@ -373,7 +413,7 @@ def main():
         return 1
     print("check_html_hints：%d 组顺序守护 + %d 组歌词入口守护 + 1 组格式守护"
           " + 1 组 dropped 文案守护 + 1 组失败态守护 + %d 组渲染控件守护"
-          " + 1 组调号来源守护 + 1 组轨道乐器名守护全过"
+          " + 1 组调号来源守护 + 1 组轨道乐器名守护 + 1 组外部歌词标志守护全过"
           % (len(RULES), len(LYRIC_RULES), len(RENDER_RULES)))
     return 0
 

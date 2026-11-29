@@ -4472,7 +4472,8 @@ if (existsSync(twoLyrics76)) {
 // ---- 117. v1.191.0 外部歌词覆盖内置歌词：网页体检必须说清谁让位 ----
 // CLI 在 src/main.cpp 说明「外部歌词优先，MIDI 内置歌词已让位」，网页此前
 // 把 midi_lyric_info 的「自带 5 个歌词音节」与 lyric_info 的「按 LRC 解析」
-// 并列显示却不解释哪份词真正上了谱。这里锁住两处口径与关开关后的说法。
+// 并列显示却不解释哪份词真正上了谱。v1.192 起让位说明只在 midi_lyric_info
+// 里说一次，lyric_info 不再重复，避免两条提示各说一遍看着像两个问题。
 {
   const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'karaoke.mid')));
   const lrc = readFileSync(path.join(FIXTURES, 'enhanced.lrc'), 'utf8');
@@ -4484,15 +4485,18 @@ if (existsSync(twoLyrics76)) {
   mod._midi2jianpu_set_track(-1);
   mod._midi2jianpu_set_use_midi_lyrics(1);
   const info = mod.UTF8ToString(mod._midi2jianpu_lyric_info(p, midi.length, lp)) || '';
-  const builtin = mod.UTF8ToString(mod._midi2jianpu_midi_lyric_info(p, midi.length)) || '';
-  check(info.includes('外部歌词优先，MIDI 内置歌词已让位'),
-    'lyric_info 与 CLI 同口径说明内置歌词已让位', info);
-  check(builtin.includes('自带 5 个歌词音节') && builtin.includes('轨 1'),
-    '文件提示仍如实报出内置歌词在哪条轨', builtin);
+  const builtin = mod.UTF8ToString(
+    mod._midi2jianpu_midi_lyric_info(p, midi.length, 1)) || '';
+  check(!info.includes('外部歌词优先，MIDI 内置歌词已让位'),
+    'lyric_info 不再重复让位说明（由 midi_lyric_info 说一次）', info);
+  check(builtin.includes('自带 5 个歌词音节') && builtin.includes('轨 1') &&
+        builtin.includes('外部歌词优先，MIDI 内置歌词已让位'),
+    '内置歌词提示说清词在哪条轨、以及本次已让位', builtin);
 
   mod._midi2jianpu_set_use_midi_lyrics(0);
   const infoOff = mod.UTF8ToString(mod._midi2jianpu_lyric_info(p, midi.length, lp)) || '';
-  const builtinOff = mod.UTF8ToString(mod._midi2jianpu_midi_lyric_info(p, midi.length)) || '';
+  const builtinOff = mod.UTF8ToString(
+    mod._midi2jianpu_midi_lyric_info(p, midi.length, 1)) || '';
   check(!infoOff.includes('已让位') && builtinOff.includes('已忽略 MIDI 内置歌词'),
     '关掉内置歌词后不再声称有词让位', infoOff + ' | ' + builtinOff);
   mod._midi2jianpu_set_use_midi_lyrics(1);
@@ -4500,8 +4504,41 @@ if (existsSync(twoLyrics76)) {
   const empty = mod._malloc(1);
   mod.stringToUTF8('', empty, 1);
   const infoEmpty = mod.UTF8ToString(mod._midi2jianpu_lyric_info(p, midi.length, empty)) || '';
-  check(infoEmpty === '', '没贴歌词时 lyric_info 不凭空说让位', infoEmpty);
+  check(infoEmpty === '' && !mod.UTF8ToString(
+      mod._midi2jianpu_midi_lyric_info(p, midi.length, 0)).includes('已让位'),
+    '没贴歌词时两条提示都不凭空说让位', infoEmpty);
   mod._free(empty); mod._free(lp); mod._free(p);
+}
+// ---- 118. v1.192.0 选中没有内置歌词的轨 + 外部歌词：不许再建议「选回自动」----
+// 旧版在轨 2（Piano，无词）+ 外部 LRC 时说「文件的 5 个音节在轨 1，把轨道
+// 选回「自动」才会用上」；但自动模式仍优先外部歌词，照做只会换掉旋律轨，
+// 内置歌词还是不会生效。第三个参数让 C++ 知道外部歌词在场，说法随之改口。
+{
+  const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'karaoke.mid')));
+  const p = mod._malloc(midi.length);
+  mod.HEAPU8.set(midi, p);
+  mod._midi2jianpu_set_use_midi_lyrics(1);
+  const phrase = '外部歌词优先，MIDI 内置歌词已让位';
+  const hint = (track, ext) => {
+    mod._midi2jianpu_set_track(track);
+    return mod.UTF8ToString(
+      mod._midi2jianpu_midi_lyric_info(p, midi.length, ext)) || '';
+  };
+  const ext2 = hint(2, 1);
+  check(ext2.includes('轨 2 没有歌词') && ext2.includes('5 个音节在轨 1') &&
+        ext2.includes(phrase) && !ext2.includes('「自动」'),
+    '外部歌词在场时不再建议把轨道选回自动', ext2);
+  const noExt2 = hint(2, 0);
+  check(noExt2.includes('「自动」') && !noExt2.includes('已让位'),
+    '没有外部歌词时仍保留可操作建议（旧行为不变）', noExt2);
+  const ext1 = hint(1, 1);
+  check(ext1.includes('轨 1 自带 5 个歌词音节') && ext1.includes(phrase),
+    '选中自带词的轨也说明内置歌词已让位', ext1);
+  const auto = hint(-1, 1);
+  check(auto.includes('此文件自带 5 个歌词音节（轨 1）') && auto.includes(phrase),
+    '自动模式同样说明内置歌词已让位', auto);
+  mod._midi2jianpu_set_track(-1);
+  mod._free(p);
 }
 console.log('');
 if (failures.length) {

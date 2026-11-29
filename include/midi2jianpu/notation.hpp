@@ -443,8 +443,13 @@ std::string droppedLyricNote(const MidiData& data);
 //                        同口径；关掉了就绝不能再叫用户「把轨道选回自动才会用上」。
 // 传进来的 data 必须是「全曲解析」（没按轨过滤），否则所选轨以外的信息已经
 // 在解析层丢掉了，最后一种情形就只剩「没有内置歌词」这一句错话可说。
-// 默认 true 让旧调用点（只读体检、不改开关）行为不变。
-std::string midiLyricHint(const MidiData& data, int selectedTrack, bool useMidiLyrics = true);
+// externalLyricsActive=true 表示页面/调用方这次真的在用外部歌词：此时内置
+// 歌词无论在哪条轨都不会参与，提示必须说「已让位」，绝不能再说「把轨道
+// 选回自动才会用上」——照做只会改掉旋律轨，内置歌词仍然不会生效（v1.192）。
+// 默认值让旧调用点行为不变。
+std::string midiLyricHint(const MidiData& data, int selectedTrack,
+                          bool useMidiLyrics = true,
+                          bool externalLyricsActive = false);
 
 // 外部歌词真正采用时的一句话：「外部歌词优先，MIDI 内置歌词已让位」。
 // CLI 与网页 lyric_info 共用同一句，避免命令行说了让位、网页却把

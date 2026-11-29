@@ -578,20 +578,10 @@ const char* midi2jianpu_lyric_info(const uint8_t* midiData, int size,
     size_t dropped = 0;
     const std::vector<m2j::LyricLine> lines = parseLyricsAuto(text, data, &dropped);
 
-    // CLI 在外部歌词真正采用时会说「MIDI 内置歌词已让位」，网页此前把
-    // midi_lyric_info 的「此文件自带 N 个歌词音节」与这里的「按 LRC 解析
-    // N 字」并列显示，却不说哪份词真正上了谱——用户以为两份词都生效。
-    // 与 CLI 共用同一句提示、同一个条件（applyRenderPipeline 已按开关
-    // 清过 midiLyrics，关掉内置歌词时不会再多说一句）。lines 而非 chars
-    // 作条件也和 CLI 的 `!lyricLines.empty()` 对齐：解析出行但一个字都
-    // 挂不上时，CLI 仍然说让位，网页也不能沉默。
-    const std::string yieldHint = lines.empty()
-        ? std::string() : m2j::externalLyricYieldHint(data);
-    auto appendYieldHint = [&]() {
-        if (yieldHint.empty()) return;
-        if (!g_result.empty()) g_result += "；";
-        g_result += yieldHint;
-    };
+    // 让位说明放在 midi_lyric_info 那条提示里（v1.192.0）：那条走全曲解析，
+    // 选中一条没有内置歌词的轨时也知道「文件的 N 个音节在轨 X」，能一次说清
+    // 「内置歌词不参与」；这里只说外部歌词自己的解析/落位统计，不再重复同一
+    // 句话——两条提示并排显示时重复一遍反而像两个独立的问题。
 
     // 数「字」而不是数行：JSON 歌词每个字自成一行，数行对用户没有意义；
     // 按 UTF-8 首字节计数，与谱面上真正印出来的字数一致。
@@ -614,7 +604,6 @@ const char* midi2jianpu_lyric_info(const uint8_t* midiData, int size,
             ? std::to_string(dropped) + " " + unit +
               "全部被忽略（数值超出谱面时间轴范围，或歌词条目格式错误）"
             : std::string("未识别出歌词行（LRC 要 [mm:ss.xx]，JSON 要 start_beat + text）");
-        appendYieldHint();
         return g_result.c_str();
     }
     g_result += std::string("按 ") + (isLrc ? "LRC" : "JSON") + " 解析 " +
@@ -645,7 +634,6 @@ const char* midi2jianpu_lyric_info(const uint8_t* midiData, int size,
         }
         if (!missing.empty()) g_result += "（" + missing + "）";
     }
-    appendYieldHint();
     return g_result.c_str();
 }
 
@@ -681,14 +669,21 @@ int midi2jianpu_midi_lyric_count(const uint8_t* midiData, int size) {
 // 解析层被丢掉，那样「选了一条没有词的轨」就只剩「此文件没有内置歌词」这句
 // 错话——文件明明有词，只是不在这一轨上。format 2 同理，默认解析会把
 // 第 1 段之后的歌词一并丢掉，连「词在轨 1」都说不出来。
-const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size) {
+//
+// externalLyricsActive 由网页按歌词框是否非空传入（0/1）。选中一条没有内置
+// 歌词的轨、同时又贴了外部歌词时，旧版会说「把轨道选回「自动」才会用上」——
+// 自动模式依然优先外部歌词，照做只会换掉旋律轨，内置歌词还是不会生效
+// （v1.192.0）。传 0 时行为与旧版逐字相同，别的调用方不传也不会变。
+const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
+                                        int externalLyricsActive) {
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, true, -1)) {
         g_result.clear();
         return g_result.c_str();
     }
     // 带上内置歌词开关：关掉时提示改口「已忽略 … N 个事件」，与 CLI 同源。
-    g_result = m2j::midiLyricHint(data, g_trackFilter, g_useMidiLyrics);
+    g_result = m2j::midiLyricHint(data, g_trackFilter, g_useMidiLyrics,
+                                  externalLyricsActive != 0);
     return g_result.c_str();
 }
 

@@ -230,8 +230,14 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
     if (wasmMod._midi2jianpu_midi_lyric_info) {
       // 词在哪条轨、有没有整轨被忽略、选了别的轨时词其实在谁身上——这几句
       // 由 C++ 用与命令行同一份口径算好（midiLyricHint），网页不另算一套。
+      // 第三个参数是「歌词框里有没有外部歌词」：有的话内置歌词整体让位，
+      // 不能再叫用户「把轨道选回自动才会用上」——自动模式仍优先外部歌词，
+      // 照做只会换掉旋律轨（v1.192.0）。必须是现算而不是读 wasm 里的旧全局：
+      // updateFileHints 常在新歌词落到 wasm 之前跑。旧 wasm 只收两个参数，
+      // 多传的会被忽略。
       var li = wasmMod.UTF8ToString(
-        wasmMod._midi2jianpu_midi_lyric_info(p, midiBytes.length));
+        wasmMod._midi2jianpu_midi_lyric_info(p, midiBytes.length,
+          ($('lyricsText').value || '').trim() ? 1 : 0));
       if (li) hints.push(li);
     } else if (wasmMod._midi2jianpu_midi_lyric_count) {
       // 旧 wasm 兜底：只数得出内容，说不出在哪条轨。

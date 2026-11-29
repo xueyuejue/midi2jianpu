@@ -3787,7 +3787,8 @@ LyricTrackPick pickMidiLyricTrack(const MidiData& data) {
     return pick;
 }
 
-std::string midiLyricHint(const MidiData& data, int selectedTrack, bool useMidiLyrics) {
+std::string midiLyricHint(const MidiData& data, int selectedTrack,
+                          bool useMidiLyrics, bool externalLyricsActive) {
     // 关掉内置歌词后必须改口：这开关在解析层把 midiLyrics 清空了，谱面已经
     // 没词。若提示里还说「自带 N 个音节」「把轨道选回自动才会用上」，用户
     // 会按提示去翻轨道，却发现怎么选都没有词——CLI --no-midi-lyrics 早就
@@ -3800,12 +3801,20 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack, bool useMidiL
     const std::vector<std::pair<int, int>> counts = lyricSyllablesByTrack(data);
     if (counts.empty()) return "此文件没有内置歌词";
 
+    // 外部歌词已经在用时，内置歌词一律不参与——不管它落在哪条轨。
+    // 追加的这句话与 CLI「外部歌词优先，MIDI 内置歌词已让位」逐字相同，
+    // 放在内置歌词那条提示里，用户不必把两条提示拼起来猜谁生效。
+    const std::string yieldNote = externalLyricsActive
+        ? "；" + externalLyricYieldHint(data) : std::string();
+
     const LyricTrackPick pick = pickMidiLyricTrack(data);
     if (selectedTrack < 0) {
         // 自动（全部轨）：只有一条轨的词会被采用，其余整轨忽略——必须说出来，
-        // 否则「自带 10 个音节」看起来像全曲只有 10 个字。
+        // 否则「自带 10 个音节」看起来像全曲只有 10 个字。外部歌词在场时
+        // 「其余整轨忽略」已经是次要信息，改成直接说内置歌词整体让位。
         return "此文件自带 " + std::to_string(pick.syllables) + " 个歌词音节（轨 " +
-               std::to_string(pick.track) + "）" + droppedLyricNote(data);
+               std::to_string(pick.track) + "）" +
+               (externalLyricsActive ? yieldNote : droppedLyricNote(data));
     }
 
     int mine = 0;
@@ -3825,13 +3834,16 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack, bool useMidiL
         if (others > 0)
             s += "，另 " + std::to_string(others) + " 轨的 " +
                  std::to_string(otherSyllables) + " 个音节不参与（只取所选轨）";
-        return s;
+        return s + yieldNote;
     }
     // 所选轨一个字都没有，但文件别处有词：这时绝不能说「此文件没有内置歌词」，
     // 用户会以为这份 MIDI 压根不带词，转而去翻一个根本不存在的 LRC。
+    // 但外部歌词在场时也绝不能说「把轨道选回「自动」才会用上」——自动模式
+    // 依然优先外部歌词，照做只会把旋律轨换掉，内置歌词还是不会生效（v1.192）。
     return "轨 " + std::to_string(selectedTrack) + " 没有歌词；文件的 " +
            std::to_string(pick.syllables) + " 个音节在轨 " +
-           std::to_string(pick.track) + "，把轨道选回「自动」才会用上";
+           std::to_string(pick.track) +
+           (externalLyricsActive ? yieldNote : "，把轨道选回「自动」才会用上");
 }
 
 std::string droppedLyricNote(const MidiData& data) {
