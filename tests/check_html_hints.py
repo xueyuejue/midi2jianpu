@@ -182,6 +182,26 @@ def check_meta_source(src):
     return []
 
 
+def check_track_label_shows_instrument(src):
+    """轨道下拉框的标签必须同时有轨名与 GM 乐器名（与 CLI --list-tracks 同口径）。
+
+    v1.187.0 之前写的是 `if (t.name) … else if (t.inst) …`，只要轨里有 0x03
+    名字，track_list 给出的音色就被整条吞掉：sample.mid 的 "Pad" 轨实际是
+    "Pad 2 (warm)"，"Vocal" 轨实际是钢琴，网页用户完全看不见。
+    """
+    body = function_body(src, "function fillTrackOptions")
+    if body is None:
+        return ["轨道下拉框缺少 fillTrackOptions()（乐器名无处显示）"]
+    errs = []
+    if "if (t.inst) label += ' · 乐器: ' + t.inst;" not in body:
+        errs.append("轨道下拉框没有无条件显示「乐器: …」，轨名会吞掉 GM 乐器名")
+    if "else if (t.inst)" in body:
+        errs.append("轨道下拉框仍用 else if (t.inst)，轨名会吞掉 GM 乐器名")
+    if "if (t.name)" not in body:
+        errs.append("轨道下拉框不再显示轨名")
+    return errs
+
+
 def check(src):
     """返回错误信息列表；空列表表示全部通过。"""
     errs = []
@@ -203,7 +223,8 @@ def check(src):
                         % (anchor, setter, label))
     return (errs + check_lyric_entries(src) + check_tempo_hint_format(src)
             + check_lyric_dropped_wording(src) + check_convert_failure(src)
-            + check_render_controls(src) + check_meta_source(src))
+            + check_render_controls(src) + check_meta_source(src)
+            + check_track_label_shows_instrument(src))
 
 
 def self_test():
@@ -234,6 +255,11 @@ def self_test():
         "  if (f === 1) tmsg += '，LRC 已按 tempo map 分段对齐';\n"
         "  hints.push('歌词：已忽略 ' + drp +\n"
         "    ' 条（数值超出谱面时间轴范围，或歌词条目格式错误）');\n"
+        "}\n")
+    parts.append(
+        "function fillTrackOptions(tracks) {\n"
+        "  if (t.name) label += ' · ' + t.name;\n"
+        "  if (t.inst) label += ' · 乐器: ' + t.inst;\n"
         "}\n")
     parts.append(
         "function convert() {\n"
@@ -317,8 +343,18 @@ def self_test():
                              "    ' 行（时间戳超出谱面可解释范围）');\n"))
     assert len(got) == 1 and "不存在" in got[0], "dropped 文案错应报：%s" % got
 
+    # 轨道标签漏掉乐器名：应报一条并点出「吞掉」；退回 else if 再报一条。
+    good_label = "  if (t.inst) label += ' · 乐器: ' + t.inst;\n"
+    assert good_label in good
+    got = check(good.replace(good_label, ""))
+    assert len(got) == 1 and "吞掉" in got[0], "标签漏乐器名应报：%s" % got
+    got = check(good.replace(good_label,
+                             "  else if (t.inst) label += ' · ' + t.inst;\n"))
+    assert len(got) == 2 and all("吞掉" in e for e in got), \
+        "标签退回 else if 应报两条：%s" % got
+
     print("check_html_hints 自测通过（正确/缺 set/颠倒/漏刷/格式漏判/"
-          "dropped 文案/失败态/漏绑渲染/调号来源 九类样本）")
+          "dropped 文案/失败态/漏绑渲染/调号来源/轨道乐器名 十类样本）")
     return 0
 
 
@@ -334,7 +370,7 @@ def main():
         return 1
     print("check_html_hints：%d 组顺序守护 + %d 组歌词入口守护 + 1 组格式守护"
           " + 1 组 dropped 文案守护 + 1 组失败态守护 + %d 组渲染控件守护"
-          " + 1 组调号来源守护全过"
+          " + 1 组调号来源守护 + 1 组轨道乐器名守护全过"
           % (len(RULES), len(LYRIC_RULES), len(RENDER_RULES)))
     return 0
 
