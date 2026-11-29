@@ -72,7 +72,7 @@ import os
 # 上一轮的 rest_hole_nextbar.mid 已进入 v1.159.0 基线，本轮起撤出本表，
 # 照常参与零回归比对。
 # v1.187.0 的 quant_lyric.mid 已进入 v1.187.0 基线，本轮起撤出本表；
-# v1.188 只改网页静态标签与守护脚本，无新素材，放行表恢复为空。
+# v1.188 / v1.189 均无新素材（只改网页与 WASM 绑定层），放行表保持为空。
 NEW_FIXTURES = set()
 
 # v1.144.0 曾经有一张 HTML_CHANGED = {"parts.mid", "overfull.mid"}：那一版把

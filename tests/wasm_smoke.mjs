@@ -4403,6 +4403,52 @@ if (existsSync(twoLyrics76)) {
   w.setLyrics('');
 }
 
+// ---- 115. v1.189.0 WASM 导出的负数边界与量化开关刷新提示 ----
+// 两个把 int 当 size_t 用的老坑：copy_result(maxLen<=0) 让 memcpy 拿到
+// (size_t)-1 直接 trap，INT_MIN 还让 maxLen-1 溢出；loadJ(size<0) 让
+// 「短文件」判断失效、memcmp("MThd") 越界读。网页本身传的都是合法值，
+// 但导出 API 的其它调用方一碰就崩，且 114 组冒烟从未测过这些参数。
+{
+  const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'sample.mid')));
+  const p = mod._malloc(midi.length);
+  mod.HEAPU8.set(midi, p);
+  mod._midi2jianpu_parse(p, midi.length, -1, 1);
+  const n = mod._midi2jianpu_result_len();
+  for (const maxLen of [0, -1, -2147483648]) {
+    const buf = mod._malloc(n + 8);
+    for (let i = 0; i < n + 8; i++) mod.HEAPU8[buf + i] = 0x41;
+    mod._midi2jianpu_copy_result(buf, maxLen);
+    check(mod.HEAPU8[buf] === 0x41 && mod.HEAPU8[buf + 1] === 0x41,
+      `copy_result(${maxLen}) 不 trap、不写调用方缓冲区`,
+      `首字节=${mod.HEAPU8[buf]}`);
+    mod._free(buf);
+  }
+  const negErr = (fn, size) => {
+    const r = fn(p, size, -1, 1);
+    return r ? mod.UTF8ToString(r) : '';
+  };
+  check(negErr(mod._midi2jianpu_parse, -1).includes('错误'),
+    'parse(size=-1) 返回友好错误而非 WASM trap');
+  check(negErr(mod._midi2jianpu_html, -100).includes('错误'),
+    'html(size=-100) 返回友好错误而非 WASM trap');
+  const xmlNeg = negErr(mod._midi2jianpu_musicxml, -1);
+  check(xmlNeg.includes('error') && !xmlNeg.includes('越界读'),
+    'musicxml(size=-1) 返回错误 XML 而非 WASM trap', xmlNeg.slice(0, 80));
+  // 负数调用不能污染下一次正常渲染。
+  const normal = negErr(mod._midi2jianpu_parse, midi.length);
+  check(normal.includes('1=C') && normal.includes('音符'),
+    '负 size 早退后下一次正常解析仍然完整', normal.slice(0, 120));
+  mod._free(p);
+  // 页面侧：量化开关必须和其他开关一样「先推状态 → 刷提示 → 重画」。
+  const page189 = readFileSync(path.join(ROOT, 'docs', 'index.html'), 'utf8');
+  const qstart = page189.indexOf('quantBox.onchange');
+  const qbody = page189.slice(qstart, page189.indexOf('};', qstart));
+  check(qbody.includes('updateFileHints()') &&
+        qbody.indexOf('_midi2jianpu_set_quantize') < qbody.indexOf('updateFileHints()') &&
+        qbody.indexOf('updateFileHints()') < qbody.indexOf('convert()'),
+    '取消量化后提示栏随谱面一起刷新（v1.187 修复不再被 UI 路径绕过）',
+    qbody.slice(0, 180));
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

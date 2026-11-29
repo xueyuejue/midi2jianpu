@@ -572,7 +572,10 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
   quantBox.onchange = function () {
     if (wasmMod && wasmMod._midi2jianpu_set_quantize)
       wasmMod._midi2jianpu_set_quantize(quantBox.checked ? 1 : 0);
-    if (midiBytes && wasmReady) convert();
+    // 量化的音头合并会改「挂上几个字」：v1.187 让 lyric_info 跟着量化走，
+    // 这里若只重画谱面，提示栏就还停在上一档（关掉量化后谱面 6 字、提示
+    // 仍说挂上 5 字），从 UI 路径把那次修复又绕回去。与其他开关同口径。
+    if (midiBytes && wasmReady) { updateFileHints(); convert(); }
   };
   // 文本谱小节号只作用于「复制简谱」，不改主谱面，故不必重新 convert。
   // 推一次 wasm 仅为让即时状态与勾选一致；复制时 callWasm 还会再重设一次。

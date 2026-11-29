@@ -38,6 +38,9 @@ RULES = [
     ("keyChgBox.onchange", "_midi2jianpu_set_key_changes", "中途转调开关"),
     ("$('softPedal').onchange", "_midi2jianpu_set_soft_pedal_scale", "软踏板强度"),
     ("$('transpose').onchange", "_midi2jianpu_set_transpose", "移调下拉"),
+    # v1.187 起 lyric_info 跟着量化走，量化开关也成了「会改提示」的开关：
+    # 只 convert() 不刷提示，谱面 6 字而提示仍说挂上 5 字（v1.189.0）。
+    ("quantBox.onchange", "_midi2jianpu_set_quantize", "时值量化开关"),
 ]
 
 # 改了歌词文本、必须刷提示的入口。清空按钮曾只 convert()（v1.174.0 修）。

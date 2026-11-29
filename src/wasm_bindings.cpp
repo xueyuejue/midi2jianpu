@@ -80,6 +80,10 @@ static void applyRenderOptions(m2j::MidiData& data) {
 // 避免每个函数各自散落赋值。
 static bool loadJ(const uint8_t* midiData, int size, m2j::MidiData& data,
                   bool keepAllFormat2, int trackFilter) {
+    // int 的负数传进下游 size_t 会变成 SIZE_MAX：`size < 14` 的短文件判断
+    // 直接失效，memcmp("MThd") 越界读，整个 wasm 实例 trap。所有读文件的
+    // 导出都经这里，一处早退即全面兜住（v1.189.0）。
+    if (size < 0) return false;
     data.softPedalScale = g_softPedalScale;
     return m2j::loadMidiFromMemory(midiData, size, data, keepAllFormat2, trackFilter);
 }
@@ -491,8 +495,14 @@ int midi2jianpu_result_len() {
 
 // 复制结果到用户缓冲区
 void midi2jianpu_copy_result(char* buf, int maxLen) {
-    int len = std::min((int)g_result.size(), maxLen - 1);
-    std::memcpy(buf, g_result.data(), len);
+    // maxLen<=0 时 maxLen-1 是负数，转成 memcpy 的 size_t 就是 SIZE_MAX，
+    // 一调用就 trap；INT_MIN 还会让 maxLen-1 自身溢出成 INT_MAX，变成按
+    // 整个结果长度写进调用方给的小缓冲区。用 size_t 做减法，一处都不许
+    // 带符号溢出或负长度进 memcpy（v1.189.0）。
+    if (!buf || maxLen <= 0) return;
+    const size_t cap = (size_t)maxLen - 1;
+    const size_t len = std::min(g_result.size(), cap);
+    if (len > 0) std::memcpy(buf, g_result.data(), len);
     buf[len] = '\0';
 }
 
