@@ -234,5 +234,14 @@ jobs:
         # 五处导出符号没有漂移，不编译、不加载 wasm。
         run: python3 tests/check_wasm_exports.py
 
+      - name: 网页复制反馈（11 项断言）
+        # 「复制简谱文本」的反馈必须说真话：execCommand 返回 false 或抛异常时
+        # 不许显示「已复制」（旧实现在这里谎报成功，用户粘出来还是上一份）；
+        # 1.5 秒内连点两次也不许把按钮永久卡在「已复制」（旧实现把当前文字
+        # 当成要恢复的旧标签，第二次读到「已复制」就再也改不回来）。
+        # 这一步从 docs/index.html 抽出 copyToClipboard 源码，用假的
+        # navigator / document / 定时器跑真实函数，纯 Node、无第三方依赖。
+        run: node tests/check_html_copy.mjs
+
       - name: WASM 产物冒烟（118 组，含版本号守护）
         run: node tests/wasm_smoke.mjs

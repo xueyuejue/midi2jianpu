@@ -891,27 +891,43 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
     }
   };
 
+  // 复制反馈必须说真话（v1.193.0）：按钮文字既不能在连点时永久卡在
+  // 「已复制」，也不能在复制失败时谎报成功。
+  // 旧实现每次点击都把「当前文字」当成要恢复的旧标签——1.5 秒内连点两次，
+  // 第二次读到的已经是「已复制」，它的定时器把按钮永久改不回原名（第一次
+  // 的定时器还会提前抹掉第二次的提示）。execCommand 返回 false 时也不看
+  // 结果，明明没写进剪贴板却照样显示「已复制」。
+  // 原名只在第一次点击时记进 dataset（页面上只有一个复制按钮，但这样
+  // 将来复用也不会串），并只保留一个待触发定时器。
+  var copyTimer = null;
   function copyToClipboard(text, btn) {
+    if (!btn.dataset.copyLabel) btn.dataset.copyLabel = btn.textContent;
+    var label = btn.dataset.copyLabel;
     var done = function () {
-      var old = btn.textContent;
       btn.textContent = '已复制';
-      setTimeout(function () { btn.textContent = old; }, 1500);
+      if (copyTimer !== null) clearTimeout(copyTimer);
+      copyTimer = setTimeout(function () {
+        btn.textContent = label;
+        copyTimer = null;
+      }, 1500);
     };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(fallback);
-    } else {
-      fallback();
-    }
-    function fallback() {
+    var fallback = function () {
       var ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); done(); }
-      catch (e) { showErr('复制失败，请手动选择文本复制'); }
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
       document.body.removeChild(ta);
+      if (ok) done();
+      else showErr('复制失败，请手动选择文本复制');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else {
+      fallback();
     }
   }
 
