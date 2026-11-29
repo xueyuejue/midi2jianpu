@@ -6885,6 +6885,28 @@ def main():
     check("时值量化" in out_on,
           "量化开时 CLI 如实报告修正了多少个音符", out_on[:200])
 
+    group("[166] v1.190.0 同轨复调三连音 MusicXML 逐声部检测不漏标")
+    pt = os.path.join(FIXTURES, "poly_triplet.mid")
+    with tempfile.TemporaryDirectory() as td:
+        pt_xml = os.path.join(td, "pt.xml")
+        pt_html = os.path.join(td, "pt.html")
+        rc_pt, _, err_pt = run(exe, pt, "--musicxml", pt_xml)
+        rc_ph, _, _ = run(exe, pt, "--html", pt_html)
+        rc_t, txt_pt, _ = run(exe, pt)
+        xml_pt = open(pt_xml, encoding="utf-8").read()
+        html_pt = open(pt_html, encoding="utf-8").read()
+    check(rc_pt == 0 and rc_ph == 0 and rc_t == 0, "poly_triplet 三种输出都成功",
+          "%d/%d/%d %s" % (rc_pt, rc_ph, rc_t, err_pt[-200:]))
+    tm_count = xml_pt.count("<time-modification>")
+    d16_count = xml_pt.count("<type>16th</type><dot/>")
+    check(tm_count == 6,
+          "两组复调三连音都写 3:2 time-modification（共 6 个音）", str(tm_count))
+    check(d16_count == 0, "第一组不再被写成附点十六分", str(d16_count))
+    check(txt_pt.count("3(") == 2, "文本谱两组 3(...)", str(txt_pt.count("3(")))
+    check(html_pt.count("class='trip'") == 2,
+          "HTML 两组三连音标记，与文本/XML 同源",
+          str(html_pt.count("class='trip'")))
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

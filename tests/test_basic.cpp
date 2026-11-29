@@ -11914,6 +11914,50 @@ int main() {
         check(a1.charsSkipped() == 1, "charsSkipped() 报出那 1 个字");
     }
 
+    std::cout << "\n测试 v1.190.0：同轨复调三连音 MusicXML 必须逐声部检测\n";
+    {
+        auto countSub = [](const std::string& s, const std::string& needle) {
+            size_t n = 0, p = 0;
+            while ((p = s.find(needle, p)) != std::string::npos) {
+                ++n; p += needle.size();
+            }
+            return n;
+        };
+        // 同轨两声部：声部 A 三连音 t=0/160/320；声部 B 长音 t=0/320/640，
+        // 音头 320 插进三连音组，整轨相邻三音不再首尾相接。整轨检测会把第一组
+        // 写成附点十六分；逐声部检测两组都能标成 3:2 time-modification。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        auto addN = [&](int ch, int pitch, long start, long dur) {
+            NoteEvent n;
+            n.track = 1; n.channel = ch; n.velocity = 0x5A;
+            n.pitch = pitch; n.startTicks = start; n.durationTicks = dur;
+            d.notes.push_back(n);
+        };
+        addN(0, 72, 0, 160); addN(0, 74, 160, 160); addN(0, 76, 320, 160);
+        addN(1, 60, 0, 480); addN(1, 62, 320, 480); addN(1, 64, 640, 480);
+        addN(0, 77, 1440, 160); addN(0, 79, 1600, 160); addN(0, 81, 1760, 160);
+        for (int i = 0; i < 8; i++) addN(2, 48 + (i % 3) * 4, i * 480, 480);
+        const KeyEstimate key = estimateKey(d);
+
+        const std::string xml = renderMusicXml(d, key);
+        check(countSub(xml, "<time-modification>") == 6,
+              "两组复调三连音都写 time-modification（实际 " +
+                  std::to_string(countSub(xml, "<time-modification>")) + "）");
+        check(countSub(xml, "<type>16th</type><dot/>") == 0,
+              "第一组不再被写成附点十六分");
+        check(countSub(xml, "<voice>1</voice>") > 0 &&
+                  countSub(xml, "<voice>2</voice>") > 0,
+              "两个声部各自成 <voice>");
+        const std::string tj = formatJianpu(d, key);
+        check(countSub(tj, "3(") == 2,
+              "文本谱仍是两组 3(...)（三端同源）");
+        const std::string th = renderHtml(d, key, "t");
+        check(countSub(th, "class='trip'") == 2,
+              "HTML 仍是两组三连音标记（三端同源）");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

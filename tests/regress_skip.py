@@ -73,7 +73,10 @@ import os
 # 照常参与零回归比对。
 # v1.187.0 的 quant_lyric.mid 已进入 v1.187.0 基线，本轮起撤出本表；
 # v1.188 / v1.189 均无新素材（只改网页与 WASM 绑定层），放行表保持为空。
-NEW_FIXTURES = set()
+# v1.190.0 新增 poly_triplet.mid（同轨复调三连音）：旧版 MusicXML 把第一组
+# 漏标成附点十六分，与修复后逐字节不同，登记为跳过；它进入 v1.190 基线后，
+# 下一轮起撤出本表，照常参与零回归。
+NEW_FIXTURES = {"poly_triplet.mid"}
 
 # v1.144.0 曾经有一张 HTML_CHANGED = {"parts.mid", "overfull.mid"}：那一版把
 # 倚音前面的空拍补成休止列，`--regress` 对这两份既有素材放行了「HTML 有意

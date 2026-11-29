@@ -4449,6 +4449,26 @@ if (existsSync(twoLyrics76)) {
     '取消量化后提示栏随谱面一起刷新（v1.187 修复不再被 UI 路径绕过）',
     qbody.slice(0, 180));
 }
+// ---- 116. v1.190.0 同轨复调三连音：WASM 三端也逐声部检测 ----
+{
+  const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'poly_triplet.mid')));
+  const w = makeCaller(mod);
+  w.setMidi(midi);
+  w.setLyrics('');
+  const text = w.call('midi2jianpu_parse', 0, 1) || '';
+  const html = w.call('midi2jianpu_html', 0, 1) || '';
+  const xml = w.call('midi2jianpu_musicxml', 0, 1) || '';
+  const count = (s, needle) => s.split(needle).length - 1;
+  check(count(text, '3(') === 2,
+    'WASM 文本谱两组 3(...)', text.slice(0, 200));
+  check(count(html, "class='trip'") === 2,
+    'WASM HTML 两组三连音标记', String(count(html, "class='trip'")));
+  check(count(xml, '<time-modification>') === 6,
+    'WASM MusicXML 两组三连音都写 3:2 time-modification',
+    String(count(xml, '<time-modification>')));
+  check(count(xml, '<type>16th</type><dot/>') === 0,
+    'WASM MusicXML 第一组不再写成附点十六分');
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

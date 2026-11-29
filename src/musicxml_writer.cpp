@@ -409,9 +409,13 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             if (v + 1 > voiceCount) voiceCount = v + 1;
         }
         std::vector<std::vector<NoteEvent>> voiceNotes(voiceCount);
+        // 每个声部音符在 ns 里的原索引：三连音必须逐声部检测后再按这张表
+        // 映射回 ns 序（后面 seg 循环用 ns 索引 i 查 triplets）。
+        std::vector<std::vector<int>> voiceSlots(voiceCount);
         for (size_t i = 0; i < ns.size(); ++i) {
             const int v = (i < voiceOf.size()) ? voiceOf[i] : 0;
             voiceNotes[v].push_back(ns[i]);
+            voiceSlots[v].push_back((int)i);
         }
         std::vector<int> voiceChannel(voiceCount, -1);
         for (int v = 0; v < voiceCount; ++v)
@@ -450,7 +454,18 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
         // 以「起点音头所在谱表」为锚，stop 复用该 <staff>。起点与终点常跨小节，
         // 所以锚记在 emitDirections 之外（按 voice 记），stop 消费后清零。
         std::vector<int> wedgeAnchorStaff(voiceCount, -1);
-        auto triplets = detectTriplets(ns, division);
+        // 三连音必须逐声部检测：detectTriplets 靠「三音首尾相接」判组，
+        // 同轨复调把另一声部的音头插进这组三音之间时，整轨 ns 上相邻三音
+        // 不再相接，第一组就被漏标、写成附点十六分；文本谱与 HTML 都按
+        // 逐声部 PartView 检测，所以只有 MusicXML 掉队。这里对齐同一口径：
+        // 每个 voice 独立检测，再按 voiceSlots 映射回 ns 索引序。
+        // 单声部素材的 voiceNotes[0] 与 ns 顺序一致，输出逐字节不变。
+        std::vector<bool> triplets(ns.size(), false);
+        for (int v = 0; v < voiceCount; ++v) {
+            auto vt = detectTriplets(voiceNotes[v], division);
+            for (size_t k = 0; k < vt.size() && k < voiceSlots[v].size(); ++k)
+                if (vt[k]) triplets[voiceSlots[v][k]] = true;
+        }
         std::vector<Segment> segs;
         segs.reserve(ns.size() * 2);
 

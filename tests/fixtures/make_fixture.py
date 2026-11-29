@@ -3208,6 +3208,13 @@ def main() -> None:
         f.write(tcdata)
     print(f"wrote {tcpath} ({len(tcdata)} bytes)")
 
+    # 同轨复调三连音：副声部音头插进三连音组，MusicXML 逐声部检测（v1.190）
+    ptpath = os.path.join(here, "poly_triplet.mid")
+    with open(ptpath, "wb") as f:
+        ptdata = build_poly_triplet()
+        f.write(ptdata)
+    print(f"wrote {ptpath} ({len(ptdata)} bytes)")
+
     # 倚音时值计入 --verify 期望偏差（v1.160 回归闸门）
     ghpath = os.path.join(here, "grace_hole_dev.mid")
     with open(ghpath, "wb") as f:
@@ -4574,6 +4581,53 @@ def build_triplet_crossbar() -> bytes:
 
     return (b"MThd" + struct.pack(">IHHH", 6, 1, 2, 480)
             + t0.render() + t1.render())
+
+
+def build_poly_triplet() -> bytes:
+    """同轨复调：副声部长音音头插进三连音音头之间，MusicXML 不能漏标（v1.190）。
+
+    detectTriplets 靠「三音首尾相接」判组。单声部时三颗 160 tick 三连音首尾
+    相连，整轨与逐声部检测结果一致；但同轨再叠一个声部、其长音音头恰好落在
+    三连音的音头 tick 上时，整轨序列里相邻三音不再首尾相接，MusicXML 过去对
+    整轨 ns 检测，第一组就被漏标成附点十六分（type=16th + dot，无
+    time-modification），MuseScore 读成附点节奏；文本谱 / HTML 走逐声部
+    PartView，各自连续所以一直标对。修复后 MusicXML 也逐声部检测再映射回
+    ns 序，三端一致。
+
+    第 1 小节：声部 A 三连音 t=0/160/320，声部 B 长音 t=0/320/640（音头 320
+    插进三连音组）；第 3 小节 t=1440 起一组干净三连音作对照。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))   # 120BPM
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))        # 4/4
+    t0.add(0, meta(0x59, bytes([0, 0])))               # C 大调
+
+    mel = Track()
+    mel.add(0, meta(0x03, b"Vocal"))
+    mel.add(0, bytes([0xC0, 0x00]))
+    # 声部 A（ch0）：第一组三连音，音头被声部 B 打断
+    mel.note(0, 72, 0x5A, 0, 160)
+    mel.note(0, 74, 0x5A, 160, 160)
+    mel.note(0, 76, 0x5A, 320, 160)
+    # 声部 B（ch1）：长音音头 0 / 320 / 640，320 插进上面的三连音组
+    mel.note(1, 60, 0x50, 0, 480)
+    mel.note(1, 62, 0x50, 320, 480)
+    mel.note(1, 64, 0x50, 640, 480)
+    # 对照：第 3 小节一组干净三连音（无交错声部）
+    mel.note(0, 77, 0x5A, DIV * 3, 160)
+    mel.note(0, 79, 0x5A, DIV * 3 + 160, 160)
+    mel.note(0, 81, 0x5A, DIV * 3 + 320, 160)
+
+    acc = Track()
+    acc.add(0, meta(0x03, b"Piano"))
+    acc.add(0, bytes([0xC0, 0x00]))
+    for base in (0, DIV * 4):
+        for p in (48, 52, 55):
+            acc.note(0, p, 0x46, base, DIV * 4)
+
+    return (b"MThd" + struct.pack(">IHHH", 6, 1, 3, DIV)
+            + t0.render() + mel.render() + acc.render())
 
 
 def build_grace_hole_dev() -> bytes:
