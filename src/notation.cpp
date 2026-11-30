@@ -1628,12 +1628,21 @@ std::string KeyMap::summary(const BarGrid& grid) const {
 }
 
 // 输出单个轨的简谱，返回该轨输出文本
+//
+// usedChords（v1.196.0）：这条谱行**真印出去**的和弦名集合。小标题的
+// 「· 和弦: N 个」过去按整张和弦表去数（distinctChordCount），于是把这条谱行
+// 根本画不到的和弦也算进声明里：带 --lyrics 时旋律轨改挂到人声轨，人声轨
+// 收尾之后伴奏还在换和弦，那片区域文本谱与 HTML 都不画（两端按设计不补尾
+// 休止），声明数就比读者能数到的多一个。改成让绘制方回报自己印了哪些，
+// 声明与谱面自然恒等——和弦若被将来的排版改动漏掉，声明数跟着变，不会再
+// 出现「声明 3、谱面 2」这种只有读者为难的局面。
 static std::string formatTrack(
     const std::vector<NoteEvent>& notes,
     const KeyMap& keys, const MidiData& data, const ExpressionMap& expr,
     const std::map<long, std::string>* chords = nullptr,
     bool barNumbers = false,
-    const std::set<long>* syllableTicks = nullptr) {
+    const std::set<long>* syllableTicks = nullptr,
+    std::set<std::string>* usedChords = nullptr) {
 
     std::ostringstream os;
     int currentBar = -1;
@@ -1740,6 +1749,7 @@ static std::string formatTrack(
             auto it = chords->find(grid.barStart(bar));
             if (it != chords->end() && it->second != lastChord) {
                 os << "[" << it->second << "] ";
+                if (usedChords) usedChords->insert(it->second);
                 lastChord = it->second;
             }
             lastChordTick = std::max(lastChordTick, grid.barStart(bar));
@@ -1803,12 +1813,40 @@ static std::string formatTrack(
             while (t < endTick) {
                 long bar = barOf(t);
                 switchToBar(bar, t, partChannel);
-                long seg = std::min(endTick, grid.barEnd(bar)) - t;
+                const long barEnd = grid.barEnd(bar);
+                long segEnd = std::min(endTick, barEnd);
+                if (segEnd <= t) break;                 // 防御：避免死循环
+                // 休止里换和弦（v1.196.0）：和弦标记只挂在音头上（下面音符循环
+                // 里那段 upper_bound 补小节中段的换和弦），整段休止里没有任何
+                // 音头，落在休止中间的换和弦就被整条吞掉——而小标题的
+                // 「和弦: N 个」按整张和弦表去数，把它算进去了，于是声明 3 个、
+                // 谱面只画出 2 个。这里按和弦 tick 把休止切开，让每个和弦都有
+                // 落点；切出来的每一小段仍按原来的档位规则折算是休止符。
+                if (chords) {
+                    for (;;) {
+                        auto cit = chords->upper_bound(t);
+                        if (cit == chords->end() || cit->first >= segEnd) break;
+                        const long ct = cit->first;
+                        if (ct > t) {
+                            const long h = emitDurationTokens(os, "0", ct - t, t, barEnd,
+                                                              data.division, "", true, false);
+                            if (h > 0) { holeTicks = h; holeBar = bar; }
+                        }
+                        if (cit->second != lastChord) {
+                            os << "[" << cit->second << "] ";
+                            if (usedChords) usedChords->insert(cit->second);
+                            lastChord = cit->second;
+                        }
+                        lastChordTick = std::max(lastChordTick, ct);
+                        t = ct;
+                    }
+                }
+                long seg = segEnd - t;
                 if (seg <= 0) break;                    // 防御：避免死循环
                 // 这一段延伸到小节末 = 后面没有别的列，按最近档把小节填满只是
                 // 观感上的事；否则上取整会把后面的音头整体推后一位。
-                const bool fills = (t + seg == grid.barEnd(bar));
-                const long h = emitDurationTokens(os, "0", seg, t, grid.barEnd(bar),
+                const bool fills = (t + seg == barEnd);
+                const long h = emitDurationTokens(os, "0", seg, t, barEnd,
                                                   data.division, "", true, fills);
                 if (h > 0) { holeTicks = h; holeBar = bar; }
                 t += seg;
@@ -1842,6 +1880,7 @@ static std::string formatTrack(
             }
             if (!pending.empty()) {
                 os << "[" << pending << "] ";
+                if (usedChords) usedChords->insert(pending);
                 lastChord = pending;
             }
         }
@@ -1948,13 +1987,6 @@ static std::string formatTrack(
     if (inTriplet) os << ")";
     os << " |\n";
     return os.str();
-}
-
-// 不同和弦名的个数（同一个小节反复出现的同一个和弦只算一个）
-static size_t distinctChordCount(const std::map<long, std::string>& byBar) {
-    std::set<std::string> names;
-    for (const auto& kv : byBar) names.insert(kv.second);
-    return names.size();
 }
 
 // 速度摘要：单一速度写 "♩=120"，变速曲目写 "♩=120 → 90(第5小节)"。
@@ -2402,11 +2434,6 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
         }
         if (pv.voiceCount > 1)
             label += " · 声部" + std::to_string(pv.voice + 1);
-        os << "[" << label << "] (" << ns.size() << " 音符)";
-        if (isMain && !chordByBar.empty()) {
-            os << " · 和弦: " << distinctChordCount(chordByBar) << " 个";
-        }
-        os << "\n";
         std::set<long> ownedSyllables;
         if (t == mainTrack)
             for (const auto& n : ns) {
@@ -2415,8 +2442,18 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
                     lyricAssign.at.find(n.startTicks) != lyricAssign.at.end())
                     ownedSyllables.insert(n.startTicks);
             }
-        os << formatTrack(ns, keys, data, expr, isMain ? &chordByBar : nullptr,
-                          barNumbers, &ownedSyllables);
+        // 先画谱行，再写小标题（v1.196.0）：标题里的「和弦: N 个」要报这条
+        // 谱行**真印出去**的和弦个数，不能事后按整张和弦表去猜。
+        std::set<std::string> usedChords;
+        const std::string body =
+            formatTrack(ns, keys, data, expr, isMain ? &chordByBar : nullptr,
+                        barNumbers, &ownedSyllables,
+                        isMain ? &usedChords : nullptr);
+        os << "[" << label << "] (" << ns.size() << " 音符)";
+        if (isMain && !usedChords.empty()) {
+            os << " · 和弦: " << usedChords.size() << " 个";
+        }
+        os << "\n" << body;
     }
     return os.str();
 }

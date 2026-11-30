@@ -1161,15 +1161,32 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
             long gap = upto - prevEnd;
             if (gap < restGateTicks(data.division)) return;
             flushBeam();          // 休止符打断减时线
-            double restBeats = (double)gap / data.division;
-            // 这一段休止是否一直铺到所属小节的末尾：只有那样的休止符按最近
-            // 档「填满小节」才是纯观感问题，中间位置填满会把后面的列推后。
-            const bool barFinal =
-                upto >= grid.barEnd((int)grid.barIndex(prevEnd));
-            emit(restColumns(gap, data.division, restBeats,
-                             chordMarkFor(prevEnd), dynMarkFor(prevEnd), octSpace,
-                             barFinal),
-                 prevEnd, true);
+            // 休止里换和弦（v1.196.0）：restColumns 只把和弦标记挂到第一列，
+            // 一段休止跨过多个和弦时后面的全丢（chordMarkFor 还会把它们一起
+            // 推进游标，连后面都补不回来）。整段休止里没有任何音头，而文本谱
+            // 与 MusicXML 现在都会把和弦补出来，HTML 不补就成三端不一致。
+            // 按和弦 tick 把这一段切开，每段各自带自己的和弦。
+            std::vector<long> cuts;
+            if (isMainTop) {
+                for (auto it2 = chordAt.upper_bound(prevEnd);
+                     it2 != chordAt.end() && it2->first < upto; ++it2)
+                    cuts.push_back(it2->first);
+            }
+            long start = prevEnd;
+            for (size_t i = 0; i <= cuts.size(); i++) {
+                const long end = (i < cuts.size()) ? cuts[i] : upto;
+                if (end <= start) continue;
+                double restBeats = (double)(end - start) / data.division;
+                // 这一段休止是否一直铺到所属小节的末尾：只有那样的休止符按最近
+                // 档「填满小节」才是纯观感问题，中间位置填满会把后面的列推后。
+                const bool barFinal =
+                    end >= grid.barEnd((int)grid.barIndex(start));
+                emit(restColumns(end - start, data.division, restBeats,
+                                 chordMarkFor(start), dynMarkFor(start), octSpace,
+                                 barFinal),
+                     start, true);
+                start = end;
+            }
         };
 
         bool firstNote = true;
@@ -1233,14 +1250,42 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                     }
                     // 旋律还没进来、伴奏已经在走的前奏小节：和弦照标，
                     // 否则开头的 4 小节就是四块空白，看不出和声进行。
-                    // 休止时值按本小节的实际长度算——弱起小节比正常小节短
-                    double restBeats = (double)grid.barSpan(b) / data.division;
-                    body << "</span><span class='notes'>"
-                         << withDyn(withChord(noteColumn("0", 0, 0, restBeats, "", "",
-                                                         nullptr, octSpace),
-                                              chordMarkFor(grid.barStart(b))),
-                                    dynMarkFor(grid.barEnd(b) - 1))
-                         << "</span></span>";
+                    // 休止时值按本小节的实际长度算——弱起小节比正常小节短。
+                    // 一小节里有两个以上和弦时（v1.196.0）按和弦 tick 切开各占
+                    // 一列：否则 chordMarkFor 只留最后一个，前面那个和弦连同它
+                    // 的位置一起丢，小标题的「和弦: N 个」还把它算在内。
+                    // 只有单个和弦时仍走原来那一列，输出逐字节不变。
+                    body << "</span><span class='notes'>";
+                    {
+                        const long bstart = grid.barStart(b);
+                        const long bend = grid.barEnd(b);
+                        const std::string emptyDyn = dynMarkFor(bend - 1);
+                        std::vector<long> cuts;
+                        for (auto it2 = chordAt.upper_bound(bstart);
+                             it2 != chordAt.end() && it2->first < bend; ++it2)
+                            cuts.push_back(it2->first);
+                        double restBeats = (double)grid.barSpan(b) / data.division;
+                        if (cuts.empty()) {
+                            body << withDyn(withChord(noteColumn("0", 0, 0, restBeats,
+                                                                 "", "", nullptr, octSpace),
+                                                      chordMarkFor(bstart)),
+                                            emptyDyn);
+                        } else {
+                            long s = bstart;
+                            for (size_t i = 0; i <= cuts.size(); i++) {
+                                const long e = (i < cuts.size()) ? cuts[i] : bend;
+                                if (e <= s) continue;
+                                double rb = (double)(e - s) / data.division;
+                                std::string col = noteColumn("0", 0, 0, rb, "", "",
+                                                             nullptr, octSpace);
+                                col = withChord(col, chordMarkFor(s));
+                                if (i == cuts.size()) col = withDyn(col, emptyDyn);
+                                body << col;
+                                s = e;
+                            }
+                        }
+                    }
+                    body << "</span></span>";
                     prevEnd = std::max(prevEnd, grid.barEnd(b));
                 }
 

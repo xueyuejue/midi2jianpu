@@ -72,7 +72,12 @@ static void emitHarmonyStep(std::ostringstream& xml, const char* tag, int pc, bo
 // 现在写 <harmony>，MuseScore / Finale 会在谱表上方显示和弦名。
 // kind 用 MusicXML 标准值（语义），text 属性放我们的显示后缀——m7b5、7sus4
 // 没有对应的标准 kind，靠 text 才能原样显示。转位写 <bass>。
-static void emitHarmonyXml(std::ostringstream& xml, const ChordMark& cm, bool flat) {
+//
+// offsetDiv（v1.196.0）：<offset>，单位是 division，表示「从当前音乐位置再往后
+// 挪多少」。整小节休止的小节里没有音符可以拿来插符号，和弦只能写在休止之前，
+// 靠它落到自己真正的拍位上；不然一小节里第 3 拍换的和弦会被画到第一拍。
+static void emitHarmonyXml(std::ostringstream& xml, const ChordMark& cm, bool flat,
+                           long offsetDiv = 0) {
     if (cm.rootPc < 0) return;
     xml << "      <harmony><root>";
     emitHarmonyStep(xml, "root", cm.rootPc, flat);
@@ -84,6 +89,7 @@ static void emitHarmonyXml(std::ostringstream& xml, const ChordMark& cm, bool fl
         emitHarmonyStep(xml, "bass", cm.bassPc, flat);
         xml << "</bass>";
     }
+    if (offsetDiv > 0) xml << "<offset>" << offsetDiv << "</offset>";
     xml << "</harmony>\n";
 }
 
@@ -1031,6 +1037,22 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             xml << ">\n";
             emitAttributes(b);   // 开头就是空小节时，属性要写在这里
             emitDirections(b);  // 段落标记可能落在纯休止的前奏
+            // 和弦符号（v1.196.0）：和弦轨上「整小节只有休止」的小节过去只写
+            // 一条整小节休止，和弦一个字节都不写——前奏、间奏、尾节里的和弦
+            // 在 MusicXML 里就这么静默消失了（文本谱与 HTML 一直照印，因为
+            // 它们按小节查表、不看这一小节有没有音符）。这里补上，位置用
+            // <offset> 还原到它真正的拍位。
+            if (writeChords) {
+                auto ci = chordsByBar.find((int)b);
+                if (ci != chordsByBar.end()) {
+                    const long bstart = grid.barStart(b);
+                    for (const ChordMark* cm : ci->second) {
+                        if (cm == nullptr) continue;
+                        emitHarmonyXml(xml, *cm, prefersFlats(keys.at(cm->startTick)),
+                                       cm->startTick - bstart);
+                    }
+                }
+            }
             if (grand) {
                 // 大谱表：上下两行谱各写一条全小节休止，中间退回谱表开头。
                 xml << "      <note><rest measure=\"yes\"/><duration>"

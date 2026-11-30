@@ -6739,8 +6739,11 @@ def main():
           "%d/%d %s %s" % (rc0, rc1, err0[:120], err1[:120]))
     check("[Acc] (24 音符) · 和弦: 3 个" in plain,
           "无歌词时文本谱和弦标在 Acc 轨", plain[:160])
-    check("[Vox] (6 音符) · 和弦: 4 个" in with_words,
-          "外部歌词时文本谱和弦改标在 Vox 轨", with_words[:200])
+    # v1.196.0 起声明数改成「这条谱行真画出去的」：Vox 只唱 2 小节，第 4 个
+    # 和弦（D7sus4/C）落在它收尾之后的伴奏区，文本谱与 HTML 按设计不补尾休止，
+    # 那里一个字符都不印，所以声明从 4 改成 3。旧值 4 是修复前的谎报。
+    check("[Vox] (6 音符) · 和弦: 3 个" in with_words,
+          "外部歌词时文本谱和弦改标在 Vox 轨，且声明数与谱面一致", with_words[:200])
     check("[Acc] (24 音符) · 和弦" not in with_words,
           "外部歌词时文本谱不再把和弦留在 Acc 轨", with_words[:200])
     check("春" not in with_words,
@@ -6754,8 +6757,11 @@ def main():
     p2 = xml.find('<part id="P2">')
     p3 = xml.find('<part id="P3">')
     vox_xml = xml[p2:p3] if p2 >= 0 and p3 > p2 else ""
-    check(vox_xml.count("<harmony>") == 3,
-          "MusicXML 三条 <harmony> 全部落在 Vox 轨",
+    # v1.196.0：整小节休止的小节过去在 XML 里只有一个 <rest measure="yes"/>，
+    # chordsByBar 一个都不用；现在补出来，人声轨补到全曲末节的那两小节也跟着
+    # 写和弦，于是从 3 变 4（文本谱仍只声明画得到的 3 个，见上一组）。
+    check(vox_xml.count("<harmony>") == 4,
+          "MusicXML 四条 <harmony> 全部落在 Vox 轨（含补出来的尾节）",
           "count=%d" % vox_xml.count("<harmony>"))
 
     group("[161] v1.184.0 纯文本谱也按 --lyrics 选旋律轨")
@@ -6780,8 +6786,8 @@ def main():
           "警告不再谎称文本谱忽略歌词", err_a[:240])
     check("歌词已加载: 6 行" in out_a,
           "纯文本模式也解析并报告歌词", out_a[:200])
-    check("[Vox] (6 音符) · 和弦: 4 个" in only,
-          "纯文本模式和弦挂到歌词对齐的 Vox 轨", only[:200])
+    check("[Vox] (6 音符) · 和弦: 3 个" in only,
+          "纯文本模式和弦挂到歌词对齐的 Vox 轨，且声明数与谱面一致", only[:200])
     check(only == both,
           "只出文本与同时出 HTML 的文本谱逐字节同源",
           "only=%s both=%s" % (only[:100], both[:100]))
@@ -6998,6 +7004,74 @@ def main():
     check(rc_p4 != 0 and "弱起 4 拍不小于整小节" in err_p4,
           "同一份输出里「4 拍」只出现在拒绝文案里，不再出现在页眉",
           err_p4[-200:])
+
+    group("[170] v1.196.0 旋律轨整小节休止的地方，和弦不再消失")
+    # 旋律轨前几小节整小节休止、伴奏在那里走和声，是最常见的写法（前奏、间奏）。
+    # 旧版三端都只把和弦挂在「音头」上：文本谱与 HTML 在一段休止里只留最后一个
+    # 和弦（chordMarkFor 的取舍），MusicXML 更彻底——整小节休止的小节根本不进
+    # openMeasure，只写一条整小节休止，和弦一个都不写。而小标题的「和弦: N 个」
+    # 按整张和弦表去数，把丢掉的那些算进去了：声明 3 个、谱面只有 2 个名字。
+    lc_mid = os.path.join(FIXTURES, "lyric_chord.mid")
+    lt_mid = os.path.join(FIXTURES, "lyric_track.mid")
+    with tempfile.TemporaryDirectory() as td:
+        lc_xml = os.path.join(td, "lc.xml")
+        lc_html = os.path.join(td, "lc.html")
+        lt_xml = os.path.join(td, "lt.xml")
+        rc_t, txt_lc, err_t = run(exe, lc_mid)
+        rc_x, _, err_x = run(exe, lc_mid, "--musicxml", lc_xml)
+        rc_h, _, _ = run(exe, lc_mid, "--html", lc_html)
+        rc_lx, _, _ = run(exe, lt_mid, "--musicxml", lt_xml)
+        xml_lc = open(lc_xml, encoding="utf-8").read()
+        html_lc = open(lc_html, encoding="utf-8").read()
+        xml_lt = open(lt_xml, encoding="utf-8").read()
+    check(rc_t == 0 and rc_x == 0 and rc_h == 0 and rc_lx == 0,
+          "lyric_chord / lyric_track 三端导出都成功",
+          "%d/%d/%d/%d %s %s" % (rc_t, rc_x, rc_h, rc_lx, err_t[-120:], err_x[-120:]))
+    check("[Gmaj7]" in txt_lc,
+          "文本谱印出落在整小节休止中段的 Gmaj7（旧版被吞）", txt_lc[-320:])
+    check(xml_lc.count("<harmony>") == 4,
+          "MusicXML 四个和弦一个不少（旧版整小节休止的小节写 0 个）",
+          str(xml_lc.count("<harmony>")))
+    check("<offset>960</offset>" in xml_lc,
+          "小节中段的和弦用 <offset> 落在第 3 拍，不被顶到第一拍",
+          xml_lc[xml_lc.find("<offset>"):][:80])
+    check(html_lc.count("class='chordx'") == 4 and "chordx'>Gmaj7" in html_lc,
+          "HTML 四个和弦与文本谱、MusicXML 同数（旧版只挂一个）",
+          str(html_lc.count("class='chordx'")))
+    check(xml_lt.count("<harmony>") == 3,
+          "lyric_track 的 3 个和弦也全补回来了（旧版 0 个）",
+          str(xml_lt.count("<harmony>")))
+    # 说真话的判据：小标题声明几个和弦，谱面就得出现几个**不同**的和弦名。
+    m_claim = re.search(r"和弦: (\d+) 个", txt_lc)
+    drawn = re.findall(r"<span class='chordx'>([^<]*)</span>", html_lc)
+    check(m_claim is not None and int(m_claim.group(1)) == len(set(drawn)),
+          "「和弦: N 个」的 N 等于谱面实际出现的不同和弦名个数",
+          "%s vs %r" % (m_claim.group(1) if m_claim else "?", sorted(set(drawn))))
+
+    # 带歌词时旋律轨改挂到短得多的 Vox 轨：伴奏在它收尾之后还在换和弦，那片
+    # 区域文本谱与 HTML 按设计不补尾休止（一个字符都不印），MusicXML 却必须把
+    # part 补到全曲末节、和弦照写。声明数只能报「画得到的」，否则读者数不上。
+    with tempfile.TemporaryDirectory() as td:
+        lt_txt = os.path.join(td, "lt.txt")
+        lt_html = os.path.join(td, "lt.html")
+        lt_lx_xml = os.path.join(td, "lt_lx.xml")
+        rc_lw, _, err_lw = run(exe, lt_mid, "--lyrics",
+                               os.path.join(FIXTURES, "lyric_track.lrc"),
+                               "--output", lt_txt, "--html", lt_html,
+                               "--musicxml", lt_lx_xml)
+        txt_lt = open(lt_txt, encoding="utf-8").read()
+        html_lt = open(lt_html, encoding="utf-8").read()
+        xml_lt_lx = open(lt_lx_xml, encoding="utf-8").read()
+    check(rc_lw == 0, "lyric_track 带歌词三端导出成功", "%d %s" % (rc_lw, err_lw[-120:]))
+    m_lt = re.search(r"和弦: (\d+) 个", txt_lt)
+    drawn_lt = re.findall(r"<span class='chordx'>([^<]*)</span>", html_lt)
+    check(m_lt is not None and int(m_lt.group(1)) == len(set(drawn_lt)) == 3,
+          "Vox 只唱 2 小节：声明 3 个 = HTML 画出的 3 个（旧版声明 4 个）",
+          "%s vs %r" % (m_lt.group(1) if m_lt else "?", sorted(set(drawn_lt))))
+    check(xml_lt_lx.count("<harmony>") == 4,
+          "MusicXML 的 Vox 补到全曲末节，尾节和弦也写（4 个）；"
+          "它比文本谱多，是因为矩形谱不能把 part 截短",
+          str(xml_lt_lx.count("<harmony>")))
 
     print("\n" + "-" * 48)
     if failures:

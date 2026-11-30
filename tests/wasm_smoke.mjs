@@ -4260,8 +4260,10 @@ if (existsSync(twoLyrics76)) {
   const xml = w.call('midi2jianpu_musicxml', -1, 1) || '';
   check(plain.includes('[Acc] (24 音符) · 和弦: 3 个'),
     'WASM 无歌词时文本谱和弦标在 Acc 轨', plain.slice(0, 160));
-  check(text.includes('[Vox] (6 音符) · 和弦: 4 个'),
-    'WASM 外部歌词时文本谱和弦改标在 Vox 轨', text.slice(0, 200));
+  // v1.196.0：声明数改成「Vox 这条谱行真画出去的」= 3。Vox 只唱 2 小节，第 4 个
+  // 和弦落在它收尾之后的伴奏区，网页文本谱与 HTML 按设计不补尾休止，那里不印。
+  check(text.includes('[Vox] (6 音符) · 和弦: 3 个'),
+    'WASM 外部歌词时文本谱和弦改标在 Vox 轨，声明数与谱面一致', text.slice(0, 200));
   check(!text.includes('[Acc] (24 音符) · 和弦'),
     'WASM 外部歌词时文本谱不再把和弦留在 Acc 轨', text.slice(0, 200));
   const vh = html.indexOf('<h3>Vox');
@@ -4272,8 +4274,10 @@ if (existsSync(twoLyrics76)) {
   const p2 = xml.indexOf('<part id="P2">');
   const p3 = xml.indexOf('<part id="P3">');
   const voxXml = p2 >= 0 && p3 > p2 ? xml.slice(p2, p3) : '';
-  check((voxXml.match(/<harmony>/g) || []).length === 3,
-    'WASM MusicXML 三条 <harmony> 全部落在 Vox 轨', voxXml.slice(0, 80));
+  // 人声轨被补到全曲末节，尾节的和弦也写进去 —— 所以比文本谱多一个。
+  check((voxXml.match(/<harmony>/g) || []).length === 4,
+    'WASM MusicXML 四条 <harmony> 全部落在 Vox 轨（含补出来的尾节）',
+    voxXml.slice(0, 80));
   w.setLyrics('');
   const reset = w.call('midi2jianpu_parse', -1, 1) || '';
   check(reset.includes('[Acc] (24 音符) · 和弦: 3 个') && reset === plain,
@@ -4605,6 +4609,72 @@ if (existsSync(twoLyrics76)) {
     '附点四分弱起写 3.75 拍（旧版说 3.8 拍）', t375.slice(0, 200));
   mod._midi2jianpu_set_pickup(-1);
   mod._free(p);
+}
+// ---- 121. v1.196.0 旋律轨整小节休止的地方，和弦不再消失 ----
+// 旋律轨前几小节整小节休止、伴奏在那里走和声（前奏 / 间奏最常见）。网页与
+// CLI 共用同一套 writer，旧版三端都把和弦挂在音头上：文本谱与 HTML 在一段
+// 休止里只留最后一个和弦，MusicXML 则整小节休止的小节一个 <harmony> 都不写。
+{
+  const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'lyric_chord.mid')));
+  const p = mod._malloc(midi.length);
+  mod.HEAPU8.set(midi, p);
+  mod._midi2jianpu_set_track(-1);
+  mod._midi2jianpu_set_transpose(0);
+  mod._midi2jianpu_set_gong(-1, 99);
+  mod._midi2jianpu_set_use_pentatonic(1);
+  mod._midi2jianpu_set_pickup(-1);
+  // 调号必须显式传「自动」（-1, 1）：这两个形参没有默认值。
+  const xml = mod.UTF8ToString(mod._midi2jianpu_musicxml(p, midi.length, -1, 1)) || '';
+  const html = mod.UTF8ToString(mod._midi2jianpu_html(p, midi.length, -1, 1)) || '';
+  const txt = mod.UTF8ToString(mod._midi2jianpu_parse(p, midi.length, -1, 1)) || '';
+  check((xml.match(/<harmony>/g) || []).length === 4,
+    '网页导出的 MusicXML 四个和弦一个不少（旧版整小节休止的小节写 0 个）',
+    String((xml.match(/<harmony>/g) || []).length));
+  check(xml.includes('<offset>960</offset>'),
+    '小节中段的和弦用 <offset> 落在第 3 拍，不被顶到第一拍',
+    xml.slice(xml.indexOf('<offset>'), xml.indexOf('<offset>') + 60));
+  check((html.match(/class='chordx'/g) || []).length === 4 &&
+        html.includes("chordx'>Gmaj7"),
+    '网页 HTML 四个和弦与文本谱、MusicXML 同数（旧版只挂一个）',
+    String((html.match(/class='chordx'/g) || []).length));
+  check(txt.includes('[Gmaj7]'),
+    '网页文本谱也印出落在休止中段的 Gmaj7（旧版被吞）',
+    txt.slice(-320));
+  // 声明数必须等于谱面真能数到的：不传歌词时旋律轨是音符最多的 Acc（铺满全曲），
+  // 声明 3 个、HTML 画出 3 个。
+  const claim = (txt.match(/和弦: (\d+) 个/) || [])[1];
+  const kinds = new Set([...html.matchAll(/class='chordx'>([^<]*)</g)].map(m => m[1]));
+  check(claim === String(kinds.size),
+    '网页文本谱「和弦: N 个」的 N 等于 HTML 画出的不同和弦名个数',
+    `${claim} vs ${JSON.stringify([...kinds])}`);
+  mod._free(p);
+
+  // 带歌词时旋律轨改挂到短得多的 Vox 轨：伴奏在它收尾之后还在换和弦，那片区域
+  // 文本谱与 HTML 按设计不补尾休止，MusicXML 却必须把 part 补到全曲末节。声明
+  // 数只能报「画得到的」——旧版报 4，读者数得到 3。
+  {
+    const ltMidi = new Uint8Array(readFileSync(path.join(FIXTURES, 'lyric_track.mid')));
+    const ltLrc = readFileSync(path.join(FIXTURES, 'lyric_track.lrc'), 'utf8');
+    const lp2 = mod._malloc(mod.lengthBytesUTF8(ltLrc) + 1);
+    mod.stringToUTF8(ltLrc, lp2, mod.lengthBytesUTF8(ltLrc) + 1);
+    mod._midi2jianpu_set_lyrics(lp2);
+    const q = mod._malloc(ltMidi.length);
+    mod.HEAPU8.set(ltMidi, q);
+    const ltTxt = mod.UTF8ToString(mod._midi2jianpu_parse(q, ltMidi.length, -1, 1)) || '';
+    const ltXml = mod.UTF8ToString(mod._midi2jianpu_musicxml(q, ltMidi.length, -1, 1)) || '';
+    const ltHtml = mod.UTF8ToString(mod._midi2jianpu_html(q, ltMidi.length, -1, 1)) || '';
+    mod._free(q);
+    mod._free(lp2);
+    mod._midi2jianpu_set_lyrics(0);
+    const ltClaim = (ltTxt.match(/和弦: (\d+) 个/) || [])[1];
+    const ltKinds = new Set([...ltHtml.matchAll(/class='chordx'>([^<]*)</g)].map(m => m[1]));
+    check(ltClaim === String(ltKinds.size) && ltClaim === '3',
+      'Vox 只唱 2 小节：网页声明 3 个 = HTML 画出的 3 个（旧版声明 4 个）',
+      `${ltClaim} vs ${JSON.stringify([...ltKinds])}`);
+    check((ltXml.match(/<harmony>/g) || []).length === 4,
+      '网页 MusicXML 的 Vox 补到全曲末节，尾节和弦也写（4 个）',
+      String((ltXml.match(/<harmony>/g) || []).length));
+  }
 }
 console.log('');
 if (failures.length) {

@@ -860,6 +860,143 @@ int main() {
     }
 
     {
+        // 和弦在休止处不许消失（v1.196.0）。
+        // 旋律轨前两小节整小节休止、伴奏轨在那里走 C → F → G（G 落在第 2 小节
+        // 第 3 拍）。旧版三端都只认「音头」：文本谱与 HTML 的和弦标记挂在音头
+        // 上，整小节休止里没有音头，落在中间的 G 被 chordMarkFor 的「只留最后
+        // 一个」吞掉；MusicXML 更彻底——整小节休止的小节根本不进 openMeasure，
+        // 只有 emitEmptyMeasure 写一条整小节休止，三个和弦一个都不写。而小标题
+        // 的「和弦: N 个」按整张和弦表去数，把丢掉的也算进去，于是声明 3 个、
+        // 谱面只画出 2 个。
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.timeSig.numerator = 4;
+        d.timeSig.denomPow = 2;
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Melody";
+        d.trackNames[1] = "Piano";
+        NoteEvent n;
+        n.velocity = 96;
+        n.durationSeconds = 0.5;
+        // 旋律轨：只在第 3、4 小节唱（8 颗单音，音域跨八度 → 旋律轨评分稳赢）
+        for (int i = 0; i < 8; i++) {
+            n.track = 0; n.channel = 0;
+            n.pitch = 72 + (i % 4) * 3;
+            n.startTicks = 3840 + i * 480;
+            n.durationTicks = 480;
+            n.startSeconds = n.startTicks / 960.0;
+            d.notes.push_back(n);
+        }
+        // 伴奏轨：C（整小节）→ F（第 2 小节前两拍）→ G（第 2 小节后两拍）
+        auto triad = [&](long tick, long dur, int root) {
+            const int iv[3] = {0, 4, 7};
+            for (int k = 0; k < 3; k++) {
+                NoteEvent m;
+                m.track = 1; m.channel = 1; m.velocity = 80;
+                m.pitch = root + iv[k];
+                m.startTicks = tick;
+                m.durationTicks = dur;
+                m.startSeconds = tick / 960.0;
+                m.durationSeconds = dur / 960.0;
+                d.notes.push_back(m);
+            }
+        };
+        triad(0, 1920, 60);        // C
+        triad(1920, 960, 65);      // F
+        triad(2880, 960, 67);      // G（第 2 小节第 3 拍）
+
+        const KeyEstimate kc{0, true};
+        const std::string jp = formatJianpu(d, kc);
+        check(jp.find("· 和弦: 3 个") != std::string::npos,
+              "小标题仍是 3 个不同和弦，实际: "
+              + jp.substr(0, jp.find('\n', jp.find("[Melody]"))));
+        check(jp.find("[G]") != std::string::npos,
+              "落在整小节休止中段的 G 和弦也印出来了（旧版被吞）: " + jp);
+        // 声明 3 个 = 谱面实际出现的 3 个不同和弦名，三者都在
+        check(jp.find("[C]") != std::string::npos &&
+              jp.find("[F]") != std::string::npos,
+              "C / F 两个小节起始和弦照旧: " + jp);
+
+        const std::string mx = renderMusicXml(d, kc);
+        check(occurrences(mx, "<harmony>") == 3,
+              "MusicXML 三个和弦一个不少（旧版整小节休止的小节写 0 个），实际: "
+              + std::to_string(occurrences(mx, "<harmony>")));
+        check(mx.find("<offset>960</offset>") != std::string::npos,
+              "小节中段的 Gmaj 用 <offset> 落在第 3 拍，不被顶到第一拍: " + mx);
+
+        const std::string ht = renderHtml(d, kc, "t.mid");
+        check(occurrences(ht, "class='chordx'") == 3 &&
+              ht.find("chordx'>G") != std::string::npos,
+              "HTML 三个和弦也一个不少（旧版整小节休止只挂一个），实际: "
+              + std::to_string(occurrences(ht, "class='chordx'")));
+    }
+
+    {
+        // 小标题的「和弦: N 个」必须等于谱面真画出来的（v1.196.0）。
+        // 旋律轨只唱前两小节、伴奏一路走到第 4 小节：第 3、4 小节的换和弦
+        // 在这条谱行的范围之外——文本谱与 HTML 按设计不补尾休止，那两小节
+        // 一个字符都不印，于是整张和弦表里的 4 个和弦只有 2 个有落点。
+        // 旧版按整张表去数，声明「4 个」而读者只数得到 2 个。
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.timeSig.numerator = 4;
+        d.timeSig.denomPow = 2;
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Melody";
+        d.trackNames[1] = "Piano";
+        NoteEvent n;
+        n.velocity = 96;
+        n.durationSeconds = 0.5;
+        // 旋律轨：只在前两小节唱 8 颗单音
+        for (int i = 0; i < 8; i++) {
+            n.track = 0; n.channel = 0;
+            n.pitch = 72 + (i % 4) * 3;
+            n.startTicks = i * 480;
+            n.durationTicks = 480;
+            n.startSeconds = n.startTicks / 960.0;
+            d.notes.push_back(n);
+        }
+        auto triad = [&](long tick, long dur, int root) {
+            const int iv[3] = {0, 4, 7};
+            for (int k = 0; k < 3; k++) {
+                NoteEvent m;
+                m.track = 1; m.channel = 1; m.velocity = 80;
+                m.pitch = root + iv[k];
+                m.startTicks = tick;
+                m.durationTicks = dur;
+                m.startSeconds = tick / 960.0;
+                m.durationSeconds = dur / 960.0;
+                d.notes.push_back(m);
+            }
+        };
+        triad(0, 1920, 60);         // C（第 1 小节）
+        triad(1920, 1920, 65);      // F（第 2 小节）
+        triad(3840, 1920, 67);      // G（第 3 小节，旋律轨已收尾）
+        triad(5760, 1920, 69);      // Am（第 4 小节，旋律轨已收尾）
+
+        const KeyEstimate kc{0, true};
+        const std::string jp = formatJianpu(d, kc);
+        const size_t hdr = jp.find("[Melody]");
+        const std::string head = (hdr == std::string::npos)
+                               ? jp.substr(0, 80)
+                               : jp.substr(hdr, jp.find('\n', hdr) - hdr);
+        check(head.find("· 和弦: 2 个") != std::string::npos,
+              "声明数与谱面能数到的和弦数一致（C / F 两个），实际: " + head);
+        check(jp.find("[G]") == std::string::npos &&
+              jp.find("[Am]") == std::string::npos,
+              "谱行范围外的和弦不硬塞进标题里声明: " + jp);
+
+        // MusicXML 另一套：矩形谱必须把每条 part 补到全曲末节，人声轨那两小节
+        // 是整小节休止，和弦照样写在上面——所以它比文本谱多两个。
+        const std::string mx = renderMusicXml(d, kc);
+        check(occurrences(mx, "<harmony>") == 4,
+              "MusicXML 仍把补出来的尾节和弦写全（4 个），实际: "
+              + std::to_string(occurrences(mx, "<harmony>")));
+    }
+
+    {
         // 网页宫音下拉与 CLI --gong 共用 keyFromGongTransposed：整八度不动
         // 宫音，非整八度连升降号侧一起平移（Gb +2 要得 Ab，不是 G#）。
         MidiData gd;
@@ -11857,8 +11994,10 @@ int main() {
         check(plain.find("[Acc] (24 音符) · 和弦: 3 个") != std::string::npos,
               "无歌词时文本谱和弦标在音符最多的 Acc 轨");
         const std::string withLyrics = formatJianpu(d, k, false, &lines);
-        check(withLyrics.find("[Vox] (6 音符) · 和弦: 4 个") != std::string::npos,
-              "外部歌词时文本谱和弦改标在歌词对齐的 Vox 轨");
+        // v1.196.0：声明数改成「Vox 这条谱行真画出去的和弦」= 3。Vox 只唱 2 小节，
+        // 第 4 个和弦落在它收尾之后的伴奏区，文本谱按设计不补尾休止，那里不印。
+        check(withLyrics.find("[Vox] (6 音符) · 和弦: 3 个") != std::string::npos,
+              "外部歌词时文本谱和弦改标在歌词对齐的 Vox 轨，声明数与谱面一致");
         check(withLyrics.find("[Acc] (24 音符) · 和弦") == std::string::npos,
               "外部歌词时文本谱不再把和弦留在 Acc 轨");
 
