@@ -216,6 +216,35 @@ int main() {
     check(keyFifths(aMinor) == 0, "a小调调号 0");
     check(keyFifths(KeyEstimate{2, false}) == -1, "d小调调号 -1");
 
+    // v1.199：音级越界不再读穿常量表。WASM 导出的 keyPitch 是 JS 侧随手传的
+    // int，第三方也能直接构造 KeyEstimate；音级本身是模 12 的量（同调号相差
+    // 八度），所以 12 就是 C。修之前 keyFifths 的 MAJOR_FIFTHS[pc] 与 keyName
+    // 的 SHARP_NAMES[pc] 都是裸下标，12 直接让网页 `Aborted()`。
+    std::cout << "\n测试调性音级越界（按模12归一，不再越界查表）\n";
+    check(keyName(KeyEstimate{12, true}) == keyName(KeyEstimate{0, true}) &&
+          keyFifths(KeyEstimate{12, true}) == keyFifths(KeyEstimate{0, true}),
+          "音级12等同0（C大调），实际: " + keyName(KeyEstimate{12, true}));
+    check(keyName(KeyEstimate{13, true}) == keyName(KeyEstimate{1, true}),
+          "音级13等同1，实际: " + keyName(KeyEstimate{13, true}));
+    check(keyFifths(KeyEstimate{24, true}) == 0, "音级24等同0");
+    check(keyName(KeyEstimate{-1, true}) == keyName(KeyEstimate{11, true}),
+          "负音级也折回，-1 等同 11，实际: " + keyName(KeyEstimate{-1, true}));
+    check(keyFifths(KeyEstimate{-1, false}) == keyFifths(KeyEstimate{11, false}),
+          "小调负音级同理");
+    check(keyFifths(KeyEstimate{100, true}) == keyFifths(KeyEstimate{4, true}) &&
+          keyFifths(KeyEstimate{100, true}) >= -7 &&
+          keyFifths(KeyEstimate{100, true}) <= 7,
+          "音级100等同4，调号仍在 -7..7");
+    check(notationDoPitchClass(KeyEstimate{2147483647, true}) == 7,
+          "INT_MAX 音级折回 7（G）");
+    check(keyName(KeyEstimate{12, false}) == keyName(KeyEstimate{0, false}),
+          "小调音级12等同0");
+    check(keyDescription(KeyEstimate{13, true}) == "1=Db 大调",
+          "越界音级的调性描述自洽, 实际: " + keyDescription(KeyEstimate{13, true}));
+    check(pitchToJianpu(60, KeyEstimate{12, true}) ==
+              pitchToJianpu(60, KeyEstimate{0, true}),
+          "越界音级的唱名换算与归一级一致");
+
     std::cout << "\n测试时值后缀\n";
     check(durationSuffix(480, 480) == "", "四分音符(1拍)");
     check(durationSuffix(240, 480) == "_", "八分音符(0.5拍)");

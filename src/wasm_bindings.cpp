@@ -131,6 +131,19 @@ static void applyRenderPipeline(m2j::MidiData& data) {
     applyQuantize(data);
 }
 
+// keyPitch 是 JS 侧随手传进来的 int，没有任何约束。音级本身是模 12 的量
+// （同调号相差八度），所以 0..11 之外的值按模 12 折回，负值一律表示自动。
+// v1.199 之前这里把 keyPitch 原样塞进 KeyEstimate，而 keyFifths / keyName
+// 拿它当裸下标查表：keyPitch=12 读穿常量表让整页 `Aborted()`，keyPitch=100
+// 更糟——不崩，但把相邻内存里的音色名印成调名（页眉出现「1=弦乐合奏」），
+// MusicXML 也会写出 <fifths>-1870628864</fifths>。下游 notation 侧另有
+// normalizePitchClass 兜底，两处都留着：这一层说明「网页参数的语义」，
+// 那一层保证「任何 KeyEstimate 都不会越界查表」。
+static int keyPitchOrAuto(int keyPitch) {
+    if (keyPitch < 0) return -1;
+    return ((keyPitch % 12) + 12) % 12;
+}
+
 // 三个渲染入口（文本 / HTML / MusicXML）共用的调性决策。手动宫音优先于
 // 手动调号，与 CLI 的 `--gong 优先于 --key` 同口径；越界的宫音在 set_gong
 // 那里就被拒了，这里拿到的必定是合法值。
@@ -141,7 +154,7 @@ static m2j::KeyEstimate chooseKey(const m2j::MidiData& data, int keyPitch,
             data, g_gongPc, g_gongHint, (g_transpose % 12) ? g_transpose : 0);
     if (keyPitch >= 0) {
         m2j::KeyEstimate chosen;
-        chosen.tonicPitchClass = keyPitch;
+        chosen.tonicPitchClass = keyPitchOrAuto(keyPitch);
         chosen.isMajor = isMajor != 0;
         return (g_transpose % 12) ? m2j::transposeKey(chosen, g_transpose)
                                   : chosen;
@@ -371,7 +384,7 @@ const char* midi2jianpu_html(const uint8_t* midiData, int size, int keyPitch, in
         keySourceNote = gongSourceNote();
     } else if (keyPitch >= 0) {
         m2j::KeyEstimate chosen;
-        chosen.tonicPitchClass = keyPitch;
+        chosen.tonicPitchClass = keyPitchOrAuto(keyPitch);
         chosen.isMajor = isMajor != 0;
         // 措辞与 CLI 的 --key 分支逐字一致：先说「用户选的原调」，再点明
         // 「已随移调平移」。反过来说成移调后的调，就等于把用户没选过的调

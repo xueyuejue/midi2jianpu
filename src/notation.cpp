@@ -465,18 +465,28 @@ KeyEstimate keyFromGongTransposed(const MidiData& data, int gongPc,
 // C=0, C#/Db=-5, D=2, D#/Eb=-3, E=4, F=-1, F#/Gb=6, G=1, G#/Ab=-4, A=3, A#/Bb=-2, B=5
 static const int MAJOR_FIFTHS[12] = {0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5};
 
+// 音级归一化到 0..11。这里是「主音音级」的唯一收口：外面填进来的
+// tonicPitchClass 不保证在范围内——WASM 导出的 keyPitch 是 JS 侧随手传的
+// int，第三方也可以直接构造 KeyEstimate。v1.199 之前 keyFifths/keyName
+// 拿裸下标查 MAJOR_FIFTHS / SHARP_NAMES：keyPitch=12 读穿常量表直接
+// `Aborted()` 崩掉整页，=100 则把相邻内存里的音色名当调名印出来
+// （页眉出现「1=弦乐合奏」），MusicXML 还会写出 <fifths>-1870628864</fifths>。
+// 音级本就是模 12 的量（同调号音高差八度），归一化比拒绝更符合语义，
+// 也与 keyFifthsOfFlatSpelling / pitchClassName 早就在用的写法一致。
+static int normalizePitchClass(int pc) { return ((pc % 12) + 12) % 12; }
+
 int keyFifths(const KeyEstimate& key) {
     // 有权威来源（MIDI 调号 / --key 的升降写法 / 转调点）就直接采信：
     // 音级查表分不出 Gb 大调与 F# 大调，只能挑较短的一侧。
     if (key.fifthsHint != kFifthsAuto) return key.fifthsHint;
-    int pc = key.tonicPitchClass;
+    const int pc = normalizePitchClass(key.tonicPitchClass);
     if (key.isMajor) return MAJOR_FIFTHS[pc];
     // 关系小调的主音比关系大调高小三度
     return MAJOR_FIFTHS[(pc + 3) % 12];
 }
 
 int keyFifthsOfFlatSpelling(int pitchClass) {
-    const int pc = ((pitchClass % 12) + 12) % 12;
+    const int pc = normalizePitchClass(pitchClass);
     // 降号写法里只有 Gb 与升号侧打平（6 降 vs 6 升），而表里默认给了 +6；
     // 其余降号（Db -5 / Eb -3 / Ab -4 / Bb -2）本来就是表里那个更短的写法。
     return pc == 6 ? -6 : MAJOR_FIFTHS[pc];
@@ -488,7 +498,8 @@ bool prefersFlats(const KeyEstimate& key) {
 
 int notationDoPitchClass(const KeyEstimate& key) {
     // 首调：大调的 1 就是主音；小调的 1 是关系大调主音（主音高小三度）
-    return key.isMajor ? key.tonicPitchClass : (key.tonicPitchClass + 3) % 12;
+    const int pc = normalizePitchClass(key.tonicPitchClass);
+    return key.isMajor ? pc : (pc + 3) % 12;
 }
 
 std::string keyName(const KeyEstimate& key) {
@@ -502,7 +513,7 @@ std::string keyName(const KeyEstimate& key) {
 std::string keyTonicName(const KeyEstimate& key) {
     static const char* SHARP_NAMES[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
     static const char* FLAT_NAMES[12]  = {"C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"};
-    const int pc = ((key.tonicPitchClass % 12) + 12) % 12;
+    const int pc = normalizePitchClass(key.tonicPitchClass);
     return prefersFlats(key) ? FLAT_NAMES[pc] : SHARP_NAMES[pc];
 }
 

@@ -4708,6 +4708,77 @@ if (existsSync(twoLyrics76)) {
     check(false, '素材 sysex_ch9_normal.mid 存在');
   }
 }
+// ---- 123. v1.199.0 网页传入的调性音级越界：不崩页，也不读出假调名 ----
+// 缺陷：三个导出只判 `keyPitch >= 0` 就把它当音级塞进 KeyEstimate，而
+// keyFifths()/keyName() 拿它当裸下标查 12 项常量表。实测 keyPitch=12（大调）
+// 让整页 `Aborted()`；=100 不崩但把相邻内存里的音色名印成调名（页眉「1=弦乐
+// 合奏」）；MusicXML 更写出 <fifths>-1870628864</fifths>。音级是模 12 的量，
+// 修法为归一化，网页侧与 notation 侧各收口一次。
+{
+  const kBytes = new Uint8Array(readFileSync(path.join(FIXTURES, 'sample.mid')));
+  const kc = makeCaller(mod);
+  kc.setMidi(kBytes);
+  const callKey = (fn, keyPitch, isMajor) => {
+    try {
+      return { text: kc.call(fn, keyPitch, isMajor) || '', err: null };
+    } catch (e) {
+      return { text: '', err: e.message };
+    }
+  };
+
+  // 旧版这里直接抛 Aborted，脚本会当场死掉；所以先单点验「不抛」。
+  const kHtml12 = callKey('midi2jianpu_html', 12, 1);
+  check(kHtml12.err === null,
+    'keyPitch=12（大调）不再让网页整页 Aborted', kHtml12.err);
+  const kHtml0 = callKey('midi2jianpu_html', 0, 1);
+  check(kHtml12.text === kHtml0.text,
+    'keyPitch=12 与 0 渲染出逐字相同的谱面（音级模 12）',
+    `${kHtml12.text.length} vs ${kHtml0.text.length} 字节`);
+
+  // 旧版：keyPitch=100 -> 4，但 100 当裸下标读穿了常量表，印出别的字符串。
+  const kHtml100 = callKey('midi2jianpu_html', 100, 1);
+  check(kHtml100.err === null && /1=E\b/.test(kHtml100.text),
+    'keyPitch=100 归一成 4（E），不再吐出音色名当调名',
+    kHtml100.text.slice(0, 120));
+  check(!kHtml100.text.includes('弦乐合奏'),
+    'keyPitch=100 的页眉里没有读穿内存带来的音色名');
+
+  const kParse13 = callKey('midi2jianpu_parse', 13, 1);
+  const kParse1 = callKey('midi2jianpu_parse', 1, 1);
+  check(kParse13.err === null && kParse13.text === kParse1.text,
+    '文本谱 keyPitch=13 与 1 逐字相同');
+
+  const kXml1000 = callKey('midi2jianpu_musicxml', 1000, 1);
+  const fifthsOf = (t) => {
+    const m = t.match(/<fifths>(-?\d+)<\/fifths>/);
+    return m ? Number(m[1]) : NaN;
+  };
+  check(kXml1000.err === null && Math.abs(fifthsOf(kXml1000.text)) <= 7,
+    'MusicXML keyPitch=1000 的 <fifths> 落在 -7..7（旧版 -1870628864）',
+    String(fifthsOf(kXml1000.text)));
+
+  // 全矩阵汇总：三个入口 × 12 个越界值 × 大小调，一个都不许抛。
+  const badPitches = [-13, -2, -1, 12, 13, 24, 100, 1000, 2147483647];
+  let thrown = 0, hugeFifths = 0;
+  for (const fn of ['midi2jianpu_parse', 'midi2jianpu_html',
+                    'midi2jianpu_musicxml']) {
+    for (const p of badPitches) {
+      for (const maj of [1, 0]) {
+        const r = callKey(fn, p, maj);
+        if (r.err !== null) thrown++;
+        if (fn === 'midi2jianpu_musicxml' && Math.abs(fifthsOf(r.text)) > 7)
+          hugeFifths++;
+      }
+    }
+  }
+  check(thrown === 0,
+    `54 次越界调性调用全部返回（0 次异常，实际 ${thrown}）`,
+    String(thrown));
+  check(hugeFifths === 0,
+    `越界调性的 XML 调号全部在 -7..7（越界 ${hugeFifths} 处）`,
+    String(hugeFifths));
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

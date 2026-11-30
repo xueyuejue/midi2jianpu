@@ -19,7 +19,7 @@ constexpr int kFifthsAuto = 99;
 
 // 调性识别结果
 struct KeyEstimate {
-    int tonicPitchClass = 0;  // 0=C ... 11=B
+    int tonicPitchClass = 0;  // 0=C ... 11=B；越界值按模 12 归一（v1.199）
     bool isMajor = true;
     // 非空表示识别到中国五声调式，如 "G 徵调式"。只用于页眉/MusicXML 的
     // 文字标注：简谱的唱名换算仍只由 tonicPitchClass + isMajor 决定，
