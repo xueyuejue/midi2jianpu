@@ -7152,6 +7152,34 @@ def main():
           "合法系数 0.3 照常生效")
 
 
+    group("[174] v1.201.0 文本谱轨标题的音符数由绘制方回报（同音合并后不再虚报）")
+    # 小标题过去按原始 NoteEvent 数报，绘制时同音首尾相接会并成一颗长音：
+    # retrigger.mid 声明 8 颗、谱面只有 7 颗，而 HTML 报 7。两端必须同源。
+    with tempfile.TemporaryDirectory(prefix="m2j-smoke-") as td:
+        for name, want in (("retrigger", 7), ("sample", 31),
+                           ("grace_hole_dev", 25), ("lyric_chord", 38)):
+            tp = os.path.join(td, name + ".txt")
+            hp = os.path.join(td, name + ".html")
+            rc, out, err = run(exe, os.path.join(FIXTURES, name + ".mid"),
+                               "--output", tp, "--html", hp)
+            check(rc == 0 and os.path.exists(tp) and os.path.exists(hp),
+                  "%s 文本谱与 HTML 导出成功" % name, (rc, err.strip()[:120]))
+            if rc != 0:
+                continue
+            with open(tp, encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+            with open(hp, encoding="utf-8", errors="replace") as f:
+                html = f.read()
+            tc = sum(int(x) for x in re.findall(
+                r"^\[[^\]]+\] \((\d+) 音符\)", txt, re.M))
+            hc = sum(int(x) for x in re.findall(
+                r"<small>\((\d+) 音符\)</small>", html))
+            check(tc == hc,
+                  "%s 两端声明的绘制音头数一致（%d）" % (name, tc), (tc, hc))
+            check(tc == want,
+                  "%s 文本谱不再按原始事件数虚报（%d）" % (name, want), (tc, want))
+
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

@@ -452,8 +452,12 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             // 直接配对——单靠音数匹配会被「两条轨音数撞车」卡死
             // （sample.mid 的 Vocal/Piano 都是 15 音符，两行全都退化为
             // 整行不判，守恒覆盖凭空掉一半）。
+            // v1.201.0 起小标题报的是**绘制后**的音头数：同音首尾相接合并成
+            // 一颗长音时它比这里的原始事件数少（rows 还在按未合并的音建）。
+            // 顺序与声部标记才是配对主判据，音数只作 sanity 门，所以放宽成
+            // 「原始数 >= 声明数」——合并只会少印，不会凭空多印。
             if (rows.size() == tracks.size()
-                && rows[ti].count == tracks[ti].noteCount
+                && rows[ti].count >= tracks[ti].noteCount
                 && rows[ti].isVoice == (tracks[ti].voiceTag > 0)) {
                 rowSpan = &rows[ti];
             } else {

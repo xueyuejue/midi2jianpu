@@ -1653,7 +1653,8 @@ static std::string formatTrack(
     const std::map<long, std::string>* chords = nullptr,
     bool barNumbers = false,
     const std::set<long>* syllableTicks = nullptr,
-    std::set<std::string>* usedChords = nullptr) {
+    std::set<std::string>* usedChords = nullptr,
+    int* usedNotes = nullptr) {
 
     std::ostringstream os;
     int currentBar = -1;
@@ -1708,6 +1709,11 @@ static std::string formatTrack(
         }
         merged.push_back(notes[i]);
     }
+    // usedNotes（v1.201.0）：这条谱行真要画的音头数。同音首尾相接时上面会把
+    // 两颗音并成一颗长音（`1 1` → `1 -`），小标题过去却按未合并的 ns.size()
+    // 报数：retrigger.mid 声明 8 颗、谱面只有 7 颗，HTML 用合并后的数目报 7，
+    // 同一份文件两端就对不上。和 usedChords 同一个道理——声明由绘制方回报。
+    if (usedNotes) *usedNotes = (int)merged.size();
     auto triplets = detectTriplets(merged, data.division);
     bool inTriplet = false;
     int tripCount = 0;   // 当前 3(...) 里已经写了几个三连音音头（每 3 音一组）
@@ -2462,11 +2468,12 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
         // 先画谱行，再写小标题（v1.196.0）：标题里的「和弦: N 个」要报这条
         // 谱行**真印出去**的和弦个数，不能事后按整张和弦表去猜。
         std::set<std::string> usedChords;
+        int usedNotes = 0;
         const std::string body =
             formatTrack(ns, keys, data, expr, isMain ? &chordByBar : nullptr,
                         barNumbers, &ownedSyllables,
-                        isMain ? &usedChords : nullptr);
-        os << "[" << label << "] (" << ns.size() << " 音符)";
+                        isMain ? &usedChords : nullptr, &usedNotes);
+        os << "[" << label << "] (" << usedNotes << " 音符)";
         if (isMain && !usedChords.empty()) {
             os << " · 和弦: " << usedChords.size() << " 个";
         }

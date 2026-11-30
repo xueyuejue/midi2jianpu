@@ -516,6 +516,12 @@ int main() {
         std::string s = formatJianpu(d, c);
         check(s.find("1 - -") != std::string::npos,
               "三个连续四分音符合并为 \"1 - -\", 实际输出: " + s.substr(s.find('\n', 40) + 1));
+        // v1.201.0：小标题报的是绘制方真正画出的音头数。三颗同音并成一颗
+        // 长音后谱面只有一颗，声明不能再按原始 NoteEvent 数说 3。
+        check(s.find("(1 音符)") != std::string::npos,
+              "同音合并后轨标题报绘制出的音头数 1，实际 " + s);
+        check(s.find("(3 音符)") == std::string::npos,
+              "同音合并后轨标题不得仍按原始事件数报 3，实际 " + s);
     }
 
     std::cout << "\n测试文本简谱：时值标注\n";

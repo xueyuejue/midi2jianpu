@@ -4826,6 +4826,24 @@ if (existsSync(twoLyrics76)) {
   check(render() === base, '复位回 0.7 后输出与基线逐字相同');
 }
 
+// v1.201.0：网页文本谱与 HTML 的音符声明都由绘制方回报，同音合并后两端一致。
+for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
+  const bytes = readFixture(name + '.mid');
+  if (!bytes) continue;
+  const caller = makeCaller(mod);
+  caller.setMidi(bytes);
+  const txt = caller.call('midi2jianpu_parse', -1, 1) || '';
+  const html = caller.call('midi2jianpu_html', -1, 1) || '';
+  const tSum = [...txt.matchAll(/^\[[^\]]+\] \((\d+) 音符\)/gm)]
+    .reduce((a, m) => a + Number(m[1]), 0);
+  const hSum = [...html.matchAll(/<small>\((\d+) 音符\)<\/small>/g)]
+    .reduce((a, m) => a + Number(m[1]), 0);
+  check(tSum === want,
+    `${name}：网页文本谱按绘制音头报 ${want}（旧版按原始事件虚报）`, [tSum, want]);
+  check(hSum === want, `${name}：网页 HTML 报 ${want}`, [hSum, want]);
+  check(tSum === hSum, `${name}：两端声明数一致`, [tSum, hSum]);
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
