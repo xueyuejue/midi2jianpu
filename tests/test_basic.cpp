@@ -805,6 +805,61 @@ int main() {
     }
 
     {
+        // 页眉报的弱起拍数（v1.195.0）：旧版固定一位小数、整数容差又是 0.05，
+        // 于是十六分弱起（0.25 拍）写成 0.2、3.96 拍写成 4 拍。而「弱起 4 拍」
+        // 正是 pickupArgError() 明令拒绝的取值（必须短于小节），同一份输出里
+        // 页眉与报错文案互相打架。这个数还是 check_bar_beats.py 的输入，写错
+        // 会连带把守恒守护判反，所以按「与 tick 折算值一致」来锁。
+        auto labelOf = [](long ticks) {
+            MidiData d;
+            d.division = 480;
+            d.timeSig.valid = true;
+            d.timeSig.numerator = 4;
+            d.timeSig.denomPow = 2;              // 4/4，拍 = 480 tick
+            d.pickupTicks = ticks;
+            return pickupLabel(d);
+        };
+        check(labelOf(120) == "弱起 0.25 拍",
+              "十六分弱起写 0.25 拍，实际: " + labelOf(120));
+        check(labelOf(360) == "弱起 0.75 拍",
+              "附点八分弱起写 0.75 拍，实际: " + labelOf(360));
+        check(labelOf(600) == "弱起 1.25 拍",
+              "一带十六分的弱起写 1.25 拍，实际: " + labelOf(600));
+        check(labelOf(1800) == "弱起 3.75 拍",
+              "附点四分弱起写 3.75 拍，实际: " + labelOf(1800));
+        check(labelOf(240) == "弱起 0.5 拍",
+              "八分弱起仍写 0.5 拍（不带多余的 0），实际: " + labelOf(240));
+        check(labelOf(480) == "弱起 1 拍",
+              "整拍仍写整数（不写 1.0），实际: " + labelOf(480));
+        check(labelOf(19) == "弱起 0.04 拍",
+              "极短弱起不许抹成「0 拍」，实际: " + labelOf(19));
+        check(labelOf(1901) == "弱起 3.96 拍",
+              "3.96 拍不许报成「4 拍」（那是被拒绝的取值），实际: "
+              + labelOf(1901));
+        // 扫遍 4/4 下所有可能的弱起长度：报告值必须落在 (0, 4) 拍里，
+        // 且与 tick 折算值的差不超过「两位小数」的舍入上限 0.005 拍。
+        // 低到 1 tick 时两位小数会抹成 0.00，实现要自动加位——正是这条
+        // 覆盖住「全 0 就加位」与「退化成整数就加位」两个分支。
+        int badLabel = 0;
+        std::string firstBadLabel;
+        for (long t = 1; t < 1920; t++) {
+            const std::string lb = labelOf(t);
+            const double shown =
+                std::stod(lb.substr(7, lb.size() - 11));
+            const double want = (double)t / 480.0;
+            if (!(shown > 0.0) || shown >= 4.0
+                || std::fabs(shown - want) > 0.0051) {
+                if (badLabel == 0)
+                    firstBadLabel = lb + " (tick " + std::to_string(t) + ")";
+                badLabel++;
+            }
+        }
+        check(badLabel == 0,
+              "480 tick 网格上 1919 种弱起长度全部说真话，实际 "
+              + std::to_string(badLabel) + " 处: " + firstBadLabel);
+    }
+
+    {
         // 网页宫音下拉与 CLI --gong 共用 keyFromGongTransposed：整八度不动
         // 宫音，非整八度连升降号侧一起平移（Gb +2 要得 Ab，不是 G#）。
         MidiData gd;

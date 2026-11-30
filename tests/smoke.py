@@ -6954,6 +6954,51 @@ def main():
     check("一个小节都没印出来" not in txt_og,
           "自检没有报出空谱行（说明谱面确实有音）", txt_og[-200:])
 
+    group("[169] v1.195.0 页眉的弱起拍数不再被四舍五入说错")
+    # 页眉这个数是 check_bar_beats.py 的输入（它把首小节的期望拍数直接取成
+    # 页眉报的拍数），所以一位小数 + 0.05 的整数容差不只是文案难看：
+    # --pickup 0.25 旧版报「弱起 0.2 拍」，守恒守护随即把一份正确的谱判成
+    # 「首小节多印了」；--pickup 3.96 旧版报「弱起 4 拍」，而同一程序对
+    # --pickup 4 的报错正是「弱起 4 拍不小于整小节」。
+    pk_mid = os.path.join(FIXTURES, "chords.mid")
+    with tempfile.TemporaryDirectory() as td:
+        pk_xml = os.path.join(td, "pk.xml")
+        pk_html = os.path.join(td, "pk.html")
+        rc_px, _, err_px = run(exe, pk_mid, "--pickup", "0.25",
+                               "--musicxml", pk_xml)
+        rc_ph, _, _ = run(exe, pk_mid, "--pickup", "0.25", "--html", pk_html)
+        rc_pt, txt_pk, _ = run(exe, pk_mid, "--pickup", "0.25")
+        rc_p375, txt_375, _ = run(exe, pk_mid, "--pickup", "3.75")
+        rc_p04, txt_04, _ = run(exe, pk_mid, "--pickup", "0.04")
+        rc_p396, txt_396, _ = run(exe, pk_mid, "--pickup", "3.96")
+        rc_p4, _, err_p4 = run(exe, pk_mid, "--pickup", "4")
+        xml_pk = open(pk_xml, encoding="utf-8").read()
+        html_pk = open(pk_html, encoding="utf-8").read()
+    check(rc_px == 0 and rc_ph == 0 and rc_pt == 0,
+          "chords 在 0.25 拍弱起下三种输出都成功",
+          "%d/%d/%d %s" % (rc_px, rc_ph, rc_pt, err_px[-200:]))
+    check("弱起 0.25 拍" in txt_pk and "弱起 0.2 拍" not in txt_pk,
+          "十六分弱起写成「0.25 拍」（旧版说 0.2 拍）", txt_pk[:200])
+    check("1'=" in txt_pk,
+          "谱面首小节确实印着十六分音符（与 0.25 拍同一个数）", txt_pk[:260])
+    check("弱起 0.25 拍" in html_pk and "弱起 0.2 拍" not in html_pk,
+          "HTML 页眉与文本谱同一口径", html_pk[:200])
+    # XML 侧独立核对：弱起小节 implicit=yes，时长就是 120 tick（0.25 拍）。
+    m0 = re.search(r'<measure number="0"[^>]*>.*?</measure>', xml_pk, re.S)
+    check(m0 is not None and 'implicit="yes"' in m0.group(0)[:80]
+          and "<duration>120</duration>" in m0.group(0),
+          "MusicXML 弱起小节时长 120 tick，与页眉的 0.25 拍对得上",
+          (m0.group(0)[:300] if m0 else "第 0 小节没找到"))
+    check("弱起 3.75 拍" in txt_375 and "弱起 3.8 拍" not in txt_375,
+          "附点四分弱起写成「3.75 拍」（旧版说 3.8 拍）", txt_375[:200])
+    check("弱起 0.04 拍" in txt_04 and "弱起 0 拍" not in txt_04,
+          "极短弱起不再说成「0 拍」（旧版自相矛盾）", txt_04[:200])
+    check("弱起 3.96 拍" in txt_396 and "弱起 4 拍" not in txt_396,
+          "3.96 拍不再被说成「4 拍」（旧版与自己的报错口径打架）", txt_396[:200])
+    check(rc_p4 != 0 and "弱起 4 拍不小于整小节" in err_p4,
+          "同一份输出里「4 拍」只出现在拒绝文案里，不再出现在页眉",
+          err_p4[-200:])
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

@@ -1348,18 +1348,45 @@ long detectPickupTicks(const MidiData& data) {
 }
 
 // 弱起的小节数按「拍」来报：简谱读者想的是一共少了几拍，不是几百个 tick。
-// 拍数的显示口径：接近整数就写整数，否则保留一位小数。弱起说明与
-// --pickup 的报错文案共用，避免出现「弱起 1.0 拍」这种不一致写法。
+// 弱起说明与 --pickup 的报错文案共用，避免出现「弱起 1.0 拍」这种不一致写法。
+//
+// 显示口径（v1.195.0 收紧）：整数就写整数，否则写到谱面能表达的那一位。
+// 一、整数容差只留浮点误差的量级（1e-6）。旧版是 0.05 拍，于是 `--pickup 3.96`
+//     的页眉写「弱起 4 拍」——而 pickupArgError() 明令拒绝「弱起 4 拍」（弱起
+//     必须短于小节）。同一份输出里页眉说 4 拍、报错文案说 4 拍非法，读者
+//     无从判断该信哪句。3.96 与 4 的差是 0.04，正好被旧容差放过。
+//     容差也不能取 0.005 这种「看着很小」的值：弱起长度是 tick 折回来的，
+//     整拍时本来就精确相等，1 tick（0.0021 拍）会被 0.005 吞成「0 拍」、
+//     1919 tick（3.9979 拍）会被吞成「4 拍」，两头都是同一类谎话。
+// 二、小数位从两位起步。旧版固定一位，十六分弱起（0.25 拍）被写成「0.2 拍」，
+//     与谱面印出的 `1'=`（十六分，0.25 拍）对不上；0.75 / 1.25 / 1.75 / 3.75
+//     同理全被说错。以四分音符为分母的弱起两位小数就能写准。
+// 三、宁可多写几位也不许抹成 0 或退化成整数。0.0021 拍写两位小数是「0.00」，
+//     等于说「有弱起，长度是 0 拍」；3.9979 拍写两位小数又变成「4.00」，位数
+//     变多却回到问题一。两种情况各加位重试。
+// check_bar_beats.py 把页眉这个数当作首小节期望拍数，写错会连带把守护脚本
+// 判歪，所以这里不只是文案。
 static std::string formatBeatCount(double beats) {
-    std::ostringstream os;
-    if (std::fabs(beats - std::round(beats)) < 0.05) {
-        os << (long)std::lround(beats);
-    } else {
+    if (std::fabs(beats - std::round(beats)) < 1e-6)
+        return std::to_string((long long)std::llround(beats));
+    static const int precs[] = {2, 4, 6};
+    for (int prec : precs) {
+        std::ostringstream os;
         os.setf(std::ios::fixed);
-        os.precision(1);
+        os.precision(prec);
         os << beats;
+        std::string s = os.str();
+        // 全 0（写成「0.00」）与退化成整数（写成「4.00」）都不算写准。
+        const bool allZero = s.find_first_not_of("0.") == std::string::npos;
+        const bool integral =
+            s.size() > 3 && s.compare(s.size() - 3, 3, ".00") == 0;
+        if (allZero || integral) continue;
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+        return s;
     }
-    return os.str();
+    // 到不了：tick 至少 1，拍长最大也就几千，两位小数已能写非零值。
+    return std::to_string((long long)std::llround(beats));
 }
 
 std::string pickupLabel(const MidiData& data) {

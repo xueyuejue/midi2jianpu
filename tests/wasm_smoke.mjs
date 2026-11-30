@@ -4571,6 +4571,41 @@ if (existsSync(twoLyrics76)) {
     String((xml.match(/<pitch>/g) || []).length));
   mod._free(p);
 }
+// ---- 120. v1.195.0 网页页眉的弱起拍数不再被四舍五入说错 ----
+// 网页与 CLI 共用 pickupLabel()：一位小数会把十六分弱起（0.25 拍）说成
+// 「0.2 拍」，0.05 的整数容差更会把 3.96 拍说成「4 拍」——后者正是同一套
+// 入口里被拒绝的取值。网页页眉是用户判断「弱起判对没判对」的唯一依据。
+{
+  const midi = new Uint8Array(readFileSync(path.join(FIXTURES, 'chords.mid')));
+  const p = mod._malloc(midi.length);
+  mod.HEAPU8.set(midi, p);
+  mod._midi2jianpu_set_track(-1);
+  mod._midi2jianpu_set_transpose(0);
+  mod._midi2jianpu_set_gong(-1, 99);
+  mod._midi2jianpu_set_use_pentatonic(1);
+  const render = (beats) => {
+    mod._midi2jianpu_set_pickup(beats);
+    return mod.UTF8ToString(mod._midi2jianpu_parse(p, midi.length, -1, 1)) || '';
+  };
+  const t025 = render(0.25);
+  check(t025.includes('弱起 0.25 拍') && !t025.includes('弱起 0.2 拍'),
+    '网页页眉把十六分弱起写成 0.25 拍（旧版说 0.2 拍）', t025.slice(0, 200));
+  mod._midi2jianpu_set_pickup(0.25);
+  const h025 = mod.UTF8ToString(mod._midi2jianpu_html(p, midi.length, -1, 1)) || '';
+  check(h025.includes('弱起 0.25 拍') && !h025.includes('弱起 0.2 拍'),
+    '网页 HTML 页眉与文本谱同一口径', h025.slice(0, 200));
+  const t396 = render(3.96);
+  check(t396.includes('弱起 3.96 拍') && !t396.includes('弱起 4 拍'),
+    '3.96 拍不再被说成整小节的 4 拍', t396.slice(0, 200));
+  const t004 = render(0.04);
+  check(t004.includes('弱起 0.04 拍') && !t004.includes('弱起 0 拍'),
+    '极短弱起不再说成「0 拍」', t004.slice(0, 200));
+  const t375 = render(3.75);
+  check(t375.includes('弱起 3.75 拍'),
+    '附点四分弱起写 3.75 拍（旧版说 3.8 拍）', t375.slice(0, 200));
+  mod._midi2jianpu_set_pickup(-1);
+  mod._free(p);
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
