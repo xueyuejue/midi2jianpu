@@ -768,6 +768,14 @@ void midi2jianpu_set_use_dynamics(int on) {
 // 1 = 不衰减，介于两者之间是踩下左踏板后击弦变轻的幅度。默认 0.7 与 CLI 一致。
 // 必须在解析之前设置（loadJ 每次读取这个全局再 load），网页每次转换都重设。
 void midi2jianpu_set_soft_pedal_scale(double scale) {
+    // NaN 两个比较都为假，旧版会把 NaN 原样存进 g_softPedalScale。下游
+    // midifile.cpp 的 `softPedalScale > 0.0` 判据于是为假：软踏板被静默
+    // 完全关闭（连 CC67 事件计数都归零），同一份谱子凭空多出断音记号。
+    // CLI 的 --soft-pedal-scale 走 parseFiniteDouble 明确拒绝非有限值，
+    // 网页的 parseFloat 也有 isNaN 兜底，只有这条导出裸奔。
+    // NaN 不半设置，保留上一次的有效值（与 set_pickup 拒绝非法值同口径）。
+    // ±Inf 与有限越界值本来就落在下面的钳位里，语义不动，普通调用零变化。
+    if (std::isnan(scale)) return;
     if (scale < 0.0) scale = 0.0;
     else if (scale > 1.0) scale = 1.0;
     g_softPedalScale = scale;

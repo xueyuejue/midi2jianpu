@@ -7127,6 +7127,30 @@ def main():
           [l for l in out.split("\n") if "声部：" in l][:1])
 
 
+    group("[173] v1.200.0 CLI 明确拒绝非有限软踏板系数（WASM 导出同口径）")
+    # CLI 用 parseFiniteDouble 挡 NaN/Inf，网页下拉自带 isNaN 兜底；这条把
+    # 「命令行侧本来就对」钉住，免得日后有人把校验抽掉还以为是 WASM 特产。
+    soft = os.path.join(FIXTURES, "soft_pedal.mid")
+    rc, out, err = run(exe, soft)
+    check(rc == 0 and "断音/重音 1" in out,
+          "默认 0.7 下软踏板压暗了一个音，只留一条断音（前提成立）",
+          [l for l in out.split("\n") if "断音/重音" in l][:1])
+    rc0, out0, _ = run(exe, soft, "--soft-pedal-scale", "0")
+    check(rc0 == 0 and "断音/重音 2" in out0,
+          "系数 0 关闭软踏板，多出一条断音（前提成立）",
+          [l for l in out0.split("\n") if "断音/重音" in l][:1])
+    for bad_value in ("nan", "NaN", "inf", "-inf"):
+        rcx, outx, errx = run(exe, soft, "--soft-pedal-scale", bad_value)
+        check(rcx == 1 and "需要 0~1 的系数" in errx,
+              "CLI 明确拒绝非有限系数 %s（不静默当关闭）" % bad_value,
+              (rcx, errx.strip()[:120]))
+    rcx, outx, errx = run(exe, soft, "--soft-pedal-scale", "2")
+    check(rcx == 1 and "需要 0~1 的系数" in errx,
+          "CLI 明确拒绝越界系数 2")
+    rcx, outx, errx = run(exe, soft, "--soft-pedal-scale", "0.3")
+    check(rcx == 0 and "断音/重音" in outx,
+          "合法系数 0.3 照常生效")
+
 
     print("\n" + "-" * 48)
     if failures:

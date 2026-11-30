@@ -4779,6 +4779,53 @@ if (existsSync(twoLyrics76)) {
     String(hugeFifths));
 }
 
+// ---- 124. v1.200.0 set_soft_pedal_scale 的 NaN 不再静默关闭软踏板 ----
+// CLI 的 --soft-pedal-scale 走 parseFiniteDouble 明确拒绝非有限值，网页的
+// parseFloat 也有 isNaN 兜底，唯独这条 WASM 导出旧版只做 `<0` / `>1` 两次
+// 比较：NaN 两者皆假，原样进 g_softPedalScale，下游 `>0` 判据随之失效，
+// 同一份软踏板谱子凭空多出一条断音记号（等于把软踏板悄悄关掉）。
+{
+  const spBytes = new Uint8Array(readFileSync(path.join(FIXTURES, 'soft_pedal.mid')));
+  const sp = makeCaller(mod);
+  sp.setMidi(spBytes);
+  const setScale = (v) => mod._midi2jianpu_set_soft_pedal_scale(v);
+  const render = () => sp.call('midi2jianpu_parse', -1, 1) || '';
+
+  setScale(0.7);
+  const base = render();
+  check(base.includes('断音/重音 1'),
+    '默认 0.7 下软踏板压暗一个音，只留一条断音（前提成立）', base.slice(0, 120));
+  setScale(0);
+  const off = render();
+  check(off.includes('断音/重音 2') && off !== base,
+    '系数 0 关闭软踏板，多出一条断音（前提成立）', off.slice(0, 120));
+
+  // 旧版 NaN 会变成 off：跟在 0 后面看不出来，所以必须从 0.7 切过去再比。
+  setScale(NaN);
+  check(render() === off,
+    'NaN 跟在 0 后面保留上一次有效值（0）');
+  setScale(0.7);
+  setScale(NaN);
+  const afterNan = render();
+  check(afterNan === base,
+    'NaN 跟在 0.7 后面不再静默关闭软踏板（旧版变成 off）', afterNan.slice(0, 120));
+  check(afterNan !== off,
+    'NaN 之后的输出仍与关闭态不同');
+
+  // 有限越界值与 ±Inf 的钳位语义是本轮刻意保留的，顺手钉住零回归。
+  setScale(Infinity);
+  const infOut = render();
+  setScale(1);
+  const oneOut = render();
+  check(infOut === oneOut, '+Inf 仍钳成 1（钳位语义未动）');
+  setScale(-Infinity);
+  check(render() === off, '-Inf 仍钳成 0');
+  setScale(2);
+  check(render() === oneOut, '有限越界 2 仍钳成 1');
+  setScale(0.7);
+  check(render() === base, '复位回 0.7 后输出与基线逐字相同');
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
