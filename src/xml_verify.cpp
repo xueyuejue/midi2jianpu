@@ -220,14 +220,30 @@ void auditMeasure(const std::string& xml, const std::string& pid,
 // HTML 谱面：每条谱轨的小节号必须是连续的自然数（首个印出来的号可以是 1
 // 或 2——没有弱起时第一小节的号不印，第二个小节起从 2 开始）。
 //
-// 为什么只查这一条：HTML 的音符列不带 tick，时间信息全在 CSS 的视觉排布里，
+// 为什么只查这些：HTML 的音符列不带 tick，时间信息全在 CSS 的视觉排布里，
 // 按拍核对得把列宽、减时线、连梁重新反推一遍，那不是「自检」而是第二套
 // writer，误报会淹没真问题。小节号则是字符串里现成的结构量，跳号就说明
 // writer 少铺或多铺了一小节——谱面从那里开始整条错位，是真正会让用户
 // 拿到坏谱的那类问题。此前 HTML 只被查过「有没有 U+FFFD」。
-void auditHtmlBars(const std::string& html, std::vector<VerifyIssue>& issues) {
+//
+// v1.197.0：这里还要如实回报**核到了多少**。单小节曲子按设计不印首节号，
+// `.barno` 一个都没有，旧版照样把 htmlChecked 置真、报告印「MusicXML 与
+// HTML 的小节号均连续」——核了个空还宣称核过（128 份素材里 48 份踩这条，
+// 用户拿一段 4 拍的小样试也是）。同样的道理，一条谱轨连 `.measure` 都没
+// 铺出来时必须报问题（文本谱侧 v1.154.0 已补过同款判据，HTML 侧一直没有）。
+struct HtmlAudit {
+    int tracks = 0;
+    int barnos = 0;
+    // 逐条谱轨的「每个声部行铺了几个小节」。HTML 把复调拆成多条 `.staff`，
+    // 每条各自铺满小节，所以小节数要按声部行核，不能按轨累加。
+    std::vector<int> measuresPerStaff;
+};
+
+HtmlAudit auditHtmlBars(const std::string& html, std::vector<VerifyIssue>& issues) {
+    HtmlAudit out;
     const std::string trackKey = "<div class='track'>";
     const std::string barnoKey = "<span class='barno'>";
+    const std::string measureKey = "<span class='measure'>";
     size_t pos = 0;
     long trackNo = 0;
     while (true) {
@@ -236,10 +252,42 @@ void auditHtmlBars(const std::string& html, std::vector<VerifyIssue>& issues) {
         const size_t next = html.find(trackKey, t + trackKey.size());
         const size_t end = (next == kNpos) ? html.size() : next;
         ++trackNo;
+        ++out.tracks;
 
         long prev = 0;
         bool first = true;
         size_t q = t;
+
+        // 先按 `.staff` 切开，逐条声部行数小节：复调轨会拆成多条 staff，
+        // 累加会把 2 声部 × 4 小节读成 8 小节，误报「铺多了」。
+        const std::string staffKey = "<div class='staff'>";
+        std::vector<std::pair<size_t, size_t>> staves;
+        for (size_t s = t; s < end;) {
+            const size_t st = html.find(staffKey, s);
+            if (st == kNpos || st >= end) break;
+            staves.push_back({st, size_t(0)});
+            s = st + staffKey.size();
+        }
+        // 没有 `.staff` 包裹时（手写的片段、旧版页面）把整条轨当作一条声部行，
+        // 免得「一个小节都没铺」这条判据被结构差异悄悄跳过。
+        if (staves.empty()) staves.push_back({t, size_t(0)});
+        for (size_t i = 0; i < staves.size(); ++i) {
+            const size_t from = staves[i].first;
+            const size_t to = (i + 1 < staves.size()) ? staves[i + 1].first : end;
+            int measuresHere = 0;
+            for (size_t s = from;;) {
+                const size_t m = html.find(measureKey, s);
+                if (m == kNpos || m >= to) break;
+                ++measuresHere;
+                s = m + measureKey.size();
+            }
+            if (measuresHere == 0)
+                add(issues, "HTML 谱面 第 " + num(trackNo) + " 条谱轨",
+                    "有一条声部行一个小节都没铺出来：这条声部的音符无处可写，"
+                    "屏幕上是一片空白");
+            out.measuresPerStaff.push_back(measuresHere);
+        }
+
         while (true) {
             const size_t b = html.find(barnoKey, q);
             if (b == kNpos || b >= end) break;
@@ -248,6 +296,7 @@ void auditHtmlBars(const std::string& html, std::vector<VerifyIssue>& issues) {
             if (e == kNpos || e > end) break;
             long n = 0;
             if (parseDigits(html.substr(v, e - v), n)) {
+                ++out.barnos;
                 const std::string where = "HTML 谱面 第 " + num(trackNo) + " 条谱轨";
                 if (first) {
                     if (n != 1 && n != 2)
@@ -266,6 +315,7 @@ void auditHtmlBars(const std::string& html, std::vector<VerifyIssue>& issues) {
         }
         pos = end;
     }
+    return out;
 }
 
 }  // namespace
@@ -290,9 +340,14 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
     }
 
     // ---- 2. HTML 结构：小节号必须连续 ----
+    HtmlAudit htmlAudit;
     if (!html.empty()) {
-        auditHtmlBars(html, r.issues);
-        r.htmlChecked = true;
+        htmlAudit = auditHtmlBars(html, r.issues);
+        r.htmlTracks = htmlAudit.tracks;
+        r.htmlBarnos = htmlAudit.barnos;
+        // 一条谱轨都没有 = 这份 HTML 不是谱面（或 writer 把轨全吞了），
+        // 那就没资格说「HTML 的小节号核过了」。
+        r.htmlChecked = (htmlAudit.tracks > 0);
     }
 
     // ---- 3. MusicXML 结构 ----
@@ -304,6 +359,18 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
     }
     r.parts = (int)parts.size();
     r.measures = (int)parts.front().measures.size();
+
+    // 2b) HTML 的谱轨只能比全曲少小节（尾休止按设计不补），绝不能多——多铺
+    //     出来的空小节会让后续列与正文整体错位（v1.61.0 那类「小节重画」）。
+    if (r.htmlChecked && r.measures > 0) {
+        for (size_t i = 0; i < htmlAudit.measuresPerStaff.size(); ++i) {
+            const int got = htmlAudit.measuresPerStaff[i];
+            if (got > r.measures)
+                add(r.issues, "HTML 谱面 第 " + num((long long)i + 1) + " 条声部行",
+                    "铺了 " + num(got) + " 个小节，全曲只有 " + num(r.measures)
+                    + " 小节：多铺出来的小节会让后面的列整体错位");
+        }
+    }
 
     // 3a) part-list 与正文必须一一对应。声明了却没有 <part>，导入后少一条
     //     谱表；有 <part> 却没声明，多数据入器直接把它丢掉。
@@ -404,7 +471,17 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         if (r.implicitMeasures > 0)
             out += "（含 " + num(r.implicitMeasures) + " 个弱起/截短小节）";
         out += "，各 part 等长、时值守恒、";
-        out += r.htmlChecked ? "MusicXML 与 HTML 的小节号均连续" : "小节号连续";
+        // 已核与未核必须分开说：单小节曲子不印首节号，HTML 里一个小节号都
+        // 没有，此时只能说「没有可比对的号」，不能说「小节号连续」。
+        if (r.htmlChecked && r.htmlBarnos > 0) {
+            out += "MusicXML 与 HTML 的小节号均连续";
+        } else if (r.htmlChecked) {
+            out += "MusicXML 的小节号连续；HTML 谱面 " + num(r.htmlTracks)
+                 + " 条谱轨均为单小节，首节号按设计不印、没有可比对的号"
+                   "（已核每条谱轨都铺出了小节）";
+        } else {
+            out += "小节号连续";
+        }
         out += "、尾节均为整小节休止";
         return out;
     }

@@ -11692,17 +11692,73 @@ int main() {
 
         // ⑤ HTML 小节号自检：跳号必须报出来。
         const std::string badHtml =
-            "<div class='track'>"
-            "<span class='barno'>2</span><span class='barno'>3</span>"
-            "<span class='barno'>5</span></div>";
+            "<div class='track'><div class='staff'>"
+            "<span class='measure'><span class='barno'>2</span></span>"
+            "<span class='measure'><span class='barno'>3</span></span>"
+            "<span class='measure'><span class='barno'>5</span></span>"
+            "</div></div>";
         const VerifyReport vr = verifyOutputs("", badHtml, "");
         check(!vr.ok() && vr.htmlChecked, "HTML 小节号跳号被自检抓出");
         const std::string okHtml =
-            "<div class='track'>"
-            "<span class='barno'>2</span><span class='barno'>3</span>"
-            "<span class='barno'>4</span></div>";
+            "<div class='track'><div class='staff'>"
+            "<span class='measure'><span class='barno'>2</span></span>"
+            "<span class='measure'><span class='barno'>3</span></span>"
+            "<span class='measure'><span class='barno'>4</span></span>"
+            "</div></div>";
         const VerifyReport vr2 = verifyOutputs("", okHtml, "");
         check(vr2.ok(), "HTML 小节号连续时不误报");
+
+        // ⑤b v1.197.0：单小节曲子按设计不印首节号，HTML 里一个小节号都没有。
+        // 旧版照样把「MusicXML 与 HTML 的小节号均连续」印出去——核了个空还
+        // 宣称核过（128 份素材里 48 份踩这条）。已核的必须与未核的分开说。
+        const std::string oneBarHtml =
+            "<div class='track'><div class='staff'>"
+            "<span class='measure'><span class='notes'>1</span></span>"
+            "</div></div>";
+        const VerifyReport vr3 = verifyOutputs("", oneBarHtml, "");
+        {
+            const std::string rep = formatVerifyReport(vr3, "one.mid");
+            check(vr3.ok() && vr3.htmlChecked && vr3.htmlBarnos == 0 &&
+                      vr3.htmlTracks == 1,
+                  "单小节 HTML 被认成「有谱轨、没有小节号」");
+            check(rep.find("HTML 的小节号均连续") == std::string::npos,
+                  "没有小节号可核时不许宣称「HTML 的小节号均连续」，实际: " + rep);
+            check(rep.find("没有可比对的号") != std::string::npos,
+                  "没有小节号可核时要说清未核，实际: " + rep);
+        }
+
+        // ⑤c 某条声部行一个小节都没铺出来 = 那一轨的音符无处可写。
+        const std::string noBarHtml =
+            "<div class='track'><div class='staff'></div></div>";
+        const VerifyReport vr4 = verifyOutputs("", noBarHtml, "");
+        check(!vr4.ok(), "整条声部行没有小节时自检必须报问题");
+        check(formatVerifyReport(vr4, "x.mid").find("一个小节都没铺出来") !=
+                  std::string::npos,
+              "空声部行的问题文案指向「一个小节都没铺出来」");
+
+        // ⑤d HTML 铺出的小节数不许超过全曲小节数（多铺 = 后面整体错位）。
+        {
+            MidiData m1;
+            m1.division = 480;
+            m1.timeSig = TimeSignature{4, 2, true};
+            NoteEvent n1;
+            n1.startTicks = 0; n1.durationTicks = 1920; n1.pitch = 60; n1.track = 0;
+            m1.notes = {n1};
+            const std::string x1 = renderMusicXml(m1, estimateKey(m1));
+            const std::string twoBarHtml =
+                "<div class='track'><div class='staff'>"
+                "<span class='measure'></span><span class='measure'></span>"
+                "</div></div>";
+            const VerifyReport vr5 = verifyOutputs("", twoBarHtml, x1);
+            check(!vr5.ok() && formatVerifyReport(vr5, "y.mid").find("多铺出来的小节") !=
+                      std::string::npos,
+                  "HTML 铺出的小节比全曲多时自检报错");
+            const std::string oneBarHtml2 =
+                "<div class='track'><div class='staff'>"
+                "<span class='measure'></span></div></div>";
+            check(verifyOutputs("", oneBarHtml2, x1).ok(),
+                  "HTML 小节数等于全曲小节数时不误报");
+        }
 
         // ⑥ 兜底 <type> 也要比附点档：624 tick（1.3 拍）离附点四分更近。
         MidiData dd;

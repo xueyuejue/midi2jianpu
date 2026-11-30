@@ -7073,6 +7073,33 @@ def main():
           "它比文本谱多，是因为矩形谱不能把 part 截短",
           str(xml_lt_lx.count("<harmony>")))
 
+    group("[171] v1.197.0 自检不再宣称「HTML 小节号连续」而实际一条都没核")
+    ln = os.path.join(FIXTURES, "late_note.mid")
+    with tempfile.TemporaryDirectory() as td:
+        hp = os.path.join(td, "ln.html")
+        rc, out, err = run(exe, ln, "--html", hp, "--verify")
+        html_ln = open(hp, encoding="utf-8").read()
+    check(rc == 0, "单小节素材 --verify 仍通过", err.strip()[:200])
+    check("'barno'" not in html_ln,
+          "单小节曲子的 HTML 里本来就没有小节号（前提成立）",
+          "barno=%d" % html_ln.count("class='barno'"))
+    check("HTML 的小节号均连续" not in out,
+          "没有小节号可核时不许宣称「MusicXML 与 HTML 的小节号均连续」",
+          out.strip()[-220:])
+    check("没有可比对的号" in out,
+          "要说清 HTML 侧没核到号，并说明实际核了什么", out.strip()[-220:])
+    check("已核每条谱轨都铺出了小节" in out,
+          "把「已核的部分」写出来，别让读者以为整份 HTML 都没管", out.strip()[-220:])
+
+    # 同一句话的反向：多小节素材照旧要求两侧都核过。
+    with tempfile.TemporaryDirectory() as td:
+        hp = os.path.join(td, "s2.html")
+        rc, out, err = run(exe, os.path.join(FIXTURES, "sample.mid"),
+                           "--html", hp, "--verify")
+    check("MusicXML 与 HTML 的小节号均连续" in out,
+          "多小节素材仍说两侧小节号都连续（没有被上一句改坏）",
+          out.strip()[-200:])
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

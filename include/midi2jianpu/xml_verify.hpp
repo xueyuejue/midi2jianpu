@@ -35,6 +35,8 @@ struct VerifyReport {
     int measures = 0;          // 每个 part 的小节数（各 part 等长）
     int implicitMeasures = 0;  // 其中标了 implicit="yes" 的弱起 / 被截短小节
     bool htmlChecked = false;  // 本次真的拿到 HTML 并查过它的结构
+    int htmlTracks = 0;        // HTML 里实际铺出来的谱轨条数
+    int htmlBarnos = 0;        // 其中真正印出来的小节号个数（单小节曲子为 0）
 
     bool ok() const { return issues.empty(); }
 };
