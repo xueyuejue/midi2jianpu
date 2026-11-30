@@ -7100,6 +7100,34 @@ def main():
           "多小节素材仍说两侧小节号都连续（没有被上一句改坏）",
           out.strip()[-200:])
 
+    group("[172] v1.198.0 页眉声部列表不再漏掉被 SysEx 改回普通乐器的通道 10")
+    ch9 = os.path.join(FIXTURES, "sysex_ch9_normal.mid")
+    rc, out, err = run(exe, ch9)
+    check(rc == 0, "带 SysEx 鼓模式复位的素材能转换", err.strip()[:200])
+    check("[Ch9 Piano] (8 音符)" in out,
+          "谱面把通道 10 上的旋律音照常画成一条轨（前提成立）", out[:200])
+    check("声部：Ch9 Piano，Melody" in out,
+          "页眉同时列出这两条声部（旧版只有 Melody，谱面却画两条）",
+          [l for l in out.split("\n") if "声部：" in l][:1])
+    rc1, out1, _ = run(exe, ch9, "--track", "1")
+    check("声部：Ch9 Piano" in out1,
+          "单轨模式也报得出声部名（旧版这行连「声部：」都不印）",
+          [l for l in out1.split("\n") if "1=" in l][:1])
+    with tempfile.TemporaryDirectory() as td:
+        hp = os.path.join(td, "ch9.html")
+        run(exe, ch9, "--html", hp)
+        html_ch9 = open(hp, encoding="utf-8").read()
+    check("声部：Ch9 Piano，Melody" in html_ch9,
+          "HTML 页眉与文本页眉同源，同样列出两条",
+          html_ch9[html_ch9.find("声部：") : html_ch9.find("声部：") + 40])
+    # 反向：真正的鼓件音仍在解析阶段就被丢掉，不许因为本轮改动冒进页眉。
+    rc, out, err = run(exe, os.path.join(FIXTURES, "drums.mid"))
+    check("声部：Vocal·钢琴，Piano·钢琴" in out and "已跳过 192 个打击乐音符" in out,
+          "纯鼓轨照旧不计入声部，也不上谱",
+          [l for l in out.split("\n") if "声部：" in l][:1])
+
+
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

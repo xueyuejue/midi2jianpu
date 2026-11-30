@@ -4676,6 +4676,38 @@ if (existsSync(twoLyrics76)) {
       String((ltXml.match(/<harmony>/g) || []).length));
   }
 }
+// ---- 122. v1.198.0 网页声部提示不再漏掉被 SysEx 改回普通乐器的通道 10 ----
+// 缺陷：partPrograms() 把所有通道 9 音符从统计里剔掉（注释写「鼓轨已在解析阶段
+// 丢弃」），可 GS/XG 把通道 10 改回普通乐器后那些音是旋律音、照常上谱：网页的
+// 声部提示只剩 Melody，谱面却打出两条。派生的视图不该重拍上游的判断。
+{
+  const ch9Path = path.join(FIXTURES, 'sysex_ch9_normal.mid');
+  if (existsSync(ch9Path)) {
+    const cb = new Uint8Array(readFileSync(ch9Path));
+    const cq = mod._malloc(cb.length);
+    mod.HEAPU8.set(cb, cq);
+    mod._midi2jianpu_set_track(-1);
+    const cInfo = mod.UTF8ToString(mod._midi2jianpu_part_info(cq, cb.length));
+    const cTxt = mod.UTF8ToString(mod._midi2jianpu_parse(cq, cb.length, -1, 1)) || '';
+    mod._free(cq);
+    check(cInfo.includes('Ch9 Piano') && cInfo.includes('Melody'),
+      '网页声部提示把两条声部都列出来（旧版只有 Melody）', cInfo);
+    check(cTxt.includes('[Ch9 Piano] (8 音符)'),
+      '谱面照常画出这条轨（前提成立）', cTxt.slice(0, 160));
+
+    // 单轨模式：旧版连「声部：」都不印。
+    mod._midi2jianpu_set_track(1);
+    const cq2 = mod._malloc(cb.length);
+    mod.HEAPU8.set(cb, cq2);
+    const cInfo1 = mod.UTF8ToString(mod._midi2jianpu_part_info(cq2, cb.length));
+    mod._free(cq2);
+    mod._midi2jianpu_set_track(-1);
+    check(cInfo1 === '声部：Ch9 Piano',
+      '单轨模式也报得出声部名', cInfo1);
+  } else {
+    check(false, '素材 sysex_ch9_normal.mid 存在');
+  }
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

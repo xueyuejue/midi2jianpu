@@ -2113,15 +2113,21 @@ std::string gmDrumName(int note) {
 }
 
 std::map<int, int> partPrograms(const MidiData& data) {
-    // 统计每条声部轨（跳过打击乐通道 9）的主导通道与首音 tick。
+    // 统计每条声部轨的主导通道与首音 tick。
     // 这张表是谱面页眉与 --list-tracks 诊断唯一的乐器名来源，两边都不能
     // 再各自去读 channelProgram，否则中途换音色的曲子会出现「诊断说小提琴、
     // 谱面写钢琴」这种自相矛盾的输出。
+    //
+    // 这里**不**再按通道 9 过滤（v1.198.0）：真正的鼓件音早在 applySysExDrumMode()
+    // 里就被移出 data.notes、记进 drumNotesByTrack，能留在这里的通道 9 音符必然是
+    // 被 GS/XG 恢复成普通乐器的旋律音。旧版有一句「鼓轨已在解析阶段丢弃，防御性
+    // 再跳一次」，在 sysex_ch9_normal.mid 这种「中途把通道 10 改回普通乐器」的曲目
+    // 上反而把整条声部从页眉里抹掉：谱面照常打出 `[Ch9 Piano] (8 音符)`，页眉却
+    // 只剩 `Melody`，`--track 1` 时连「声部：」都不印。没被丢掉的音符就不是鼓音，
+    // 派生的视图不该把上游已经做过的判断再拍一遍。
     std::map<int, std::map<int, int>> trackChanCount;  // track -> channel -> count
     std::map<int, long> trackFirstTick;                 // track -> 首音 tick
     for (const auto& n : data.notes) {
-        // 逻辑通道是 port*16+ch，鼓件看低 4 位；port 0 时仍是原来的 9。
-        if ((n.channel & 0x0F) == 9) continue;  // 鼓轨已在解析阶段丢弃，防御性再跳一次
         trackChanCount[n.track][n.channel]++;
         auto fit = trackFirstTick.find(n.track);
         if (fit == trackFirstTick.end() || n.startTicks < fit->second)

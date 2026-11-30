@@ -2359,6 +2359,66 @@ int main() {
               "partSummary 串成一行, 实际: " + sum);
     }
 
+    // ---- 通道 10 被 SysEx 恢复成普通乐器后，页眉不许漏这条声部（v1.198.0）----
+    //
+    // 缺陷：partPrograms() 里有一句「鼓轨已在解析阶段丢弃，防御性再跳一次」，
+    // 把所有通道 9 的音符从统计里剔掉。可 applySysExDrumMode() 只丢真正的
+    // 鼓件音，被 GS/XG 改回普通乐器的通道 9 音符是旋律音、留在 data.notes 里
+    // 照常上谱——于是谱面打出 `[Ch9 Piano]`，页眉「声部：…」却没有它，
+    // `--track 1` 时连「声部：」都不印。派生的视图不该把上游已经做过的
+    // 判断再拍一遍。
+    std::cout << "\n测试页眉声部列表（通道 10 被改回普通乐器）\n";
+    {
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.timeSig.numerator = 4;
+        d.timeSig.denomPow = 2;
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackCount = 2;
+        d.trackNames[0] = "Ch9 Piano";
+        d.trackNames[1] = "Melody";
+        auto put = [&](int trk, int ch, long tick, int pitch) {
+            NoteEvent n;
+            n.track = trk;
+            n.channel = ch;
+            n.pitch = pitch;
+            n.velocity = 90;
+            n.startTicks = tick;
+            n.durationTicks = 480;
+            n.startSeconds = tick / 960.0;
+            n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        };
+        for (int i = 0; i < 4; i++) {
+            put(0, 9, i * 480L, 60 + i);           // 通道 10 上的旋律音
+            put(1, 0, i * 480L, 72 + i);           // 普通旋律轨
+        }
+
+        const auto parts = listParts(d);
+        check(parts.size() == 2,
+              "两条声部都要列出来，实际 " + std::to_string(parts.size()));
+        const std::string sum = partSummary(d);
+        check(sum.find("Ch9 Piano") != std::string::npos,
+              "通道 10 上的旋律音也算一条声部（旧版被防御性过滤抹掉）: " + sum);
+        check(sum.find("Melody") != std::string::npos, "另一条声部照旧: " + sum);
+
+        // 页眉与谱面必须数同一批轨：谱面打出几条 `[名字] (N 音符)`，页眉就得列几条。
+        const KeyEstimate kc{0, true};
+        const std::string jp = formatJianpu(d, kc);
+        check(jp.find("[Ch9 Piano] (4 音符)") != std::string::npos,
+              "谱面照常打出这条轨（前提成立）: " + jp);
+        const std::string& header = jp;
+        check(header.find("声部：Ch9 Piano，Melody") != std::string::npos,
+              "页眉同时列出两条声部，且顺序与谱面一致: "
+              + header.substr(0, header.find('\n', header.find("1="))));
+
+        // --list-tracks 那条路径一直把它们当旋律音数（旋律 4 音），三处口径一致。
+        const auto ts = trackSummaries(d);
+        check(ts.size() == 2 && ts[0].notes == 4 && ts[1].notes == 4,
+              "trackSummaries 仍按 4 + 4 数音符");
+    }
+
     // ---- 倚音（装饰音）检测 + 通道隔离 ----
     std::cout << "\n测试倚音检测（极短前导音 + 紧邻长音）\n";
     {
