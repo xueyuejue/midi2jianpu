@@ -3775,7 +3775,8 @@ def main():
     rc, out, err = run(exe, hmid)
     check(rc == 0, "文本谱退出码 0（不崩、不卡死）", err)
     # v1.203 起按实测跨度分档：15626 小节是「长曲」，不再一口咬定文件损坏。
-    check("曲长超出谱面上限 512 小节" in out and "源文件约 15626 小节" in out,
+    # v1.205 起跨度带零头时报到 0.1 小节，这份素材恰是 15626.3。
+    check("曲长超出谱面上限 512 小节" in out and "源文件约 15626.3 小节" in out,
           "页眉按实测跨度报长曲", out[:300])
     check("共提取 4 个音符" in out, "越界幽灵音被丢弃，只剩 4 个正常音", out[:300])
     hhtml = os.path.join(tmp, "huge_delta.html")
@@ -7259,6 +7260,49 @@ def main():
     check(rc == 0, "坏跨度文件仍按可用数据出谱", err[:300])
     check("时间轴跨度异常（疑似损坏的 delta-time）" in out,
           "不可能的跨度仍报疑似损坏", out[:240])
+
+
+    group("[176] v1.205.0 「超出上限」与「源文件约 N 小节」不许互相打脸")
+    # 跨度整除成小节时，512.001 会印成「曲长超出谱面上限 512 小节：源文件约
+    # 512 小节」——一个数字说超了，另一个说正好等于上限。这类自相矛盾比错误
+    # 更坏：读的人不知道该信哪个，只能猜。现在带零头报到 0.1 小节。
+    def _sixteenths(n_notes, tail=0):
+        body = [b"\x00\xff\x03\x05Bound", b"\x00\xc0\x00"]
+        for i in range(n_notes):
+            body.append(b"\x00\x90\x3c\x64")
+            body.append(_vlq(120 + (tail if i == n_notes - 1 else 0)) + b"\x80\x3c\x00")
+        body.append(b"\x00\xff\x2f\x00")
+        return body
+
+    # A) 正好铺满 512 小节（8192 个十六分音符，末音收在 cap 上）：一个音不丢，
+    #    也不该有任何截断提示——上限内的完整曲子被警告一次就是误报。
+    exact_mid = _write_smf("boundary_exact.mid", _sixteenths(8192))
+    rc, out, err = run(exe, exact_mid, "--output", os.path.join(tmp, "bx.txt"),
+                       "--html", os.path.join(tmp, "bx.html"))
+    check(rc == 0, "正好 512 小节的谱照常生成", err[:300])
+    check("共提取 8192 个音符" in out, "512 小节内的音一个不少", out[:240])
+    check("文件结构提示" not in out, "正好卡在上限不该报截断", out[:240])
+
+    # B) 末音尾部多 1 tick：报 512.1 小节，且报出的数字必须大于上限。
+    over_mid = _write_smf("boundary_over1.mid", _sixteenths(8192, tail=1))
+    rc, out, err = run(exe, over_mid, "--output", os.path.join(tmp, "bo.txt"),
+                       "--html", os.path.join(tmp, "bo.html"))
+    check(rc == 0, "越界 1 tick 的谱照常生成", err[:300])
+    check("源文件约 512 小节" not in out, "不报与上限等同的 512 小节", out[:300])
+    check("源文件约 512.1 小节" in out, "越界 1 tick 报到 0.1 小节", out[:300])
+    m = re.search(r"源文件约 ([\d.]+) 小节", out)
+    check(m is not None and float(m.group(1)) > 512.0,
+          "说「超出 512」时报出的长度必须大于 512", out[:300])
+    with open(os.path.join(tmp, "bo.html"), encoding="utf-8", errors="replace") as f:
+        bo_html = f.read()
+    check("源文件约 512.1 小节" in bo_html, "HTML 页眉与 CLI 同口径", bo_html[:300])
+
+    # C) 整小节不画蛇添足：513 小节照旧报整数。
+    exact513 = _write_smf("boundary_513.mid", _sixteenths(513 * 16))
+    rc, out, err = run(exe, exact513)
+    check(rc == 0, "513 小节的谱照常生成", err[:300])
+    check("源文件约 513 小节" in out, "整小节仍报整数", out[:300])
+    check("源文件约 513." not in out, "整小节不加小数点", out[:300])
 
 
     print("\n" + "-" * 48)

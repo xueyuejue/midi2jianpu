@@ -1838,6 +1838,26 @@ std::string trackLabel(const MidiData& data) {
     return os.str();
 }
 
+// 提示里的「源文件约 N 小节」怎么取整。
+//
+// 旧写法一律整除：跨度 512.001 小节会印成「源文件约 512 小节」，而同一句
+// 话正说着「曲长超出谱面上限 512 小节」——报多的那个数字恰好等于上限，
+// 读的人只能猜是哪个数错了。超过上限却报出「等于上限」的长度，与 v1.197
+// 「一个都没核到却照印均连续」、v1.203「长曲被判成损坏」是同一条病：
+// 护栏开口之前先把事实说准。
+//
+// 规则：整小节报整数（既有素材与断言逐字节不变），带零头才报一位小数，
+// 且向上取整到 0.1——512.001 报 512.1，不会退回到 512。
+static std::string barSpanText(long long spanTicks, long long barBase) {
+    if (barBase <= 0) return "0";
+    const long long whole = spanTicks / barBase;
+    const long long rem = spanTicks % barBase;
+    if (rem <= 0) return std::to_string(whole);
+    long long tenth = (rem * 10 + barBase - 1) / barBase;   // 向上取整
+    if (tenth >= 10) return std::to_string(whole + 1);      // 满 1 小节进位
+    return std::to_string(whole) + "." + std::to_string(tenth);
+}
+
 // 文件级结构提示：数据被截断（v1.38）与 chunk 边界被修复（v1.42）合在
 // 一处输出，CLI / HTML 页眉 / 网页文件面板三端自动同步。合法文件返回空串。
 std::string truncationLabel(const MidiData& data) {
@@ -1889,7 +1909,8 @@ std::string truncationLabel(const MidiData& data) {
                 // 合法长曲：说清是「长度上限」而不是「文件坏了」，并给出实测
                 // 长度——用户否则会以为后半首凭空消失，或者以为自己文件烂了。
                 os << "曲长超出谱面上限 " << kMaxTimelineBars << " 小节：源文件约 "
-                   << spanBars << " 小节，已截断 " << data.timelineClamped
+                   << barSpanText(data.spanTicks, barBase) << " 小节，已截断 "
+                   << data.timelineClamped
                    << " 个音符，只导出前 " << kMaxTimelineBars << " 小节";
             } else {
                 // 跨度没超：被夹的是单音时值，跟「曲子太长」无关。
@@ -1906,7 +1927,7 @@ std::string truncationLabel(const MidiData& data) {
                    << data.timelineEventsDropped << " 个越界事件";
             } else {
                 os << "曲长超出谱面上限 " << kMaxTimelineBars << " 小节：源文件约 "
-                   << spanBars << " 小节，已丢弃 "
+                   << barSpanText(data.spanTicks, barBase) << " 小节，已丢弃 "
                    << data.timelineEventsDropped << " 个越界事件";
             }
             first = false;

@@ -4955,6 +4955,80 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
     'WASM 谱面页眉不再诬告', html203.slice(0, 300));
 }
 
+// v1.205.0：跨度整除成小节时，512.001 会印成「超出上限 512 小节：源文件约
+// 512 小节」。一个数字说超了、另一个说正好等于上限，读的人只能猜。网页的
+// 文件面板与谱面页眉都走 truncationLabel，这条口径要一起验。
+{
+  const vlq205 = (n) => {
+    const o = [n & 0x7f];
+    n >>= 7;
+    while (n) { o.unshift((n & 0x7f) | 0x80); n >>= 7; }
+    return o;
+  };
+  const smf205 = (body) => {
+    const b = Uint8Array.from(body);
+    const out = new Uint8Array(22 + b.length);
+    out.set([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0,
+             0x4d, 0x54, 0x72, 0x6b], 0);
+    out[18] = (b.length >>> 24) & 0xff;
+    out[19] = (b.length >>> 16) & 0xff;
+    out[20] = (b.length >>> 8) & 0xff;
+    out[21] = b.length & 0xff;
+    out.set(b, 22);
+    return out;
+  };
+  // n 个十六分音符从 tick 0 起首尾相接；tail 只加在末音的时值上。
+  // 音高逐音轮转：恒定音高的连续同音会按简谱规范合并成 `1 - - -`
+  // （CLI 与网页一致，见 notation.cpp / html_writer.cpp 的同音合并），
+  // 那样数出来的是「合并后的音头」，不是「不丢音」。
+  const sixteenths205 = (n, tail) => {
+    const body = [0x00, 0xff, 0x03, 0x04, 0x42, 0x6f, 0x75, 0x6e,
+                  0x00, 0xc0, 0x00];
+    for (let i = 0; i < n; i++) {
+      const p = 60 + (i % 12);
+      body.push(0x00, 0x90, p, 0x64);
+      body.push(...vlq205(120 + (i === n - 1 ? tail : 0)), 0x80, p, 0x00);
+    }
+    body.push(0x00, 0xff, 0x2f, 0x00);
+    return smf205(body);
+  };
+  const header205 = (midi) => {
+    const p = mod._malloc(midi.length);
+    mod.HEAPU8.set(midi, p);
+    const s = mod.UTF8ToString(mod._midi2jianpu_file_header_info(p, midi.length));
+    mod._free(p);
+    return s;
+  };
+
+  // A) 正好铺满 512 小节：一个音不丢，也不该有任何截断提示。
+  const exact205 = sixteenths205(8192, 0);
+  const exactHdr205 = header205(exact205);
+  check(!exactHdr205.includes('文件结构提示'),
+    'WASM 文件面板：正好卡在 512 小节不报截断', exactHdr205);
+  const c205a = makeCaller(mod);
+  c205a.setMidi(exact205);
+  const html205a = c205a.call('midi2jianpu_html', -1, 1) || '';
+  check(!html205a.includes('文件结构提示'),
+    'WASM 谱面页眉：正好 512 小节不报截断', html205a.slice(0, 300));
+  check((html205a.match(/class='note /g) || []).length === 8192,
+    'WASM：512 小节内的 8192 个音一个不少',
+    String((html205a.match(/class='note /g) || []).length));
+
+  // B) 末音多 1 tick：报 512.1，且不再出现「源文件约 512 小节」。
+  const over205 = sixteenths205(8192, 1);
+  const overHdr205 = header205(over205);
+  check(overHdr205.includes('源文件约 512.1 小节'),
+    'WASM 文件面板：越界 1 tick 报到 0.1 小节', overHdr205);
+  check(!overHdr205.includes('源文件约 512 小节'),
+    'WASM 文件面板：不报与上限等同的 512 小节', overHdr205);
+
+  const c205 = makeCaller(mod);
+  c205.setMidi(over205);
+  const html205 = c205.call('midi2jianpu_html', -1, 1) || '';
+  check(html205.includes('源文件约 512.1 小节'),
+    'WASM 谱面页眉：与文件面板同口径', html205.slice(0, 300));
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

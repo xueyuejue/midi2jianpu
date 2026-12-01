@@ -8235,8 +8235,9 @@ int main() {
         // 单条 3e7 tick 的 delta 本身是合法 VLQ（可表示到 2^28-1），跨度
         // 15626 小节虽离谱却不是「不可能」，所以页眉报实测长度而不是断言
         // 文件损坏（v1.203）；真正天文数字的跨度另有一支报「疑似损坏」。
+        // v1.205 起跨度带零头时报到 0.1 小节，这份素材恰是 15626.3。
         check(truncationLabel(d).find("曲长超出谱面上限 512 小节") != std::string::npos &&
-              truncationLabel(d).find("源文件约 15626 小节") != std::string::npos,
+              truncationLabel(d).find("源文件约 15626.3 小节") != std::string::npos,
               "页眉按实测跨度报长曲（不再一口咬定损坏）: " + truncationLabel(d));
     }
     {
@@ -8696,6 +8697,99 @@ int main() {
               "页眉按实测跨度报长曲: " + lab);
         check(lab.find("疑似损坏") == std::string::npos,
               "合法长曲不是损坏: " + lab);
+    }
+
+    // ---- v1.205.0 「超出上限」与「源文件约 N 小节」不许互相打脸 ----
+    //
+    // 旧写法把跨度整除成小节：512.001 小节印成「曲长超出谱面上限 512 小节：
+    // 源文件约 512 小节」——一个数字说超了，另一个说正好等于上限，读的人
+    // 只能猜是哪个错。现在带零头报一位小数（向上取整到 0.1 小节），整小节
+    // 仍报整数，既有素材与断言一个字节不变。
+    std::cout << "\n测试曲长报告的取整（v1.205）\n";
+    {
+        auto labelWith = [](long long span, long clamped) {
+            MidiData d;
+            d.division = 480;
+            d.spanTicks = span;
+            d.timelineClamped = clamped;
+            return truncationLabel(d);
+        };
+        // 从「源文件约 N 小节」里把 N 抠出来，用于核「报出的长度确实超过上限」。
+        auto reportedBars = [](const std::string& s) -> double {
+            const std::string key = "源文件约 ";
+            const size_t p = s.find(key);
+            if (p == std::string::npos) return -1.0;
+            const size_t q = p + key.size();
+            const size_t e = s.find(" 小节", q);
+            if (e == std::string::npos) return -1.0;
+            return std::stod(s.substr(q, e - q));
+        };
+
+        // 1) 超上限 1 tick：必须报出比 512 大的长度。
+        const std::string over1 = labelWith(512LL * 1920LL + 1, 1);
+        check(over1.find("曲长超出谱面上限 512 小节") != std::string::npos,
+              "超上限 1 tick 仍算长曲档: " + over1);
+        check(over1.find("源文件约 512.1 小节") != std::string::npos,
+              "带零头的小节报到 0.1: " + over1);
+        check(over1.find("源文件约 512 小节") == std::string::npos,
+              "不许报出与上限相同的 512 小节: " + over1);
+        check(reportedBars(over1) > 512.0,
+              "说「超出 512」时报出的长度必须大于 512, 实际: " +
+                  std::to_string(reportedBars(over1)));
+
+        // 2) 整小节仍报整数：513 小节不该出现小数点。
+        const std::string exact513 = labelWith(513LL * 1920LL, 16);
+        check(exact513.find("源文件约 513 小节") != std::string::npos,
+              "整小节的跨度仍报整数: " + exact513);
+        check(exact513.find("源文件约 513.") == std::string::npos,
+              "整小节不画蛇添足加小数: " + exact513);
+
+        // 3) 跨度没超时一律不提「曲长」——哪怕只差 1 tick。
+        const std::string under = labelWith(512LL * 1920LL - 1, 1);
+        check(under.find("有音符时值超出上限（256 小节）") != std::string::npos,
+              "差 1 tick 未超上限，按单音超限说: " + under);
+        check(under.find("曲长超出") == std::string::npos,
+              "未超上限不许说曲长超出: " + under);
+    }
+    {
+        // 4) 端到端：正好铺满 512 小节（8192 个十六分音符）不该报任何截断；
+        //    末音尾部多 1 tick 才报，且报出的长度必须大于 512。
+        SmfTrack cond;
+        cond.at(0, ev({0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08}));
+        const long n = 8192;      // 512 小节 × 每小节 16 个十六分
+        const long step = 120;
+        auto buildSixteenths = [&](long tailTicks) {
+            SmfTrack mel;
+            for (long i = 0; i < n; i++) {
+                const long t = i * step;
+                mel.at(t, ev({0x90, 60, 90}));
+                mel.at(t + step + (i == n - 1 ? tailTicks : 0), ev({0x80, 60, 0}));
+            }
+            return buildSmf(2, 480, {cond, mel});
+        };
+        {
+            auto bytes = buildSixteenths(0);
+            MidiData d;
+            check(loadMidiFromMemory(bytes.data(), bytes.size(), d),
+                  "正好 512 小节的 SMF 解析成功");
+            check(d.notes.size() == (size_t)n,
+                  "512 小节内的音符一个不少, 实际: " + std::to_string(d.notes.size()));
+            check(d.spanTicks == 512LL * 1920LL,
+                  "跨度恰为 512 小节, 实际: " + std::to_string(d.spanTicks));
+            check(truncationLabel(d).empty(),
+                  "正好卡在上限不该报截断: " + truncationLabel(d));
+        }
+        {
+            auto bytes = buildSixteenths(1);
+            MidiData d;
+            check(loadMidiFromMemory(bytes.data(), bytes.size(), d),
+                  "超上限 1 tick 的 SMF 解析成功");
+            const std::string lab = truncationLabel(d);
+            check(lab.find("源文件约 512.1 小节") != std::string::npos,
+                  "末音越界 1 tick 报 512.1 小节: " + lab);
+            check(lab.find("源文件约 512 小节") == std::string::npos,
+                  "不报与上限等同的 512 小节: " + lab);
+        }
     }
 
 
