@@ -4844,6 +4844,50 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
   check(tSum === hSum, `${name}：两端声明数一致`, [tSum, hSum]);
 }
 
+// v1.202.0：size 是 JS 侧传进来的 int，v1.189 只拦了负数。传 INT_MAX 时
+// loadMidiFromMemory 按 2GB 长度一路读，24 个读文件导出全部 trap，整个实例报废。
+{
+  const bytes = readFixture('sample.mid');
+  const badSize = 0x7fffffff;
+  const ptr = mod._malloc(bytes.length);
+  mod.HEAPU8.set(bytes, ptr);
+  const lp = mod._malloc(32);
+  mod.HEAPU8.set(Buffer.from('[00:01.00]\u8bcd'), lp);
+  mod.HEAPU8[lp + 13] = 0;
+  const readExports = [
+    'parse', 'html', 'musicxml', 'track_info', 'track_list', 'file_header_info',
+    'part_info', 'get_notes_json', 'controller_info', 'bend_range_info',
+    'running_status_info', 'port_info', 'sysex_info', 'bank_info',
+    'lyric_dropped', 'lyric_info', 'midi_lyric_count', 'midi_lyric_info',
+    'pentatonic_info', 'key_change_count', 'tempo_change_count',
+    'tempo_ramp_count', 'expression_count', 'decode_lyric_file',
+  ];
+  const trapped = [];
+  const invoke = (name) => {
+    const fn = mod['_midi2jianpu_' + name];
+    if (name === 'parse' || name === 'html' || name === 'musicxml')
+      return fn(ptr, badSize, -1, 1);
+    if (name === 'lyric_dropped') return fn(ptr, badSize, lp);
+    if (name === 'lyric_info' || name === 'midi_lyric_info')
+      return fn(ptr, badSize, lp, 0);
+    return fn(ptr, badSize);
+  };
+  for (const name of readExports) {
+    try { invoke(name); } catch (e) { trapped.push(name); }
+  }
+  check(trapped.length === 0,
+    `${readExports.length} 个读文件导出在 size=INT_MAX 下都不 trap`, trapped.join(','));
+  const txt = mod.UTF8ToString(invoke('parse'));
+  check(txt === '\u9519\u8bef: \u65e0\u6cd5\u89e3\u6790MIDI\u6587\u4ef6',
+    '越界长度的文本谱返回明确的解析失败提示，不吐半份谱', txt);
+  const json = mod.UTF8ToString(invoke('get_notes_json'));
+  check(json === '[]', '越界长度的试听音符返回空数组', json);
+  const lrc = mod.UTF8ToString(invoke('decode_lyric_file'));
+  check(lrc === '', '越界长度的歌词解码返回空串', lrc);
+  mod._free(ptr);
+  mod._free(lp);
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

@@ -13,9 +13,11 @@
   * 单元测试数：只能跑出来——给了构建产物就核到底，没给就**明说没核**，
     退一步只查「README 两处写的数字彼此相等」（这一条不需要构建，漂移照样抓）。
 
-WASM 冒烟组数刻意不核：README 里「N 组 WASM 冒烟」出现三次，其中两次是历史
-changelog 里的旧数字（60 / 83），静态分不清当前值与历史值。宁可说清不核，
-也不做半准的猜测——这也是 v1.197 那条「已核 / 未核分开说」的延续。
+WASM 冒烟组数过去刻意不核：README 里「N 组 WASM 冒烟」出现三次，其中两次是
+历史 changelog 里的旧数字（60 / 83），静态分不清当前值与历史值。v1.202.0
+把逐版本细节外置到 CHANGELOG.md 后，README 只剩两处当前值，于是新增「两处
+彼此一致」这一条；WASM 组数本身仍没有静态可数的锚点（wasm_smoke.mjs 没有
+group() 语法），所以只说核了两处一致，不说核到了产物。
 
 用法：
   python tests/check_doc_counts.py                 # 全量核对（有产物则连同单测数一起核）
@@ -41,6 +43,9 @@ FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 # 「72 份素材」这类旧值，宽匹配只会把它们一起报红。
 P_UNIT_BADGE = re.compile(r"内置断言 (\d+) 项单元测试")
 P_TOP_LINE = re.compile(r"- \[x\] (\d+) 项单元测试 \+ (\d+) 组端到端冒烟测试")
+P_README_CI_UNIT = re.compile(r"CMake 编译 \+ (\d+) 项单测")
+P_README_WASM_BADGE = re.compile(r"(\d+) 组 WASM 产物一致性检查")
+P_README_WASM_TEST = re.compile(r"以及 (\d+) 组 WASM 冒烟")
 P_CI_FIXTURES = re.compile(r"^\s*- name: .*?(\d+) 份素材", re.M)
 P_CI_UNIT = re.compile(r"^\s*- name: .*?单元测试（(\d+) 项）", re.M)
 P_CI_SMOKE = re.compile(r"^\s*- name: .*?CLI 端到端冒烟（(\d+) 组）", re.M)
@@ -109,6 +114,29 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures):
         else:
             checked.append("README 两处单元测试数一致（%d）" % top_unit)
 
+    # ①b README 的 CI 说明也报单测数（「CMake 编译 + N 项单测」）。它过去
+    #    用另一种句式，守卫只看「内置断言」，于是 v1.201 漏改在这里躺了一轮。
+    m_ci_desc = P_README_CI_UNIT.search(readme_text)
+    if not m_ci_desc:
+        errors.append("README 里找不到「CMake 编译 + N 项单测」这一句："
+                      "CI 说明那处计数锚点失效了")
+    elif top_unit is not None and int(m_ci_desc.group(1)) != top_unit:
+        errors.append("README 的 CI 说明写 %d 项单测，文首徽章写 %d 项"
+                      % (int(m_ci_desc.group(1)), top_unit))
+
+    # ①c WASM 组数：历史值已在 CHANGELOG，README 只许有两处当前值且必须相等。
+    m_wasm_badge = P_README_WASM_BADGE.search(readme_text)
+    m_wasm_test = P_README_WASM_TEST.search(readme_text)
+    if not m_wasm_badge or not m_wasm_test:
+        errors.append("README 里找不到两处 WASM 组数（测试总览 / CI 说明）："
+                      "外置 CHANGELOG 后这两处是唯一当前值，锚点不许失效")
+    elif int(m_wasm_badge.group(1)) != int(m_wasm_test.group(1)):
+        errors.append("README 两处 WASM 组数不一致：测试总览 %d、CI 说明 %d"
+                      % (int(m_wasm_badge.group(1)), int(m_wasm_test.group(1))))
+    else:
+        checked.append("README 两处 WASM 组数一致（%d，未核到产物）"
+                       % int(m_wasm_badge.group(1)))
+
     # ② CLI 冒烟组数：静态可数，直接核。
     if top_smoke is not None:
         if top_smoke != smoke_groups:
@@ -152,6 +180,7 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures):
                        "（传 --exe 或先构建）；上面只验了 README 两处彼此相等")
     else:
         named = [("README 文首徽章", top_unit), ("README 测试段", badge_unit),
+                 ("README CI 说明", int(m_ci_desc.group(1)) if m_ci_desc else None),
                  ("ci.yml 步骤名", int(m_ci_unit.group(1)) if m_ci_unit else None)]
         bad = [(label, value) for label, value in named
                if value is not None and value != unit_count]
@@ -185,10 +214,13 @@ def self_test():
         else:
             print("  [PASS] " + label)
 
-    def readme(top_unit, top_smoke, badge_unit):
+    def readme(top_unit, top_smoke, badge_unit, wasm_groups=7, ci_unit=None):
         return ("- [x] %d 项单元测试 + %d 组端到端冒烟测试 + 28 项 CI 失败报告自测\n"
                 "- 测试：内置断言 %d 项单元测试，另有解析层模糊测试\n"
-                % (top_unit, top_smoke, badge_unit))
+                "- [x] %d 组 WASM 产物一致性检查\n"
+                "推送后跑 CMake 编译 + %d 项单测，以及 %d 组 WASM 冒烟\n"
+                % (top_unit, top_smoke, badge_unit, wasm_groups,
+                   top_unit if ci_unit is None else ci_unit, wasm_groups))
 
     def ci(fix, unit, smoke, places=2):
         head = "      - name: 单元测试（%d 项）\n" % unit
@@ -226,6 +258,23 @@ def self_test():
     e, c, s = audit(readme(90, 7, 90), ci(122, 90, 7), 7, 90, 128)
     ck(any("份素材" in x and "128" in x for x in e),
        "ci.yml 素材份数停在旧值时报出来: %r" % (e,))
+
+    # 5b. README 的 CI 说明单测数（v1.201 漏改那一处）
+    e, c, s = audit(readme(90, 7, 90, ci_unit=80), ci(128, 90, 7), 7, 90, 128)
+    ck(any("CI 说明写 80" in x for x in e),
+       "README 的 CI 说明单测数停在旧值时报出来: %r" % (e,))
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 91, 128)
+    ck(any("README CI 说明" in x and "90" in x for x in e),
+       "有产物时 CI 说明那处也逐处核: %r" % (e,))
+
+    # 5c. 两处 WASM 组数（历史值外置后只剩当前值，彼此必须一致）
+    bad = readme(90, 7, 90).replace("以及 7 组 WASM 冒烟", "以及 8 组 WASM 冒烟")
+    e, c, s = audit(bad, ci(128, 90, 7), 7, 90, 128)
+    ck(any("两处 WASM 组数不一致" in x for x in e),
+       "WASM 组数两处漂移时报出来，且不假装核到了产物: %r" % (e,))
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128)
+    ck(any("未核到产物" in x for x in c),
+       "WASM 组数核过的地方明说未核到产物: %r" % (c,))
 
     # 6. 锚点被改掉：不许静默通过
     e, c, s = audit("README 改得面目全非\n", "", 7, 90, 128)

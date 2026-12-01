@@ -9,6 +9,10 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#ifdef __EMSCRIPTEN__
+#include <cstdint>
+#include <emscripten/heap.h>
+#endif
 
 // 简单字符串缓冲区
 static std::string g_result;
@@ -78,12 +82,30 @@ static void applyRenderOptions(m2j::MidiData& data) {
 // 直接改 notes.velocity），所以软踏板系数必须在 loadMidiFromMemory 之前落到
 // MidiData 上，否则网页端的下拉就改不到谱面。所有读取文件的入口都走这里，
 // 避免每个函数各自散落赋值。
+// v1.189 拦了负数这一半，但「长度大过整个线性内存」是同一枚硬币的另一面：
+// JS 侧误把字节数写成 INT_MAX 时，loadMidiFromMemory 会照着这个长度一路读，
+// 24 个读文件导出全部 memory access out of bounds，整个 wasm 实例报废。
+// wasm32 的指针就是线性内存偏移，用 heap size 卡住 [ptr, ptr+size) 即可；
+// 原生 CLI 不吃这套（也没有 emscripten 运行时），保持原有 `size >= 0` 语义。
+static bool wasmRangeValid(const void* p, int size) {
+    if (size < 0) return false;
+#ifdef __EMSCRIPTEN__
+    if (!p) return size == 0;
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(p);
+    const uintptr_t heap = static_cast<uintptr_t>(emscripten_get_heap_size());
+    return addr <= heap && static_cast<uintptr_t>(size) <= heap - addr;
+#else
+    (void)p;
+    return true;
+#endif
+}
+
 static bool loadJ(const uint8_t* midiData, int size, m2j::MidiData& data,
                   bool keepAllFormat2, int trackFilter) {
     // int 的负数传进下游 size_t 会变成 SIZE_MAX：`size < 14` 的短文件判断
     // 直接失效，memcmp("MThd") 越界读，整个 wasm 实例 trap。所有读文件的
-    // 导出都经这里，一处早退即全面兜住（v1.189.0）。
-    if (size < 0) return false;
+    // 导出都经这里，一处早退即全面兜住（v1.189.0 / v1.202.0 补上界）。
+    if (!wasmRangeValid(midiData, size)) return false;
     data.softPedalScale = g_softPedalScale;
     return m2j::loadMidiFromMemory(midiData, size, data, keepAllFormat2, trackFilter);
 }
@@ -532,7 +554,7 @@ void midi2jianpu_set_lyrics(const char* lyrics) {
 // 返回 static 缓冲的 UTF-8 字符串，网页须过 UTF8ToString；不要 free（不是 malloc 出来的）。
 const char* midi2jianpu_decode_lyric_file(const uint8_t* data, int size) {
     static std::string buf;
-    if (!data || size < 0) { buf.clear(); return buf.c_str(); }
+    if (!wasmRangeValid(data, size)) { buf.clear(); return buf.c_str(); }
     buf = m2j::normalizeLyricFileBytes(std::string((const char*)data, (size_t)size));
     return buf.c_str();
 }
