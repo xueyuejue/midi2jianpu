@@ -3764,7 +3764,9 @@ def main():
     check(os.path.exists(hmid), "huge_delta.mid 素材存在", hmid)
     rc, out, err = run(exe, hmid)
     check(rc == 0, "文本谱退出码 0（不崩、不卡死）", err)
-    check("时间轴跨度异常" in out, "页眉提示时间轴跨度异常", out[:300])
+    # v1.203 起按实测跨度分档：15626 小节是「长曲」，不再一口咬定文件损坏。
+    check("曲长超出谱面上限 512 小节" in out and "源文件约 15626 小节" in out,
+          "页眉按实测跨度报长曲", out[:300])
     check("共提取 4 个音符" in out, "越界幽灵音被丢弃，只剩 4 个正常音", out[:300])
     hhtml = os.path.join(tmp, "huge_delta.html")
     rc, _, err = run(exe, hmid, "--html", hhtml)
@@ -3772,7 +3774,7 @@ def main():
     hsz = os.path.getsize(hhtml)
     check(hsz < 1024 * 1024, "HTML 体积有界（< 1MB），实际 %d 字节" % hsz)
     htm = open(hhtml, encoding="utf-8").read()
-    check("时间轴跨度异常" in htm, "HTML 页眉同样提示时间轴跨度异常", htm[:300])
+    check("曲长超出谱面上限 512 小节" in htm, "HTML 页眉同样按实测跨度报长曲", htm[:300])
     check(htm.count("class='measure'") < 100,
           "HTML 小节数有界，实际 %d" % htm.count("class='measure'"))
     hxml = os.path.join(tmp, "huge_delta.xml")
@@ -3791,8 +3793,8 @@ def main():
     rc, out, err = run(exe, smid)
     check(rc == 0, "文本谱退出码 0（不崩、不卡死）", err)
     check("共提取 4 个音符" in out, "4 个正常音一个不少", out[:300])
-    check("时间轴跨度异常" in out and "已丢弃" in out,
-          "页眉如实提示已丢弃越界事件", out[:300])
+    check("曲长超出谱面上限 512 小节" in out and "已丢弃" in out,
+          "页眉如实提示已丢弃越界事件（长曲口径）", out[:300])
     check("拍号=4/4)" in out, "拍号摘要回到 4/4", out[:300])
     for lie in ("→ 3/4", "→ 256", "→ 1=D", "小提琴", "段落 2", "力度 1"):
         check(lie not in out, "页眉不再谎报 %s" % lie, out[:300])
@@ -3844,8 +3846,8 @@ def main():
     rc, out, err = run(exe, pmid)
     check(rc == 0, "踏板素材退出码 0（不崩、不卡死）", err)
     check("共提取 4 个音符" in out, "4 个正常音一个不少", out[:300])
-    check("时间轴跨度异常" in out and "已丢弃" in out,
-          "页眉如实提示已丢弃越界事件", out[:300])
+    check("曲长超出谱面上限 512 小节" in out and "已丢弃" in out,
+          "页眉如实提示已丢弃越界事件（长曲口径）", out[:300])
     check("已截断" not in out and "弱起 3 拍" not in out,
           "不再把音符夹成幽灵长音、也不再谎报弱起", out[:300])
     check("1 个踏板事件" in out, "踏板诊断只报界内那一次踩下", out[:300])
@@ -3888,8 +3890,8 @@ def main():
     rc, out, err = run(exe, lmid)
     check(rc == 0, "极晚长音素材退出码 0（不崩、不卡死）", err)
     check("共提取 4 个音符" in out, "极晚音被丢弃，4 个界内音照常出谱", out[:300])
-    check("时间轴跨度异常" in out and "已截断 1 个越界音符" in out,
-          "页眉如实提示已截断 1 个越界音符", out[:300])
+    check("曲长超出谱面上限 512 小节" in out and "已截断 1 个音符" in out,
+          "页眉如实提示长曲截断 1 个音符", out[:300])
     check("已截断 2 个" not in out, "不再把同一个音重复计成 2 个", out[:300])
 
     lhtml = os.path.join(tmp, "late_note.html")
@@ -3900,7 +3902,8 @@ def main():
     lhtm = open(lhtml, encoding="utf-8").read()
     check(lhtm.count("class='measure'") < 10,
           "HTML 小节数有界（旧版约 6000 小节），实际 %d" % lhtm.count("class='measure'"))
-    check("已截断 1 个越界音符" in lhtm, "HTML 页眉同样如实提示", lhtm[:300])
+    check("已截断 1 个音符" in lhtm and "曲长超出谱面上限 512 小节" in lhtm,
+          "HTML 页眉同样如实提示长曲截断", lhtm[:300])
 
     lxml = os.path.join(tmp, "late_note.xml")
     rc, _, err = run(exe, lmid, "--musicxml", lxml)
@@ -7178,6 +7181,65 @@ def main():
                   "%s 两端声明的绘制音头数一致（%d）" % (name, tc), (tc, hc))
             check(tc == want,
                   "%s 文本谱不再按原始事件数虚报（%d）" % (name, want), (tc, want))
+
+
+    group("[175] v1.203.0 时间轴截断分三档：合法长曲不再被判成「文件损坏」")
+    # 512 个 4/4 基准小节在 180BPM 下只有约 11 分钟，一首 12 分钟的快歌就会
+    # 被截断；旧版一律写「疑似损坏的 delta-time」，把正常文件诬告成坏文件。
+    # 现在按实测跨度分档：单音超限（跨度没超）/ 长曲（报实测小节数）/ 真·坏 delta。
+
+    def _vlq(n):
+        out = [n & 0x7F]
+        n >>= 7
+        while n:
+            out.append((n & 0x7F) | 0x80)
+            n >>= 7
+        return bytes(reversed(out))
+
+    def _trk(events):
+        body = b"".join(events)
+        return b"MTrk" + struct.pack(">I", len(body)) + body
+
+    def _write_smf(name, body):
+        path_ = os.path.join(tmp, name)
+        with open(path_, "wb") as f:
+            f.write(b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + _trk(body))
+        return path_
+
+    # A) 600 个基准小节的合法长曲：2400 个四分音，跨度刚好 600 小节。
+    long_body = [b"\x00\xff\x03\x04Long", b"\x00\xc0\x00"]
+    for _ in range(2400):
+        long_body.append(b"\x00\x90\x3c\x64")
+        long_body.append(_vlq(480) + b"\x80\x3c\x00")
+    long_body.append(b"\x00\xff\x2f\x00")
+    long_mid = _write_smf("long_piece.mid", long_body)
+    rc, out, err = run(exe, long_mid, "--html", os.path.join(tmp, "long.html"))
+    check(rc == 0, "合法长曲照常出谱", err[:300])
+    check("曲长超出谱面上限 512 小节" in out, "页眉点明是长度上限", out[:240])
+    check("源文件约 600 小节" in out, "页眉报实测跨度 600 小节", out[:240])
+    check("疑似损坏" not in out, "合法长曲不再被判成坏 delta", out[:240])
+    check("共提取 2048 个音符" in out, "只导出前 512 小节（2048 个四分音）", out[:240])
+
+    # B) 跨度没超、单音拖过 256 小节：不能套「曲长超出」那句话。
+    held_body = [b"\x00\xff\x03\x04Held", b"\x00\xc0\x00",
+                 _vlq(100 * 1920) + b"\x90\x3c\x64",
+                 _vlq(300 * 1920) + b"\x80\x3c\x00",
+                 b"\x00\xff\x2f\x00"]
+    rc, out, err = run(exe, _write_smf("held_note.mid", held_body))
+    check(rc == 0, "超长单音文件照常出谱", err[:300])
+    check("有音符时值超出上限（256 小节）" in out, "单音超限单独一句话", out[:240])
+    check("曲长超出" not in out, "跨度没超时不说曲长超出", out[:240])
+
+    # C) 真·坏 delta：9 条 0x0FFFFFFF，跨度 120 万小节，远超任何真实乐曲。
+    absurd_body = [b"\x00\xff\x03\x04Huge", b"\x00\xc0\x00"]
+    for i in range(9):
+        absurd_body.append(b"\x00\x90" + bytes([0x3C + i, 0x64]))
+        absurd_body.append(_vlq(0x0FFFFFFF) + b"\x80" + bytes([0x3C + i, 0x00]))
+    absurd_body.append(b"\x00\xff\x2f\x00")
+    rc, out, err = run(exe, _write_smf("absurd_delta.mid", absurd_body))
+    check(rc == 0, "坏跨度文件仍按可用数据出谱", err[:300])
+    check("时间轴跨度异常（疑似损坏的 delta-time）" in out,
+          "不可能的跨度仍报疑似损坏", out[:240])
 
 
     print("\n" + "-" * 48)

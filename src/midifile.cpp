@@ -816,7 +816,6 @@ static int dropStrayEvents(MidiData& out, long cap) {
 static void boundTimeline(MidiData& out) {
     const long cap = timelineCap(out);
     const long barLen = cap / kMaxTimelineBars;
-    const long kMaxNoteBars = 256;// 单个 MIDI 音最长 256 小节（真实单音远短于此）
     const long maxDur = kMaxNoteBars * barLen;
     // v1.88：不能因为「没有音符」就整函数早退。空谱文件仍会走 --list-tracks，
     // 它读 out.midiLyrics / programTimeline；点事件不过闸就会数出幽灵歌词、
@@ -1141,6 +1140,10 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
         // 截断）；起点 >= cap 的音下游一律丢弃，夹到哪里都一样。
         const long tickCeil = 4 * timelineCapTicks(out.division);
         long absTick = 0;
+        // 只给诊断用的原始跨度：absTick 夹到 tickCeil 之后，页眉就分不清
+        // 「坏 delta 累到上限」和「一首超过 17 分钟的长曲」，只能一律判损坏。
+        // 这条累加器不参与任何输出，饱和到 LONG_MAX 防极端累加溢出。
+        long long rawTick = 0;
         uint8_t runningStatus = 0;
         // FF 21 的端口是轨内上下文，每条轨开头重置为 0：SMF 不跨轨继承端口
         // （老导出器常在 A 轨写 port 1，B 轨不写，B 仍是默认端口 0）。
@@ -1163,6 +1166,8 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
             if (!vlqOk) { out.truncatedEvents++; break; }
             absTick = (long)std::min<long long>((long long)absTick + (long long)delta,
                                                (long long)tickCeil);
+            rawTick = std::min<long long>(rawTick + (long long)delta,
+                                          (long long)LONG_MAX);
             // VLQ 本身可能一路吃到文件末尾；不挡住的话 b = d[pos] 就越界。
             if (pos >= hardEnd) { out.truncatedEvents++; break; }
 
@@ -1526,6 +1531,9 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
         // 音甚至把调性从 C 大调带偏成 F / D 小调）。按本轨最后一个事件的
         // 位置收尾。
         while (!active.empty()) flushNote(active.begin()->first, absTick);
+        // 各轨取最大：format 1 常常只有一条轨写满全长，其余轨在几百 tick
+        // 就结束了，取和或取首轨都会把长曲判成短曲。
+        if (rawTick > out.spanTicks) out.spanTicks = rawTick;
         trackIdx++;
     }
 
@@ -1838,6 +1846,16 @@ std::string truncationLabel(const MidiData& data) {
     const bool timeline = data.timelineClamped > 0;
     const bool stray = data.timelineEventsDropped > 0;
     if (!damaged && !repaired && !timeline && !stray) return "";
+    // 截断的前提是「超限」，但超限有三种截然不同的原因：合法的长曲（跨过
+    // 512 小节）、单个音拖得太长（时值过 256 小节，跨度本身没超）、以及坏
+    // delta 把音符甩到几百万小节之外。过去一律写「疑似损坏」，于是一首
+    // 12 分钟的快歌（180BPM 下 512 小节只有约 11 分钟）被当成坏文件。
+    // 实测跨度能把三者分开（见 kMaxPlausibleBars / kMaxNoteBars）。
+    const long long barBase =
+        4LL * (data.division > 0 ? (long)data.division : 480L);
+    const long long spanBars = data.spanTicks / barBase;
+    const bool overCap = data.spanTicks > (long long)timelineCapTicks(data.division);
+    const bool absurd = spanBars > (long long)kMaxPlausibleBars;
     std::ostringstream os;
     if (damaged) {
         os << "文件数据不完整：";
@@ -1864,16 +1882,33 @@ std::string truncationLabel(const MidiData& data) {
         }
         if (timeline) {
             if (!first) os << "、";
-            os << "时间轴跨度异常（疑似损坏的 delta-time），已截断 "
-               << data.timelineClamped << " 个越界音符";
-            // 两种越界同时出现时并成一句；只有越界音符时这一句与 v1.85
-            // 逐字节相同，huge_delta.mid 等既有素材零回归。
+            if (absurd) {
+                os << "时间轴跨度异常（疑似损坏的 delta-time），已截断 "
+                   << data.timelineClamped << " 个越界音符";
+            } else if (overCap) {
+                // 合法长曲：说清是「长度上限」而不是「文件坏了」，并给出实测
+                // 长度——用户否则会以为后半首凭空消失，或者以为自己文件烂了。
+                os << "曲长超出谱面上限 " << kMaxTimelineBars << " 小节：源文件约 "
+                   << spanBars << " 小节，已截断 " << data.timelineClamped
+                   << " 个音符，只导出前 " << kMaxTimelineBars << " 小节";
+            } else {
+                // 跨度没超：被夹的是单音时值，跟「曲子太长」无关。
+                os << "有音符时值超出上限（" << kMaxNoteBars << " 小节），已截断 "
+                   << data.timelineClamped << " 个音符";
+            }
+            // 两种越界同时出现时并成一句；坏 delta 那一支与 v1.85 逐字节相同。
             if (stray) os << "、丢弃 " << data.timelineEventsDropped << " 个越界事件";
             first = false;
         } else if (stray) {
             if (!first) os << "、";
-            os << "时间轴跨度异常（疑似损坏的 delta-time），已丢弃 "
-               << data.timelineEventsDropped << " 个越界事件";
+            if (absurd) {
+                os << "时间轴跨度异常（疑似损坏的 delta-time），已丢弃 "
+                   << data.timelineEventsDropped << " 个越界事件";
+            } else {
+                os << "曲长超出谱面上限 " << kMaxTimelineBars << " 小节：源文件约 "
+                   << spanBars << " 小节，已丢弃 "
+                   << data.timelineEventsDropped << " 个越界事件";
+            }
             first = false;
         }
         os << "，谱面按真实轨数据生成";

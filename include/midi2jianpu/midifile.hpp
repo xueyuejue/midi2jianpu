@@ -23,6 +23,20 @@ inline long timelineCapTicks(long division) {
     return kMaxTimelineBars * base;
 }
 
+// ---- 「长曲」与「坏 delta」的分界（v1.203）----
+// 截断一旦发生，页眉过去一律写「时间轴跨度异常（疑似损坏的 delta-time）」。
+// 这对真正损坏的文件是对的，对**合法的长曲**却是冤判：512 个 4/4 基准小节
+// 在 120BPM 下只有约 17 分钟，180BPM 的舞曲只剩约 11 分钟，一首 12 分钟的
+// 快歌就会被判成坏文件。两者的区别是「跨度有多离谱」：坏 delta 由单条
+// VLQ（上限 2^28-1 tick，约 140 个基准小节）累加而成，几条就冲出十万小节；
+// 而真实乐曲再长也在 20000 个基准小节（4/4 @120BPM 约 11 小时）以内。
+// 用 spanTicks 的实际跨度判一次，两种情形各说各的话。
+constexpr long kMaxPlausibleBars = 20000;
+
+// 单个 MIDI 音的最长时值（基准小节）。真实单音远短于此；超过就夹到界内。
+// 解析层夹取与页眉诊断共用这一份，避免「夹的是 256、说的是别的数」。
+constexpr long kMaxNoteBars = 256;
+
 // 单个音符事件
 struct NoteEvent {
     double startSeconds;
@@ -293,6 +307,13 @@ struct MidiData {
     // 统计出段落 / 力度 / 转调，HTML 播放器的 tempo 表也混入巨额 tick。
     // 现在按同一个 512 小节上限把这些点事件一并丢弃并如实提示。
     int timelineEventsDropped = 0;    // 因时间轴跨度异常被丢弃的非音符事件数
+
+    // 源文件真实的时间轴跨度（tick，各轨取最大值）。
+    // 解析循环里的 absTick 会被夹到 4×cap（防 32 位翻负），夹过之后
+    // 「9 个坏 delta 累到 21 亿」与「一首 3 小时的曲子」看起来一模一样，
+    // 页眉只能猜。这里单独用 64 位累加、只供诊断使用，让「长曲」与
+    // 「坏 delta」能靠跨度分开，不必二选一地冤枉其中一方（v1.203）。
+    long long spanTicks = 0;
 
     // SMF 的 FF 21 01 pp（MIDI Port / Cable Number）与 FF 20 01 cc（Channel
     // Prefix）。端口是「(port, channel) 二元组」的一部分：port 0 ch0 和

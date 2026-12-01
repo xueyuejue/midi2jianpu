@@ -8232,8 +8232,12 @@ int main() {
         for (const auto& n : d.notes)
             maxEnd = std::max(maxEnd, n.startTicks + n.durationTicks);
         check(maxEnd <= cap, "所有音符落在 512 小节内, 实际末端: " + std::to_string(maxEnd));
-        check(truncationLabel(d).find("时间轴跨度异常") != std::string::npos,
-              "页眉提示时间轴跨度异常: " + truncationLabel(d));
+        // 单条 3e7 tick 的 delta 本身是合法 VLQ（可表示到 2^28-1），跨度
+        // 15626 小节虽离谱却不是「不可能」，所以页眉报实测长度而不是断言
+        // 文件损坏（v1.203）；真正天文数字的跨度另有一支报「疑似损坏」。
+        check(truncationLabel(d).find("曲长超出谱面上限 512 小节") != std::string::npos &&
+              truncationLabel(d).find("源文件约 15626 小节") != std::string::npos,
+              "页眉按实测跨度报长曲（不再一口咬定损坏）: " + truncationLabel(d));
     }
     {
         // 单音时值上限：起点在界内、尾巴却超长（幽灵长音的另一种形态）。
@@ -8337,15 +8341,18 @@ int main() {
         check(bendRangeLabel(d).empty() && bankLabel(d).empty(),
               "没有界内设定时两条残缺诊断行都不出现");
         const std::string lab = truncationLabel(d);
-        check(lab.find("时间轴跨度异常") != std::string::npos &&
+        // 30000000 tick = 15625 个基准小节：跨度是实测的，页眉报「长曲」而不是
+        // 一口咬定文件损坏（v1.203）。真正天文数字的跨度另有一支（见后面）。
+        check(lab.find("曲长超出谱面上限 512 小节") != std::string::npos &&
+              lab.find("源文件约 15625 小节") != std::string::npos &&
               lab.find("已丢弃") != std::string::npos,
-              "页眉如实提示已丢弃越界事件: " + lab);
+              "页眉如实提示已丢弃越界事件与实测跨度: " + lab);
         check(lab.find("已截断") == std::string::npos,
               "没有越界音符时不误报已截断音符: " + lab);
     }
     {
-        // 只有越界音符、没有越界点事件：提示必须与 v1.85 逐字节一致
-        // （huge_delta.mid 等既有素材零回归的守护）。
+        // 只有越界音符、没有越界点事件：只报音符那一句，不夹带点事件。
+        // 跨度 30000000 tick = 15625 个基准小节，页眉按实测报「长曲」（v1.203）。
         SmfTrack cond;
         cond.at(0, ev({0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08}));
         SmfTrack mel;
@@ -8360,8 +8367,9 @@ int main() {
               "纯音符越界不计点事件丢弃");
         const std::string lab = truncationLabel(d);
         check(lab.find("已截断") != std::string::npos &&
-              lab.find("丢弃") == std::string::npos,
-              "纯音符越界的提示与 v1.85 一致: " + lab);
+              lab.find("丢弃") == std::string::npos &&
+              lab.find("曲长超出谱面上限 512 小节") != std::string::npos,
+              "纯音符越界报长曲、不夹带点事件: " + lab);
     }
     {
         // 正常文件：点事件一个都不丢，提示里没有时间轴字样。
@@ -8540,8 +8548,9 @@ int main() {
               std::to_string(maxEnd));
         check(d.timelineClamped == 1,
               "极晚长音只计一次截断, 实际: " + std::to_string(d.timelineClamped));
-        check(truncationLabel(d).find("已截断 1 个越界音符") != std::string::npos,
-              "页眉如实提示已截断 1 个: " + truncationLabel(d));
+        check(truncationLabel(d).find("曲长超出谱面上限 512 小节") != std::string::npos &&
+              truncationLabel(d).find("已截断 1 个音符") != std::string::npos,
+              "页眉如实提示长曲截断 1 个: " + truncationLabel(d));
     }
     {
         // 2) 一个音符同时命中「时长 > 256 小节」与「尾巴越轴」两处夹取。
@@ -8562,7 +8571,7 @@ int main() {
               "按音符计一次截断（旧版计 2）, 实际: " + std::to_string(d.timelineClamped));
         check(d.notes[0].durationTicks == kCap - start,
               "尾巴夹到时间轴上限, 实际: " + std::to_string(d.notes[0].durationTicks));
-        check(truncationLabel(d).find("已截断 1 个越界音符") != std::string::npos,
+        check(truncationLabel(d).find("已截断 1 个音符") != std::string::npos,
               "页眉不再谎报 2 个越界音符: " + truncationLabel(d));
     }
     {
@@ -8612,6 +8621,83 @@ int main() {
         check(truncationLabel(d).find("时间轴") == std::string::npos,
               "正常文件提示不含时间轴字样");
     }
+
+    // ---- v1.203.0 时间轴截断的三种成因分开说 ----
+    //
+    // 截断一旦发生，页眉过去一律写「时间轴跨度异常（疑似损坏的 delta-time）」。
+    // 512 个 4/4 基准小节在 180BPM 下只有约 11 分钟，一首 12 分钟的快歌就被
+    // 判成坏文件；单音拖过 256 小节的文件也被同一句话冤枉。现在按实测跨度分
+    // 三档：单音超限（跨度没超）、长曲（512 < 跨度 ≤ 20000 小节）、坏 delta
+    // （> 20000 小节，超出任何真实乐曲）。
+    std::cout << "\n测试时间轴截断的三档诊断（v1.203）\n";
+    {
+        // 1) 跨度没超、只是单音太长：说「曲长超出」就自相矛盾了。
+        MidiData d;
+        d.division = 480;
+        d.spanTicks = 400LL * 1920LL;
+        d.timelineClamped = 1;
+        const std::string lab = truncationLabel(d);
+        check(lab.find("有音符时值超出上限（256 小节）") != std::string::npos,
+              "单音超限单独一句话: " + lab);
+        check(lab.find("曲长超出") == std::string::npos,
+              "跨度没超时不许说曲长超出: " + lab);
+        check(lab.find("疑似损坏") == std::string::npos,
+              "单音超限不是文件损坏: " + lab);
+    }
+    {
+        // 2) 合法长曲：报实测长度，不诬告损坏。
+        MidiData d;
+        d.division = 480;
+        d.spanTicks = 6300LL * 1920LL;
+        d.timelineClamped = 3;
+        const std::string lab = truncationLabel(d);
+        check(lab.find("曲长超出谱面上限 512 小节") != std::string::npos &&
+              lab.find("源文件约 6300 小节") != std::string::npos &&
+              lab.find("只导出前 512 小节") != std::string::npos,
+              "长曲报实测跨度与导出范围: " + lab);
+        check(lab.find("疑似损坏") == std::string::npos,
+              "长曲不再被诬告成坏 delta: " + lab);
+        check(lab.find("已截断 3 个音符") != std::string::npos,
+              "长曲的截断数照样报: " + lab);
+    }
+    {
+        // 3) 真·坏 delta：跨度远超任何真实乐曲（> 20000 小节）才断言损坏。
+        MidiData d;
+        d.division = 480;
+        d.spanTicks = 1200000LL * 1920LL;
+        d.timelineClamped = 9;
+        const std::string lab = truncationLabel(d);
+        check(lab.find("时间轴跨度异常（疑似损坏的 delta-time）") != std::string::npos,
+              "天文跨度仍报疑似损坏: " + lab);
+    }
+    {
+        // 4) 端到端：600 个基准小节的合法长曲。解析后只留前 512 小节，
+        //    页眉必须报「长曲 + 实测 600 小节」，而不是「文件损坏」。
+        SmfTrack cond;
+        cond.at(0, ev({0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08}));
+        SmfTrack mel;
+        for (long b = 0; b < 600; b++) {
+            for (int i = 0; i < 4; i++) {
+                const long t = b * 1920L + i * 480L;
+                mel.at(t, ev({0x90, (uint8_t)(60 + i), 90}));
+                mel.at(t + 480, ev({0x80, (uint8_t)(60 + i), 0}));
+            }
+        }
+        auto bytes = buildSmf(2, 480, {cond, mel});
+        MidiData d;
+        check(loadMidiFromMemory(bytes.data(), bytes.size(), d),
+              "600 小节长曲 SMF 解析成功");
+        check(d.spanTicks == 600LL * 1920LL,
+              "实测跨度恰为 600 小节, 实际: " + std::to_string(d.spanTicks));
+        check(d.timelineClamped > 0, "长曲后半按设计截断");
+        const std::string lab = truncationLabel(d);
+        check(lab.find("曲长超出谱面上限 512 小节") != std::string::npos &&
+              lab.find("源文件约 600 小节") != std::string::npos,
+              "页眉按实测跨度报长曲: " + lab);
+        check(lab.find("疑似损坏") == std::string::npos,
+              "合法长曲不是损坏: " + lab);
+    }
+
 
     // ---- v1.89.0 时间轴护栏与曲首拍号解耦 ----
     //

@@ -2060,7 +2060,7 @@ if (existsSync(sePath)) {
   sc.setMidi(new Uint8Array(readFileSync(sePath)));
   const seHtml = sc.call('midi2jianpu_html', -1, 1) || '';
   const seXml = sc.call('midi2jianpu_musicxml', -1, 1) || '';
-  check(seHtml.includes('已丢弃') && seHtml.includes('时间轴跨度异常'),
+  check(seHtml.includes('已丢弃') && seHtml.includes('曲长超出谱面上限 512 小节'),
     'WASM HTML 页眉如实提示已丢弃越界事件', seHtml.slice(0, 300));
   check(!seHtml.includes('→ 3/4') && !seHtml.includes('→ 256') &&
         !seHtml.includes('→ 1=D') && !seHtml.includes('小提琴'),
@@ -2082,7 +2082,7 @@ if (existsSync(v87PedPath) && existsSync(v87DiagPath)) {
   v87Caller.setLyrics('');
   v87Caller.setMidi(new Uint8Array(readFileSync(v87PedPath)));
   const v87PedHtml = v87Caller.call('midi2jianpu_html', -1, 1) || '';
-  check(v87PedHtml.includes('已丢弃') && v87PedHtml.includes('时间轴跨度异常'),
+  check(v87PedHtml.includes('已丢弃') && v87PedHtml.includes('曲长超出谱面上限 512 小节'),
     'WASM 页眉如实提示已丢弃越界抬踏板', v87PedHtml.slice(0, 300));
   check(!v87PedHtml.includes('已截断') && !v87PedHtml.includes('弱起 3 拍'),
     'WASM 不再把音符夹成幽灵长音、也不谎报弱起', v87PedHtml.slice(0, 300));
@@ -2110,8 +2110,8 @@ if (existsSync(v88LatePath)) {
   v88Caller.setMidi(new Uint8Array(readFileSync(v88LatePath)));
   const v88Html = v88Caller.call('midi2jianpu_html', -1, 1) || '';
   const v88Xml = v88Caller.call('midi2jianpu_musicxml', -1, 1) || '';
-  check(v88Html.includes('已截断 1 个越界音符') && v88Html.includes('时间轴跨度异常'),
-    'WASM 页眉如实提示已截断 1 个越界音符', v88Html.slice(0, 300));
+  check(v88Html.includes('已截断 1 个音符') && v88Html.includes('曲长超出谱面上限 512 小节'),
+    'WASM 页眉如实提示长曲截断 1 个（v1.203 起不再一口咬定损坏）', v88Html.slice(0, 300));
   check(!v88Html.includes('已截断 2 个'),
     'WASM 不再把同一个音重复计成 2 个', v88Html.slice(0, 300));
   check(v88Html.length < 30000 && v88Xml.length < 30000,
@@ -4886,6 +4886,66 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
   check(lrc === '', '越界长度的歌词解码返回空串', lrc);
   mod._free(ptr);
   mod._free(lp);
+}
+
+// ---- v1.203.0 时间轴截断分三档：网页端也不再诬告合法长曲 ----
+// 512 个 4/4 基准小节在 180BPM 下只有约 11 分钟，12 分钟的快歌会被截断；
+// 旧版文件面板与谱面页眉一律写「疑似损坏的 delta-time」。
+{
+  const vlq203 = (n) => {
+    const o = [n & 0x7f];
+    n >>= 7;
+    while (n) { o.unshift((n & 0x7f) | 0x80); n >>= 7; }
+    return o;
+  };
+  const trk203 = (bytes) => {
+    const body = Uint8Array.from(bytes);
+    const out = new Uint8Array(8 + body.length);
+    out.set([0x4d, 0x54, 0x72, 0x6b], 0);
+    out[4] = (body.length >>> 24) & 0xff;
+    out[5] = (body.length >>> 16) & 0xff;
+    out[6] = (body.length >>> 8) & 0xff;
+    out[7] = body.length & 0xff;
+    out.set(body, 8);
+    return out;
+  };
+  const smf203 = (body) => {
+    const t = trk203(body);
+    const out = new Uint8Array(14 + t.length);
+    out.set([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0], 0);
+    out.set(t, 14);
+    return out;
+  };
+  // 600 个基准小节、2400 个四分音：跨度刚好 600 小节，超出 512 上限。
+  const body203 = [0x00, 0xff, 0x03, 0x04, 0x4c, 0x6f, 0x6e, 0x67,
+                   0x00, 0xc0, 0x00];
+  for (let i = 0; i < 2400; i++) {
+    body203.push(0x00, 0x90, 0x3c, 0x64);
+    body203.push(...vlq203(480), 0x80, 0x3c, 0x00);
+  }
+  body203.push(0x00, 0xff, 0x2f, 0x00);
+  const long203 = smf203(body203);
+
+  mod._midi2jianpu_set_track(-1);
+  const ptr203 = mod._malloc(long203.length);
+  mod.HEAPU8.set(long203, ptr203);
+  const fh203 = mod.UTF8ToString(
+    mod._midi2jianpu_file_header_info(ptr203, long203.length));
+  check(fh203.includes('曲长超出谱面上限 512 小节') &&
+        fh203.includes('源文件约 600 小节'),
+    'WASM 文件面板报长曲与实测跨度', fh203);
+  check(!fh203.includes('疑似损坏'),
+    'WASM 不再把合法长曲判成坏 delta', fh203);
+  mod._free(ptr203);
+
+  const c203 = makeCaller(mod);
+  c203.setMidi(long203);
+  const html203 = c203.call('midi2jianpu_html', -1, 1) || '';
+  check(html203.includes('曲长超出谱面上限 512 小节') &&
+        html203.includes('源文件约 600 小节'),
+    'WASM 谱面页眉同口径报长曲', html203.slice(0, 300));
+  check(!html203.includes('疑似损坏'),
+    'WASM 谱面页眉不再诬告', html203.slice(0, 300));
 }
 
 console.log('');
