@@ -194,8 +194,28 @@ struct Segment {
     int staff = 1;         // 大谱表：1=高音谱表(上行谱), 2=低音谱表(下行谱)
 };
 
+// <octave> 的合法区间是 0~9（C0~C9），而 MIDI 音高从 0 起（C-1），中间隔着
+// 整整一个八度。音高 0~11 在 <pitch> 里根本无法表示：旧写法直接吐
+// <octave>-1</octave>，XSD 的 minInclusive=0 判非法，严格校验的导入器会
+// 拒收整份文件（MuseScore 宽容，但不能指望每个导入器都宽容）。
+// 处置与 v1.96 的移调折回同一条规则：按整八度折回、音级不变——让谱面高
+// 八度记谱，也不交出一份非法 XML。弯音修正（见上面的 pitchBendOffset）
+// 同样可能把音推到 0 以下，所以这里按实际 pitch 判，不假设输入合法。
+static int xmlOctaveOf(int pitch, int* folded) {
+    int pc = pitch % 12;
+    if (pc < 0) pc += 12;
+    int oct = (pitch - pc) / 12 - 1;
+    if (oct < 0) {
+        while (oct < 0) oct += 1;
+        if (folded) ++*folded;
+    }
+    return oct;
+}
+
 std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
-                           const std::vector<LyricLine>* lyricLines) {
+                           const std::vector<LyricLine>* lyricLines,
+                           int* octaveFolded) {
+    int foldedOctaves = 0;   // 低于 C0、被折回记谱的音数（函数末尾回填）
     std::ostringstream xml;
     xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     xml << "<score-partwise version=\"3.1\">\n";
@@ -1134,7 +1154,8 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             if (pc < 0) pc += 12;
             // (pitch - pc) 是 12 的整倍数：负 pitch 时 C++ 的 / 12 向零截断
             //（-1 / 12 = 0），会把 B-2 写成 B-1（高一个八度）。
-            int octave = (seg.pitch - pc) / 12 - 1;
+            // 下界 0 由 xmlOctaveOf() 兜住（见函数前的说明）。
+            const int octave = xmlOctaveOf(seg.pitch, &foldedOctaves);
             const bool flat = prefersFlats(keys.at(seg.start));
             const char* step = flat ? FLAT_STEP[pc] : SHARP_STEP[pc];
             int alter = flat ? FLAT_ALTER[pc] : SHARP_ALTER[pc];
@@ -1147,8 +1168,9 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             // 只挂在旋律轨的「真实音头」上：跨小节切出来的延续段（tieEnd）
             // 与和弦的第二、三个音（chordMember）都不是新音节，重复写会让
             // MuseScore 把同一个字显示两遍。
-            // 一个字唱多个音时：首音 syllabic=begin + slur start，中间音
-            // middle，末音 end + slur stop；一音一字则写 single。
+            // 一个字唱多个音时：首音 syllabic=begin + <text> + slur start，
+            // 之后的延续音只写 <extend/>（末音 type="stop"）+ slur stop；
+            // 一音一字则写 syllabic=single + <text>。
             std::string lyricXml, slurXml;
             if (ownsWord(seg.start, seg.voice) && !seg.tieEnd && !isChordMember) {
                 auto pit = lyrics.at.find(seg.start);
@@ -1164,11 +1186,15 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                     if (g > 0) {
                         const LyricPlacement& pl = lyrics.melismas[g - 1];
                         const bool last = (seg.start == pl.lastNoteTick);
-                        // <extend/> 是 MusicXML 里表示「这个字还在拖」的标准
-                        // 元素；只写 syllabic 不写 text 有些记谱软件会当成空词。
-                        lyricXml = std::string("<lyric number=\"1\"><syllabic>")
-                                 + (last ? "end" : "middle")
-                                 + "</syllabic><extend/></lyric>";
+                        // 延续音本身没有字，只能靠 <extend/> 表示「上一个字还在拖」。
+                        // XSD 把 <lyric> 的内容模型写成 <xs:choice>：extend 要么紧跟
+                        // 在 <text> 之后，要么**独占**——独占时不能再带 <syllabic>。
+                        // 旧写法 <syllabic>end</syllabic><extend/> 两条分支都不占，
+                        // MuseScore 能容忍，严格按 XSD 校验的导入器会拒收整份文件。
+                        // 末音用 type="stop" 收尾（规范示例的写法），中间音留空。
+                        lyricXml = last
+                                 ? "<lyric number=\"1\"><extend type=\"stop\"/></lyric>"
+                                 : "<lyric number=\"1\"><extend/></lyric>";
                         if (last) slurXml = "<slur type=\"stop\" number=\"1\"/>";
                     }
                 }
@@ -1183,7 +1209,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                     // 与文本谱 / HTML / 试听共用同一份修正（v1.185.0）。
                     int gp = correctedGracePitch(ae0, data, seg.start, seg.channel);
                     int gpc = gp % 12; if (gpc < 0) gpc += 12;
-                    int goct = (gp - gpc) / 12 - 1;
+                    int goct = xmlOctaveOf(gp, &foldedOctaves);
                     const bool gflat = prefersFlats(keys.at(seg.start));
                     const char* gstep = gflat ? FLAT_STEP[gpc] : SHARP_STEP[gpc];
                     int galter = gflat ? FLAT_ALTER[gpc] : SHARP_ALTER[gpc];
@@ -1268,6 +1294,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
     }
 
     xml << "</score-partwise>\n";
+    if (octaveFolded) *octaveFolded = foldedOctaves;
     return xml.str();
 }
 

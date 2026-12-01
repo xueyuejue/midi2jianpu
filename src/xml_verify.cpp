@@ -145,6 +145,69 @@ bool parseDigits(const std::string& s, long& out) {
     return true;
 }
 
+// ---- 标准合规：两条「XSD 直接判非法」的写法 ----
+//
+// 判据取自官方 musicxml.xsd（w3c/musicxml 仓库），取证时用 lxml + 该 XSD
+// 逐份校验过 130 份素材。这里不引第三方库，只把本 writer 真会踩到的两条
+// 写成字符串扫描——它们对**用户自己的 MIDI** 同样成立，所以随 --verify 出厂：
+//
+//   1) <octave> 的 minInclusive 是 0、上限是 9（C0~C9）。MIDI 音高 0~11 落在
+//      C-1~B-1，<pitch> 里根本表示不了，写出 <octave>-1</octave> 就是非法；
+//   2) <lyric> 的内容模型是 <xs:choice>：<extend/> 独占时不能再带 <syllabic>，
+//      「有 syllabic 却没 text」两个分支都不占，同样非法。
+//
+// MuseScore 这两种都容忍，所以只看「我这儿能打开」发现不了；严格按 schema
+// 校验的导入器（Finale / Sibelius / 各类转换服务）会拒收整份文件。
+void auditConformance(const std::string& xml, std::vector<VerifyIssue>& issues) {
+    int badOctave = 0;
+    std::string sample;
+    size_t p = 0;
+    while ((p = xml.find("<octave>", p)) != kNpos) {
+        const size_t v = p + litLen("<octave>");
+        const size_t e = xml.find("</octave>", v);
+        if (e == kNpos) break;
+        size_t i = v;
+        bool neg = false, any = false, bad = false;
+        long n = 0;
+        if (i < e && xml[i] == '-') { neg = true; ++i; }
+        for (; i < e; ++i) {
+            const char c = xml[i];
+            if (c < '0' || c > '9' || n > 1000) { bad = true; break; }
+            n = n * 10 + (c - '0');
+            any = true;
+        }
+        if (neg) n = -n;
+        if (bad || !any || n < 0 || n > 9) {
+            ++badOctave;
+            if (sample.empty()) sample = xml.substr(v, e - v);
+        }
+        p = e + litLen("</octave>");
+    }
+    if (badOctave > 0)
+        add(issues, "MusicXML 音高",
+            "有 " + num(badOctave) + " 处 <octave> 越出格式允许的 0~9（如 "
+            + sample + "）：<pitch> 表示不了 C-1~B-1，严格按 schema 校验的"
+            "导入器会拒收整份文件");
+
+    int badLyric = 0;
+    p = 0;
+    while ((p = xml.find("<lyric", p)) != kNpos) {
+        const size_t gt = xml.find('>', p);
+        if (gt == kNpos) break;
+        const size_t e = xml.find("</lyric>", gt);
+        if (e == kNpos) break;
+        const bool hasSyllabic = findIn(xml, "<syllabic>", gt, e) != kNpos;
+        const bool hasText = findIn(xml, "<text", gt, e) != kNpos;
+        if (hasSyllabic && !hasText) ++badLyric;
+        p = e + litLen("</lyric>");
+    }
+    if (badLyric > 0)
+        add(issues, "MusicXML 歌词",
+            "有 " + num(badLyric) + " 个 <lyric> 只写了 <syllabic> 没有 <text>："
+            "XSD 只允许「extend 独占」或「text 打头」，这个组合不在任何分支里，"
+            "严格校验的导入器会拒收整份文件");
+}
+
 void auditMeasure(const std::string& xml, const std::string& pid,
                   const Measure& ms, long& div, long& beats, long& beatType,
                   std::vector<VerifyIssue>& issues) {
@@ -359,6 +422,7 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
     }
     r.parts = (int)parts.size();
     r.measures = (int)parts.front().measures.size();
+    auditConformance(xml, r.issues);
 
     // 2b) HTML 的谱轨只能比全曲少小节（尾休止按设计不补），绝不能多——多铺
     //     出来的空小节会让后续列与正文整体错位（v1.61.0 那类「小节重画」）。
@@ -483,6 +547,9 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
             out += "小节号连续";
         }
         out += "、尾节均为整小节休止";
+        // 这条是 v1.204 新收进来的：<octave> 的取值区间与 <lyric> 的内容模型
+        // 都由 XSD 定死，越界就是「整份文件非法」，不是排版好不好看的问题。
+        out += "，<octave> 在 0~9 内、<lyric> 的写法合法";
         return out;
     }
     std::string out = pfx + "输出自检发现 " + num((long long)r.issues.size())

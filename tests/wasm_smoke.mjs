@@ -291,6 +291,12 @@ if (existsSync(melismaPath)) {
     '网页导出的 MusicXML 带歌词');
   check(mXml && (mXml.match(/<slur type="start"/g) || []).length === 4,
     '网页导出的 MusicXML 有 4 个连音线起点');
+  // XSD 把 <lyric> 写成 <xs:choice>：<extend/> 独占时不能再带 <syllabic>。
+  // 网页版不经过 main.cpp，writer 一改两端同时生效，这里也守一道（v1.204.0）。
+  check(mXml && !/<syllabic>(?:end|middle)<\/syllabic><extend/.test(mXml),
+    '网页导出的 MusicXML 不再写 XSD 里不存在的 syllabic+extend 组合');
+  check(mXml && (mXml.match(/<lyric number="1"><extend type="stop"\/><\/lyric>/g) || []).length === 4,
+    '延续音写成独占的 <extend type="stop"/>，仍是 4 个字各一次');
 } else {
   check(false, '素材 melisma.mid 存在（先跑 make_fixture.py）');
 }
@@ -780,8 +786,9 @@ if (existsSync(p0Path) && existsSync(p0LrcPath)) {
   check(p0Words === '甲乙丙丁' && p0XmlWords === '甲乙丙丁',
     'WASM 的 pitch 0 音符照常挂词，HTML 与 MusicXML 都是甲乙丙丁',
     `html=${p0Words} xml=${p0XmlWords}`);
-  check(p0Xml.includes('<pitch><step>C</step><octave>-1</octave></pitch>'),
-    'WASM MusicXML 把 pitch 0 写成 C-1 真音');
+  // <octave> 的合法区间是 0~9，C-1 表示不了，v1.204.0 起折成 C0 记谱。
+  check(p0Xml.includes('<pitch><step>C</step><octave>0</octave></pitch>'),
+    'WASM MusicXML 把 pitch 0 折成合法八度 C0（音级不变）');
 }
 
 const f2Path = path.join(FIXTURES, 'format2.mid');

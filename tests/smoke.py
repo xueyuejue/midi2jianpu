@@ -614,9 +614,19 @@ def main():
         texts = [n.findtext("lyric/text") for n in root.iter("note")
                  if n.find("lyric") is not None and n.findtext("lyric/text")]
         check("".join(texts) == "一二三四", "MusicXML 歌词完整且顺序正确", str(texts))
-        syl = [n.findtext("lyric/syllabic") for n in root.iter("note")
-               if n.find("lyric") is not None]
-        check(syl == ["begin", "end"] * 4, "每字写成 begin/end 一对", str(syl))
+        # XSD 把 <lyric> 写成 <xs:choice>：<extend/> 独占时不能再带 <syllabic>。
+        # 旧写法 <syllabic>end</syllabic><extend/> 两条分支都不占，MuseScore 能
+        # 容忍，严格校验的导入器会拒收整份文件（v1.204.0 修）。
+        lnotes = [n for n in root.iter("note") if n.find("lyric") is not None]
+        syl = [n.findtext("lyric/syllabic") for n in lnotes]
+        check(syl == ["begin", None] * 4,
+              "首音写 syllabic=begin，延续音不再写 syllabic", str(syl))
+        ext = [n.find("lyric/extend") is not None for n in lnotes]
+        check(ext == [False, True] * 4,
+              "延续音靠 <extend/> 表示拖腔（首音不写）", str(ext))
+        stops = [n.find("lyric/extend").get("type") for n in lnotes
+                 if n.find("lyric/extend") is not None]
+        check(stops == ["stop"] * 4, "末尾音 extend 带 type=stop", str(stops))
         starts = len(root.findall(".//slur[@type='start']"))
         stops = len(root.findall(".//slur[@type='stop']"))
         check(starts == 4 and stops == 4, "slur 起止各 4 个且配对", f"{starts}/{stops}")
@@ -665,9 +675,9 @@ def main():
         check("".join(texts) == "你好世界Hello", "MusicXML 歌词完整且顺序正确", str(texts))
         syl = [n.findtext("lyric/syllabic") for n in root.iter("note")
                if n.find("lyric") is not None]
-        check(syl == ["begin", "end", "begin", "end", "single", "single",
-                      "begin", "end"],
-              "一字多音写 begin/end，一音一字写 single", str(syl))
+        check(syl == ["begin", None, "begin", None, "single", "single",
+                      "begin", None],
+              "一字多音只有首音写 begin，一音一字写 single", str(syl))
         st = len(root.findall(".//slur[@type='start']"))
         sp = len(root.findall(".//slur[@type='stop']"))
         check(st == 3 and sp == 3, "3 对 slur 起止配对", f"{st}/{sp}")
@@ -5219,10 +5229,17 @@ def main():
           "-60 把 1 个低音推出 MIDI 音域，页眉如实计数",
           "rc=%d %s" % (rc, [l for l in out.splitlines() if "移调" in l]))
     hits = _xml_pitches(lxml)
-    check(all(0 <= m <= 127 for m, _ in hits) and
-          sorted({m for m, _ in hits}) == [0, 2, 4, 5, 11],
-          "折回后的音高集合保音级（-1 -> 11，其余原样）",
-          str(sorted({m for m, _ in hits})))
+    got = sorted({m for m, _ in hits})
+    check(all(0 <= m <= 127 for m, _ in hits) and got == [12, 14, 16, 17, 23],
+          "折回后的音集仍在 MIDI 音域内（-1 -> 11 后再由 XML 抬八度）",
+          str(got))
+    check(sorted(m % 12 for m in got) == [0, 2, 4, 5, 11],
+          "抬八度只为绕开 <octave> 的 0~9 下界，音级一个不差",
+          str(sorted(m % 12 for m in got)))
+    # 计数按「写出的音符元素」算：跨小节切开的延音会各算一次，所以只核
+    # 「有没有如实说这件事」，不锁死数字。
+    check(re.search(r"MusicXML 折回: \d+ 个音低于 C0", out) is not None,
+          "抬八度这件事照实说，不静默改谱面", out[:300])
 
     # 文本谱：折回后八度逗点回到可读范围（旧实现一口 12 个逗点）。
     rc, out, err = run(exe, lo, "--transpose", "-60")
@@ -5788,9 +5805,11 @@ def main():
             check(len(re.findall(r"class='lyric'>", ph)) == 4 and
                   "<span class='lyric'></span>" not in ph,
                   "HTML 四个词位都写成非空（旧版首列空着）")
-            check("<pitch><step>C</step><octave>-1</octave></pitch>" in px and
+            # 音高 0 是 C-1，MusicXML 的 <octave> 下界是 0（C0），格式里表示
+            # 不了。v1.204.0 起按整八度折回成 C0 记谱，音级不变、不吞音。
+            check("<pitch><step>C</step><octave>0</octave></pitch>" in px and
                   px.count("<note>") == 4,
-                  "pitch 0 在 MusicXML 里仍是 C-1 真音，不是休止符")
+                  "pitch 0 在 MusicXML 里折成 C0（合法八度，音级不变）")
         # 真曲子移调路径：sample.mid 的 C4 经 --transpose -60 折回 C-1，
         # 旧版 HTML 会把落在这两个音头上的字吞掉。
         sm = os.path.join(FIXTURES, "sample.mid")

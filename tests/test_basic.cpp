@@ -10001,8 +10001,11 @@ int main() {
         n.track = 0;
         bad.notes.push_back(n);
         const std::string xml = renderMusicXml(bad, estimateKey(bad));
-        check(xml.find("<step>B</step><octave>-2</octave>") != std::string::npos,
-              "MusicXML 对负音高写 B-2 而不是截断成 B-1");
+        // 负音高在 <octave> 里同样表示不了（XSD 下界 0），v1.204.0 起按整八度
+        // 折回到 0 起。但音级仍必须对得上：-1 是 B，不能因为 C++ 的向零截断
+        //（-1 / 12 = 0）写成别的音级。
+        check(xml.find("<step>B</step><octave>0</octave>") != std::string::npos,
+              "负音高折回 0 起记谱，音级仍是 B 而不是被截断成别的音");
     }
 
     // v1.129.0 --player 自动停止要取「本轮全部音符的最晚结束时刻」。
@@ -10529,9 +10532,9 @@ int main() {
         check(xmlWords(xz) == "甲乙丙丁", "MusicXML 同样四个字：" + xmlWords(xz));
         check(occurrences(hz, "<span class='lyric'></span>") == 0,
               "HTML 没有空词位，pitch 0 那列不再被吞");
-        check(xz.find("<pitch><step>C</step><octave>-1</octave></pitch>") !=
+        check(xz.find("<pitch><step>C</step><octave>0</octave></pitch>") !=
               std::string::npos && occurrences(xz, "<note>") == 4,
-              "pitch 0 在 MusicXML 里仍是 C-1 真音，四个音一个不少");
+              "pitch 0 在 MusicXML 里折成 C0（合法八度），四个音一个不少");
         // 真曲子的 --transpose -60 会把 C4 降到 pitch 0，走的是同一条出口。
         MidiData tz = z;
         for (auto& n : tz.notes) n.pitch += 60;
@@ -12498,6 +12501,106 @@ int main() {
         MidiData none;
         check(externalLyricYieldHint(none).empty(),
               "文件本来无词时不说让位");
+    }
+
+    std::cout << "\n测试 v1.204.0：MusicXML 的两条 XSD 硬约束（<extend> 内容模型、"
+                 "<octave> 取值 0~9）\n";
+    {
+        // 取证：用官方 musicxml.xsd（w3c/musicxml）+ lxml 逐份校验 130 份素材，
+        // 4 份被判非法，两类原因——一字多音的延续音写成
+        // <syllabic>end</syllabic><extend/>，以及 MIDI 0~11 写成 <octave>-1</octave>。
+        // MuseScore 两种都容忍，所以只看「我这儿能打开」发现不了。
+        auto countSub = [](const std::string& s, const std::string& needle) {
+            size_t n = 0, p = 0;
+            while ((p = s.find(needle, p)) != std::string::npos) { ++n; p += needle.size(); }
+            return n;
+        };
+
+        // ---- 1. <octave>：MIDI 音高 0~11 在格式里表示不了，按整八度折回 ----
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        NoteEvent n;
+        n.track = 1; n.channel = 0; n.durationTicks = 480;
+        const int kPitches[4] = {0, 11, 12, 60};   // C-1, B-1, C0, C4
+        for (int i = 0; i < 4; i++) {
+            n.startTicks = (long)i * 480;
+            n.pitch = kPitches[i];
+            d.notes.push_back(n);
+        }
+        int folded = -1;
+        const std::string mx = renderMusicXml(d, estimateKey(d), nullptr, &folded);
+        check(mx.find("<pitch><step>C</step><octave>0</octave></pitch>")
+                  != std::string::npos,
+              "pitch 0 折成 C0（旧写法 <octave>-1</octave> 越过 XSD 的 0 下界）");
+        check(mx.find("<octave>-1</octave>") == std::string::npos,
+              "整份文档里再没有负的 <octave>");
+        check(folded == 2, "只折低于 C0 的两个音（0 与 11），C0/C4 原样（folded="
+                               + std::to_string(folded) + "）");
+        check(mx.find("<pitch><step>B</step><octave>0</octave></pitch>")
+                  != std::string::npos,
+              "音高 11（B-1）折成 B0，音级不变");
+        check(mx.find("<pitch><step>C</step><octave>4</octave></pitch>")
+                  != std::string::npos,
+              "正常音域里的 C4 不受影响");
+
+        // ---- 2. <lyric>：<extend/> 独占时不能再带 <syllabic> ----
+        // 6 个音、2 个字 -> 每字拖 3 个音：首音 text，中间音 <extend/>，
+        // 末音 <extend type="stop"/>，两条分支都要覆盖到。
+        MidiData ld;
+        ld.division = 480;
+        ld.timeSig.valid = true;
+        NoteEvent m;
+        m.track = 1; m.channel = 0; m.durationTicks = 480;
+        for (int i = 0; i < 6; i++) {
+            m.startTicks = (long)i * 480;
+            m.pitch = 60 + i;
+            ld.notes.push_back(m);
+        }
+        std::vector<LyricLine> lines = {{0, "一"}, {1440, "二"}};
+        const std::string lx = renderMusicXml(ld, estimateKey(ld), &lines);
+        check(lx.find("<syllabic>begin</syllabic><text>一</text>")
+                  != std::string::npos,
+              "一字多音的首音仍写 syllabic=begin + <text>");
+        check(countSub(lx, "<lyric number=\"1\"><extend/></lyric>") == 2,
+              "中间音的 <extend/> 独占（不带 syllabic）");
+        check(countSub(lx, "<lyric number=\"1\"><extend type=\"stop\"/></lyric>") == 2,
+              "末音的 <extend type=\"stop\"/> 独占");
+        check(lx.find("<syllabic>end</syllabic><extend") == std::string::npos
+                  && lx.find("<syllabic>middle</syllabic><extend") == std::string::npos,
+              "XSD 里没有「syllabic + extend 而无 text」这条组合（旧写法整份非法）");
+        check(countSub(lx, "<slur type=\"start\"") == 2
+                  && countSub(lx, "<slur type=\"stop\"") == 2,
+              "slur 起止仍是各 2 个，起止配对没被改坏");
+
+        // ---- 3. 自检要能当场照出这两类写法（用户的 MIDI 也享受得到）----
+        auto hasIssue = [](const VerifyReport& r, const char* needle) {
+            for (const auto& it : r.issues)
+                if (it.what.find(needle) != std::string::npos) return true;
+            return false;
+        };
+        check(verifyOutputs("", "", lx).ok(), "新写法本身通过自检");
+        std::string badOct = lx;
+        const size_t op = badOct.find("<octave>4</octave>");
+        check(op != std::string::npos, "样本里能找到一处合法 <octave> 做替换");
+        if (op != std::string::npos) {
+            badOct.replace(op, std::string("<octave>4</octave>").size(),
+                           "<octave>-1</octave>");
+            const VerifyReport r = verifyOutputs("", "", badOct);
+            check(!r.ok() && hasIssue(r, "<octave>"),
+                  "自检报出越界的 <octave>（旧实现照单放行）");
+        }
+        std::string badLyric = lx;
+        const size_t lp = badLyric.find("<lyric number=\"1\"><extend type=\"stop\"/>");
+        check(lp != std::string::npos, "样本里能找到一处延续音歌词做替换");
+        if (lp != std::string::npos) {
+            badLyric.replace(lp,
+                             std::string("<lyric number=\"1\"><extend type=\"stop\"/>").size(),
+                             "<lyric number=\"1\"><syllabic>end</syllabic><extend/></lyric>");
+            const VerifyReport r = verifyOutputs("", "", badLyric);
+            check(!r.ok() && hasIssue(r, "<syllabic>"),
+                  "自检报出「有 syllabic 没 text」的 <lyric>");
+        }
     }
 
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "

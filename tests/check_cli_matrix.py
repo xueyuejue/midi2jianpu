@@ -39,6 +39,11 @@ FIX = os.path.join(ROOT, "tests", "fixtures")
 # 合法退出码集合：0 成功 / 1 参数错 / 2 解析错 / 3 空谱 / 4 选定轨无音符。
 VALID_RC = {0, 1, 2, 3, 4}
 
+# 源文件里有低于 C0（MIDI 0~11）的音，MusicXML 表示不了（<octave> 下界 0），
+# writer 会按整八度折回记谱（v1.204.0）。折过之后 +12 半音在 XML 上看不出
+# 八度变化，移调不变量只能降级成「音级不变 + 八度仍在 0~9」。
+FOLDED_OCTAVE_FIXTURES = {"pitch0.mid"}
+
 # 参数矩阵：覆盖解析期（--no-quantize / --no-dynamics / --no-key-changes）、
 # 输出期（--bar-numbers / --transpose）与试听播放器（--player）各类开关。
 # 不追求穷举，只要求「每一类开关都至少在全部素材上过一遍」——选 6 类最具
@@ -196,6 +201,25 @@ def shift_octaves(notes, k):
     return sorted(out)
 
 
+def compare_pitch_classes(base_notes, moved_notes):
+    """弱化版：只核音名/升降的多重集不变，且八度都在 0~9。
+
+    给「源文件里有低于 C0 的音」的素材用。MusicXML 的 <octave> 下界是 0
+    （C0），MIDI 音高 0~11 在格式里表示不了，writer 按整八度折回记谱
+    （v1.204.0）——折过之后再 +12 半音，XML 上的八度不再变化，所以这条
+    素材没法核「八度 +k」，只能核音级。
+    """
+    if len(base_notes) != len(moved_notes):
+        return "音符数不一致：base=%d moved=%d" % (len(base_notes), len(moved_notes))
+    if sorted((s, int(float(a))) for s, a, _ in base_notes) != \
+       sorted((s, int(float(a))) for s, a, _ in moved_notes):
+        return "音级多重集被移调改动"
+    for (s, a, o) in moved_notes:
+        if not (0 <= o <= 9):
+            return "八度 %r 越出 MusicXML 允许的 0~9" % (o,)
+    return None
+
+
 def compare_octave(base_notes, moved_notes, k):
     """校验 moved 恰好是 base 整体升 k 个八度（音名/升降不变、八度 +k）。
 
@@ -346,7 +370,10 @@ def check_one(exe, mid, td):
             if ru is None or ru.returncode != 0:
                 errs.append("%s --transpose %d: 退出码异常" % (name, 12 * k))
                 continue
-            diff = compare_octave(base_notes, notes_from_xml(up), k)
+            if name in FOLDED_OCTAVE_FIXTURES:
+                diff = compare_pitch_classes(base_notes, notes_from_xml(up))
+            else:
+                diff = compare_octave(base_notes, notes_from_xml(up), k)
             if diff:
                 errs.append("%s --transpose %d: %s" % (name, 12 * k, diff))
             if fifths_from_xml(up) != base_fifths:

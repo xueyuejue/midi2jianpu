@@ -899,11 +899,20 @@ int main(int argc, char** argv) {
         std::cout << "HTML 谱面已写入: " << htmlOut << "\n";
     }
     // 没给 --musicxml 也要生成：--verify 的体检对象就是 MusicXML。
-    if (!xmlOut.empty() || verify) xmlText = m2j::renderMusicXml(data, key, lyricPtr);
+    int xmlOctaveFolded = 0;
+    if (!xmlOut.empty() || verify)
+        xmlText = m2j::renderMusicXml(data, key, lyricPtr, &xmlOctaveFolded);
     if (!xmlOut.empty()) {
         if (!writeOutputFile(xmlOut, xmlText, "MusicXML")) return 1;
         std::cout << "MusicXML 已写入: " << xmlOut << "\n";
     }
+    // <octave> 只允许 0~9（C0~C9），MIDI 音高 0~11 在格式里表示不了，writer
+    // 按整八度折回记谱（音级不变）。与 --transpose 折回同样是「照实说」：
+    // 谱面上的音比源文件高八度，用户得知道这件事。
+    if (xmlOctaveFolded > 0)
+        std::cout << "MusicXML 折回: " << xmlOctaveFolded
+                  << " 个音低于 C0，已按整八度记谱"
+                     "（<octave> 只允许 0~9）\n";
     // 自洽性体检（v1.147.0）：各 part 等长、每小节时值守恒、小节号连续、
     // part-list 与正文一致、短轨尾节是整小节休止、正文无 U+FFFD。
     //

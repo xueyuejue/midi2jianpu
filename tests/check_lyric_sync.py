@@ -66,7 +66,7 @@ LYRIC = re.compile(r"class='lyric'>(.*?)</span>")
 XML_TEXT = re.compile(r"<text>(.*?)</text>")
 XML_NOTE = re.compile(r"<note>(.*?)</note>", re.S)
 XML_VOICE = re.compile(r"<voice>(\d+)</voice>")
-PITCH0 = re.compile(r"<step>C</step><octave>-1</octave>")
+PITCH0 = re.compile(r"<step>C</step><octave>0</octave>")
 SLOT = re.compile(r"class='lyric'>")
 PLACED = re.compile(r"共\s*(\d+)\s*字，挂上\s*(\d+)\s*字")
 
@@ -224,9 +224,12 @@ def self_test():
            slot_count(good_html) == 3 and slot_count(merged_html) > 3,
            "%d / %d" % (slot_count(good_html), slot_count(merged_html)))
 
-    pitch0_xml = "<note><pitch><step>C</step><octave>-1</octave></pitch></note>"
+    # 音高 0（C-1）在 MusicXML 的 <octave> 里表示不了（合法区间 0~9），
+    # v1.204.0 起按整八度折回成 C0 记谱，音级不变。这里同时守住「别把普通
+    # C4 当成它」——C4 的八度是 4，与折回后的 0 仍可区分。
+    pitch0_xml = "<note><pitch><step>C</step><octave>0</octave></pitch></note>"
     pitch4_xml = "<note><pitch><step>C</step><octave>4</octave></pitch></note>"
-    expect("音高 0 在 MusicXML 里写作 C-1，别把普通 C 当成它",
+    expect("音高 0 在 MusicXML 里折成 C0，别把普通 C 当成它",
            bool(PITCH0.search(pitch0_xml)) and not PITCH0.search(pitch4_xml))
 
     print("自测 8 项，失败 %d 项" % fails)
