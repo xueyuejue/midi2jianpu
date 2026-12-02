@@ -263,6 +263,21 @@ std::string normalizeLyricFileBytes(const std::string& raw);
 // MusicXML / 网页试听共用这一份，避免四地各写一份漂移（v1.176.0）。
 double pitchBendOffset(const MidiData& data, long start, long end, int channel);
 
+// 弯音修正后的音高：pitch + 偏移，然后折回 MIDI 音域 0~127。
+//
+// 为什么必须折：RPN 0x0000（弯音范围）的规范上限是 **48 半音**，而音符本身
+// 可能已经很高——C8(108) + 48 = 156。这个值既不在 MIDI 的 0~127 里，也不在
+// MusicXML `<octave>` 的 0~9 里：旧实现照原样传下去，MusicXML 写出
+// `<octave>12</octave>`（XSD 判整份文件非法，严格校验的导入器直接拒收），
+// 文本谱写出 8 个八度点（`1''''''''`），HTML 的八度点同理。三端都错，说明
+// 错的是这个「加了偏移就完事」的共用口径，不是某一路渲染。
+//
+// 规则与 --transpose 的越界折回完全一致：按整八度折回，**音级不变**（唱名、
+// 升降号、和弦、调性全按音级算，都不受影响），只丢八度；折回过的音由调用方
+// 拿 folded 计数如实告诉用户。偏移为 NaN 时原样返回（两次比较都为假，不会
+// 把音高写成 0）。
+int foldBendPitch(int pitch, double off, bool* folded = nullptr);
+
 enum class LyricFormat { Lrc, Json };
 LyricFormat detectLyricFormat(const std::string& path, const std::string& content);
 

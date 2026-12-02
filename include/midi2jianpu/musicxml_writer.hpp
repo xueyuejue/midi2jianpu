@@ -14,8 +14,14 @@ namespace m2j {
 // <octave> 只允许 0~9，而 MIDI 音高 0~11 落在 C-1~B-1，格式里根本表示不了；
 // writer 按整八度折回（音级不变），调用方据此如实提示，与 --transpose 的
 // 折回口径一致。
+//
+// bendFolded 非空时，回填「弯音修正后越出 MIDI 音域（0~127）、被折回记谱的
+// 音数」。RPN 弯音范围的规范上限是 48 半音，C8(108)+48=156 已经越界：旧实现
+// 照原样传出，<octave> 写出 12（XSD 判整份文件非法）、文本谱写出 8 个八度点。
+// 折回发生在 notation.cpp 的 foldBendPitch()，三端共用。
 std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                            const std::vector<LyricLine>* lyricLines = nullptr,
-                           int* octaveFolded = nullptr);
+                           int* octaveFolded = nullptr,
+                           int* bendFolded = nullptr);
 
 } // namespace m2j

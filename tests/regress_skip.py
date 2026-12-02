@@ -77,7 +77,11 @@ import os
 # 漏标成附点十六分，与修复后逐字节不同，曾登记为跳过。它已进入 v1.190 基线，
 # v1.191.0 起撤出本表，照常参与零回归。v1.191 只改网页歌词体检文案，无新素材，
 # 本表保持为空。
-NEW_FIXTURES = set()
+# v1.210.0 新增 bend_octave.mid（RPN 弯音范围 48 半音 + C8、以及低音 + 向下
+# 弯音）：旧基线把「原始音高 + 偏移」直接交给三端，文本谱写出 8 个八度点、
+# MusicXML 写出 <octave>12</octave>（XSD 判整份文件非法）。三端输出与修复后
+# 必然不同，登记为跳过；它进入 v1.210.0 基线后，下一轮起撤出本表。
+NEW_FIXTURES = {"bend_octave.mid"}
 
 # v1.194.0 新增 onset_grace.mid（同 tick 的极短音 + 4 拍长音）：旧版把它当成
 # 倚音后「整组同 tick 音一起跳过」，第 1 小节只剩整小节休止、MusicXML 一个音
@@ -88,25 +92,11 @@ NEW_FIXTURES = set()
 # --pickup 带小数时生效：零回归跑的是不带参数的三端默认输出，自动判定出来的
 # 弱起永远是整拍、走整数分支，输出与旧版一字不差。故本表为空。
 
-# v1.209.0 的 ARTIC_CHANGED：末音不再被凭空判成断奏（旧实现拿「一拍」当
-# 末音的下一音头，连奏流的末音 ratio 恒 0.5 / 0.25）。这 30 份素材的末音
-# 少一个记号，三端输出**有意**同时变化：文本谱少一个 `·` / `▼`、HTML 少
-# 一个 `<span class='artic'>`、MusicXML 少一对 `<staccato/>` /
-# `<staccatissimo/>`，页眉「断音/重音 N」随之 -1。逐份核过差异只有这一处
-# （.probe/v209/regress.py 的 390 次比对：90 个产物有差异，全在这 30 份里，
-# 其余 100 份三端逐字节一致）。下一轮基线包含修复后的输出，本表立即清空。
-ARTIC_CHANGED = {
-    "bank_ch9_plain.mid", "bank_conductor.mid", "bank_no_program.mid",
-    "bank_normal.mid", "bank_port.mid", "bank_reset.mid",
-    "bank_switch_back.mid", "bank_xg_drum.mid", "beam_octave.mid",
-    "diag_consistency.mid", "lyric_chord.mid", "lyric_track.mid",
-    "poly_gate.mid", "program_timeline.mid", "sysex_ch9_drum.mid",
-    "sysex_ch9_normal.mid", "sysex_conductor.mid", "sysex_gm_reset.mid",
-    "sysex_gs_drum.mid", "sysex_gs_normal.mid", "sysex_gs_reset.mid",
-    "sysex_unknown.mid", "sysex_xg_drum.mid", "sysex_xg_reset.mid",
-    "track_conductor.mid", "track_empty.mid", "track_leak.mid",
-    "track_leak_base.mid", "track_pedal.mid", "triplet_crossbar.mid",
-}
+# v1.209.0 曾经有一张 ARTIC_CHANGED（30 份素材的末音少一个断奏记号）：
+# v1.210.0 的基线已经包含修复后的输出，这些素材三端与旧基线逐字节一致，
+# 本表清空。以后若再有「本轮就是要改既有素材的输出」的修复，按同样办法临时
+# 开一张表，并在下一轮基线里清掉。
+ARTIC_CHANGED = set()
 
 
 def artic_changed(path):

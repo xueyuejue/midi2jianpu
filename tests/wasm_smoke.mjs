@@ -5241,6 +5241,34 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
   if (mod._midi2jianpu_set_pickup) mod._midi2jianpu_set_pickup(-1);
 }
 
+// ---- 133. 弯音修正越出 MIDI 音域必须按八度折回 ----
+// 网页与 CLI 共用 notation.cpp 的 foldBendPitch()。RPN 弯音范围规范上限是
+// 48 半音：C8(108)+48=156 会让 MusicXML 写出 <octave>12</octave>（XSD 判整份
+// 文件非法），试听 JSON 也会去合成一颗谱面上并不存在的音。
+{
+  const midi = readFileSync(path.join(FIXTURES, 'bend_octave.mid'));
+  const cp = makeCaller(mod);
+  cp.setMidi(midi);
+  const xp = cp.call('midi2jianpu_musicxml', -1, 1) || '';
+  const octs = [...xp.matchAll(/<octave>(-?\d+)<\/octave>/g)].map(m => Number(m[1]));
+  check(octs.length > 0 && Math.max(...octs) <= 9 && Math.min(...octs) >= 0,
+    'WASM <octave> 全落在 XSD 允许的 0~9', JSON.stringify([...new Set(octs)]));
+  check(xp.includes('<octave>9</octave>'),
+    'WASM C8+48 折回后写成 <octave>9</octave>', xp.slice(0, 200));
+  check(!xp.includes('<octave>12</octave>'),
+    'WASM 不再写出 <octave>12</octave>', xp.slice(0, 200));
+  const tp = cp.call('midi2jianpu_parse', -1, 1) || '';
+  check(tp.includes('弯音修正后有 2 个音越出 MIDI 音域'),
+    'WASM 页眉如实报告折回', tp.slice(0, 240));
+  check(!tp.includes("''''''"), 'WASM 文本谱不再写出 6 个以上八度点', tp.slice(-160));
+  // 试听 JSON 的音高同样不许越界（否则声音比谱面高好几个八度）。
+  const nj = cp.call('midi2jianpu_get_notes_json', -1, 1) || '';
+  const pitches = [...nj.matchAll(/"pitch":(\d+)/g)].map(m => Number(m[1]));
+  check(pitches.length > 0 && Math.max(...pitches) <= 127,
+    'WASM 试听音高不超过 MIDI 上界 127',
+    JSON.stringify(pitches.slice(0, 8)));
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

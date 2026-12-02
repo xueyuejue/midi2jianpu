@@ -7384,8 +7384,17 @@ def main():
             _bad = dir_voice_pairs(_xml)
             check(not _bad, _gname + " 方向记号的声部号有对应音符", str(_bad[:3]))
             rcv, vout, verr = run(exe, _mid, "--verify")
-            check(rcv == 0 and "方向记号的声部号有对应音符" in vout,
-                  _gname + " --verify 核过方向记号声部", (vout + verr)[-240:])
+            # v1.210.0：结论句不再替没核的东西作保。staff_switch.mid 的方向
+            # 记号本来就不带声部号（单声部 part），旧文案照样印「方向记号的
+            # 声部号有对应音符」——这句判定在这里一条都没跑。现在两个文件
+            # 各说各的：有记号的报核过几处，没有的直说「无带声部号的方向记号」。
+            if _gname == "grand_staff.mid":
+                check(rcv == 0 and "方向记号的声部号有对应音符（" in vout,
+                      _gname + " --verify 核过方向记号声部", (vout + verr)[-240:])
+            else:
+                check(rcv == 0 and "无带声部号的方向记号" in vout,
+                      _gname + " 的方向记号不带声部号，自检如实说没有",
+                      (vout + verr)[-240:])
 
     group("[179] v1.208.0 PPQ 不被 24 整除时，音头吸附不许逐拍漂移")
     # division=1024（部分 DAW / 硬件）与 1000（SMPTE 25fps×80 在 ♩=120 折算）
@@ -7526,6 +7535,59 @@ def main():
     check(_m0.count("<dynamics>") == 2,
           "两条力度记号都还在（只是不再声明声部归属）",
           str(_m0.count("<dynamics>")))
+
+    group("[182] v1.210.0 弯音修正越出 MIDI 音域必须按八度折回")
+    # RPN 弯音范围的规范上限是 48 半音：C8(108) + 48 = 156 既不在 MIDI 的
+    # 0~127 里，也不在 MusicXML <octave> 的 0~9 里。旧实现把「原始音高 +
+    # 偏移」直接交给三端——文本谱 8 个八度点、MusicXML <octave>12</octave>
+    # （XSD 判整份文件非法），默认参数就能触发，不需要任何开关。
+    _mid = os.path.join(FIXTURES, "bend_octave.mid")
+    _txt = os.path.join(tmp, "bend_oct.txt")
+    _html = os.path.join(tmp, "bend_oct.html")
+    _xml = os.path.join(tmp, "bend_oct.xml")
+    rc, out, err = run(exe, _mid, "--output", _txt, "--html", _html,
+                       "--musicxml", _xml, "--verify")
+    _all = out + err
+    check(rc == 0, "弯音越界素材的 --verify 通过（旧版在这里报红）", _all[-300:])
+    check("弯音折回: 2 个音" in _all,
+          "控制台如实报告 2 个音被折回", _all[-300:])
+    _blob = open(_xml, "r", encoding="utf-8").read() if os.path.exists(_xml) else ""
+    _octs = [int(v) for v in re.findall(r"<octave>(-?\d+)</octave>", _blob)]
+    check(_octs and max(_octs) <= 9 and min(_octs) >= 0,
+          "<octave> 全部落在 XSD 允许的 0~9", str(sorted(set(_octs))))
+    check("<octave>9</octave>" in _blob,
+          "C8+48 折回后写成 <octave>9</octave>（C9）", _blob[:200])
+    check("<octave>12</octave>" not in _blob,
+          "不再写出 <octave>12</octave>", _blob[:200])
+    _t = open(_txt, "r", encoding="utf-8").read() if os.path.exists(_txt) else ""
+    check("弯音修正后有 2 个音越出 MIDI 音域" in _t,
+          "文本谱页眉如实报告折回", _t[:240])
+    check("''''''" not in _t, "文本谱不再写出 6 个以上八度点", _t[-160:])
+    _h = open(_html, "r", encoding="utf-8").read() if os.path.exists(_html) else ""
+    check("弯音修正后有 2 个音越出 MIDI 音域" in _h,
+          "HTML 页眉同样报告折回", _h[:240])
+
+    group("[183] v1.210.0 自检结论句只报真正核过的量")
+    # 旧版对 168 个 part 里的 159 个印「尾节均为整小节休止」，而那些 part
+    # 的末节全是实音——尾节判据一节都没核。同一句里「各 part 等长」「<lyric>
+    # 写法合法」「方向记号的声部号有对应音符」对单 part / 无词 / 无记号的
+    # 谱也一样是空的。
+    _mid = os.path.join(FIXTURES, "sample.mid")
+    rc, out, err = run(exe, _mid, "--verify")
+    check(rc == 0, "sample.mid 的 --verify 通过", (out + err)[-240:])
+    check("尾节均为整小节休止" not in out,
+          "末节有实音时不再印「尾节均为整小节休止」", out[-300:])
+    check("无实音小节 1 个均为整小节休止" in out,
+          "改说核过几节空小节", out[-300:])
+    check("谱中无歌词" in out, "无词文件如实说「谱中无歌词」", out[-300:])
+    check("3 条谱表逐节号对齐" in out, "多 part 才说「逐节号对齐」", out[-300:])
+
+    _mid = os.path.join(FIXTURES, "xml_structure.mid")
+    rc, out, err = run(exe, _mid, "--verify")
+    check(rc == 0 and "全谱无空小节（每节都有实音）" in out,
+          "一节空小节都没有时如实说「全谱无空小节」", out[-300:])
+    check("单条谱表（不涉及多谱表对齐）" in out,
+          "单个 part 不说「等长」", out[-300:])
 
     print("\n" + "-" * 48)
     if failures:

@@ -42,7 +42,12 @@ VALID_RC = {0, 1, 2, 3, 4}
 # 源文件里有低于 C0（MIDI 0~11）的音，MusicXML 表示不了（<octave> 下界 0），
 # writer 会按整八度折回记谱（v1.204.0）。折过之后 +12 半音在 XML 上看不出
 # 八度变化，移调不变量只能降级成「音级不变 + 八度仍在 0~9」。
-FOLDED_OCTAVE_FIXTURES = {"pitch0.mid"}
+#
+# bend_octave.mid（v1.210.0）同理，成因不同：弯音偏移是**固定的半音数**，
+# 叠加在移调之后的音高上（36-48 → 折回 0；+12 后 48-48 = 0；+24 后
+# 60-48 = 12），所以折回点落在同一个八度里，+12/+24 在 XML 上看不出八度上升。
+# 音级仍是 C，调号也不变——降级核验的正是这两条。
+FOLDED_OCTAVE_FIXTURES = {"pitch0.mid", "bend_octave.mid"}
 
 # 参数矩阵：覆盖解析期（--no-quantize / --no-dynamics / --no-key-changes）、
 # 输出期（--bar-numbers / --transpose）与试听播放器（--player）各类开关。

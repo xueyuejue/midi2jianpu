@@ -3965,6 +3965,65 @@ int main() {
                   std::abs(rangeOf(md4, 1, 0) - 9.0) < 1e-9,
                   "NRPN 只影响本通道 RPN 选择器，别通道不受影响");
         }
+
+        // 8) v1.210.0: 弯音修正后的音高必须折回 MIDI 音域。
+        // RPN 弯音范围的规范上限是 48 半音，C8(108)+48=156 既不在 MIDI 的
+        // 0~127 里，也不在 MusicXML <octave> 的 0~9 里。旧实现把「原始音高 +
+        // 偏移」直接交给三端：文本谱写出 8 个八度点、MusicXML 写出
+        // <octave>12</octave>（XSD 判整份文件非法），--verify 自己报红。
+        std::cout << "\n测试 弯音修正越出 MIDI 音域按八度折回\n";
+        {
+            // 折回本身的算术，含边界与 NaN。
+            bool f1 = false, f2 = false, f3 = false, f4 = false;
+            check(foldBendPitch(108, 48.0, &f1) == 120 && f1,
+                  "108 + 48 = 156 折回 120（C9），并记下折回");
+            check(foldBendPitch(36, -48.0, &f2) == 0 && f2,
+                  "36 - 48 = -12 折回 0，停在 MIDI 下界");
+            check(foldBendPitch(60, 1.9, &f3) == 62 && !f3,
+                  "正常范围内的修正原样通过，不算折回");
+            check(foldBendPitch(60, -0.4, &f4) == 60 && !f4,
+                  "偏移不足半音不修正（与旧口径一致）");
+            check(foldBendPitch(72, std::nan("")) == 72,
+                  "偏移为 NaN 时原样返回（不能写成 0）");
+
+            SmfTrack t;
+            rpn(t, 0, 0, 48, -1);                       // 规范上限 ±48
+            t.at(0, ev({0x90, 108, 96}));               // C8
+            t.at(480, ev({0x80, 108, 0x40}));
+            bend(t, 0, 0, 16383);                       // 指到顶 = +48
+            const auto bytes = buildSmf(1, 480, {t});
+            MidiData md;
+            check(parse(bytes, md), "±48 弯音素材解析成功");
+            check(md.notes.size() == 1 && md.notes[0].pitch == 108,
+                  "解析层不改音高（弯音修正只发生在渲染时）");
+            check(std::abs(pitchBendOffset(md, 0, 480, 0) - 48.0) < 0.01,
+                  "偏移量算到 +48 半音，实际 " +
+                      std::to_string(pitchBendOffset(md, 0, 480, 0)));
+
+            int bendFolded = 0;
+            const std::string mx = renderMusicXml(md, estimateKey(md), nullptr,
+                                                  nullptr, &bendFolded);
+            check(bendFolded == 1, "MusicXML 回报 1 个音被折回，实际 " +
+                                       std::to_string(bendFolded));
+            check(mx.find("<octave>9</octave>") != std::string::npos,
+                  "越界音按八度折回后写成 <octave>9</octave>");
+            check(mx.find("<octave>10</octave>") == std::string::npos &&
+                  mx.find("<octave>12</octave>") == std::string::npos,
+                  "<octave> 不再写出 10 以上（XSD 只允许 0~9）");
+            // 兜底那道防线：即使有人绕过 foldBendPitch 把越界音高送进来，
+            // xmlOctaveOf 也不许交出非法值。
+            check(mx.find("<step>C</step><octave>9</octave>") != std::string::npos,
+                  "折回后的 C9 就是谱面写的那个音（音级不变，只丢八度）");
+
+            const std::string txt = formatJianpu(md, estimateKey(md), false);
+            check(txt.find("弯音修正后有 1 个音越出 MIDI 音域") != std::string::npos,
+                  "文本谱页眉如实报告折回，实际头部: " + txt.substr(0, 200));
+            check(txt.find("''''''") == std::string::npos,
+                  "文本谱不再出现 6 个以上八度点（旧版写出 8 个）");
+            const std::string html = renderHtml(md, estimateKey(md), "t.mid");
+            check(html.find("弯音修正后有 1 个音越出 MIDI 音域") != std::string::npos,
+                  "HTML 页眉同样报告折回");
+        }
     }
 
     // ---- running status：系统事件取消、实时消息不改变、省略字节宽容补回 ----
@@ -11016,11 +11075,24 @@ int main() {
         check(hasIssue(shortSum, "时值合计 1440 tick"),
               "小节时值不守恒必须报错");
 
-        // 尾节写成普通休止（没有 measure="yes"）
+        // 尾部写成普通休止（没有 measure="yes"）。v1.210.0 起判据扩到整条
+        // 谱表：中间的空小节（长前奏、间奏、声部后来才进）与尾节是同一个
+        // 导入问题，文案也从「尾节」改成「这一小节没有实音」。
         const VerifyReport plainTail = auditXml(doc({partXml(
             "P1", {fullBar("1", true), measureXml("2", plainRest(1920))})}));
-        check(hasIssue(plainTail, "尾节不是整小节休止"),
-              "尾节缺 <rest measure=\"yes\"/> 必须报错");
+        check(hasIssue(plainTail, "没有实音，却不是整小节休止"),
+              "空小节缺 <rest measure=\"yes\"/> 必须报错");
+        check(plainTail.emptyMeasures == 1,
+              "核到 1 个无实音小节，实际 " +
+                  std::to_string(plainTail.emptyMeasures));
+
+        // 中间的空小节与尾节同一条判据（v1.210.0 之前只看尾部连续几节）
+        const VerifyReport midPlain = auditXml(doc({partXml(
+            "P1", {fullBar("1", true), measureXml("2", plainRest(1920)),
+                   fullBar("3", true)})}));
+        check(midPlain.issues.size() == 1 &&
+              formatVerifyReport(midPlain, "").find("P1 第 2 小节") != std::string::npos,
+              "夹在中间的空小节同样必须报错");
 
         // 尾节是整小节休止则合格
         const VerifyReport wholeTail = auditXml(doc({partXml(
@@ -11097,6 +11169,62 @@ int main() {
             check(r.parts == 2 && r.measures == 4,
                   "真实导出 2 个 part × 4 小节，实际: " + std::to_string(r.parts) +
                       " × " + std::to_string(r.measures));
+            // v1.210.0：结论句里的每个数都必须是真的核过。Pad 轨只写了第 1
+            // 小节，后面 3 小节是补白——这三节才是「无实音小节」，而且真的
+            // 核过；旧写法只数「尾部连续几节没实音」，两轨都提前收尾时才核
+            // 得到东西。
+            check(r.emptyMeasures == 3, "补白 3 小节被计入「核过的无实音小节」，实际 " +
+                                            std::to_string(r.emptyMeasures));
+            check(r.timeChecked == 8, "2 个 part × 4 小节全部核过时值，实际 " +
+                                          std::to_string(r.timeChecked));
+            check(r.lyricChecked == 0 && r.dirVoiceChecked == 0,
+                  "这份谱没有歌词、方向记号也不带声部号");
+            const std::string rep = formatVerifyReport(r, "x.mid");
+            check(rep.find("无实音小节 3 个均为整小节休止") != std::string::npos,
+                  "结论句报出核过几节空小节，实际: " + rep);
+            check(rep.find("谱中无歌词") != std::string::npos,
+                  "没有歌词就直说「谱中无歌词」，不冒充「写法合法」: " + rep);
+            check(rep.find("无带声部号的方向记号") != std::string::npos,
+                  "没有带声部号的方向记号时如实说，实际: " + rep);
+            check(rep.find("2 条谱表逐节号对齐") != std::string::npos,
+                  "两条谱表报「逐节号对齐」，实际: " + rep);
+        }
+
+        // v1.210.0：结论句的分支——「没有」必须说成没有，不能说成都合格。
+        // 旧版的固定文案对 168 个 part 里的 159 个印「尾节均为整小节休止」，
+        // 而那些 part 的末节全是实音，尾节判据一节都没核。
+        {
+            VerifyReport r0;
+            r0.parts = 1; r0.measures = 2; r0.timeChecked = 2;
+            r0.twoStaffParts = 1; r0.lyricChecked = 5; r0.dirVoiceChecked = 3;
+            const std::string a = formatVerifyReport(r0, "");
+            check(a.find("全谱无空小节") != std::string::npos,
+                  "一节空小节都没有时说「全谱无空小节」: " + a);
+            check(a.find("整小节休止") == std::string::npos,
+                  "没有空小节时不许出现「整小节休止」的结论: " + a);
+            check(a.find("单条谱表") != std::string::npos,
+                  "单个 part 不说「逐节号对齐」: " + a);
+            check(a.find("<lyric> 写法合法（5 处）") != std::string::npos,
+                  "有歌词时报核过几处: " + a);
+            check(a.find("方向记号的声部号有对应音符（3 处）") != std::string::npos,
+                  "有方向记号时报核过几处: " + a);
+
+            r0.timeChecked = 0;
+            const std::string b = formatVerifyReport(r0, "");
+            check(b.find("没有可核时值的小节，本次未核时值守恒") != std::string::npos,
+                  "一节时值都没核时直说没核: " + b);
+            check(b.find("小节时值守恒、") == std::string::npos,
+                  "没核时不许把「时值守恒」当成结论印出来: " + b);
+
+            r0.timeChecked = 2;
+            r0.lyricChecked = 0;
+            r0.dirVoiceChecked = 0;
+            r0.twoStaffParts = 0;
+            const std::string c = formatVerifyReport(r0, "");
+            check(c.find("谱中无歌词") != std::string::npos &&
+                  c.find("单行谱表（无跨谱表声部）") != std::string::npos &&
+                  c.find("无带声部号的方向记号") != std::string::npos,
+                  "三个「没有」分支都要如实说，实际: " + c);
         }
     }
 

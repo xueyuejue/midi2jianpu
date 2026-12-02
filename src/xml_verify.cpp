@@ -64,6 +64,8 @@ struct Measure {
 struct Part {
     std::string id;
     std::vector<Measure> measures;
+    size_t bodyBegin = 0;   // <part ...> 之后到 </part> 之前
+    size_t bodyEnd = 0;
 };
 
 // 按文档顺序切出各 <part> 及其 <measure>。两者都不嵌套，非贪婪匹配到自己
@@ -84,6 +86,8 @@ std::vector<Part> splitParts(const std::string& xml) {
 
         Part p;
         p.id = xml.substr(vb, ve - vb);
+        p.bodyBegin = headEnd + 1;
+        p.bodyEnd = bodyEnd;
 
         size_t q = headEnd + 1;
         for (;;) {
@@ -158,7 +162,8 @@ bool parseDigits(const std::string& s, long& out) {
 //
 // MuseScore 这两种都容忍，所以只看「我这儿能打开」发现不了；严格按 schema
 // 校验的导入器（Finale / Sibelius / 各类转换服务）会拒收整份文件。
-void auditConformance(const std::string& xml, std::vector<VerifyIssue>& issues) {
+void auditConformance(const std::string& xml, VerifyReport& r) {
+    std::vector<VerifyIssue>& issues = r.issues;
     int badOctave = 0;
     std::string sample;
     size_t p = 0;
@@ -198,6 +203,7 @@ void auditConformance(const std::string& xml, std::vector<VerifyIssue>& issues) 
         if (e == kNpos) break;
         const bool hasSyllabic = findIn(xml, "<syllabic>", gt, e) != kNpos;
         const bool hasText = findIn(xml, "<text", gt, e) != kNpos;
+        ++r.lyricChecked;
         if (hasSyllabic && !hasText) ++badLyric;
         p = e + litLen("</lyric>");
     }
@@ -277,6 +283,7 @@ void auditConformance(const std::string& xml, std::vector<VerifyIssue>& issues) 
                 const long voice = tagLong(xml, "<voice>", "</voice>", dp, de);
                 const long st0 = tagLong(xml, "<staff>", "</staff>", dp, de);
                 if (voice > 0 && st0 > 0) {
+                    ++r.dirVoiceChecked;
                     bool found = false;
                     for (const auto& e : noteVS)
                         if (e.first == voice && e.second == st0) { found = true; break; }
@@ -300,7 +307,8 @@ void auditConformance(const std::string& xml, std::vector<VerifyIssue>& issues) 
 
 void auditMeasure(const std::string& xml, const std::string& pid,
                   const Measure& ms, long& div, long& beats, long& beatType,
-                  std::vector<VerifyIssue>& issues) {
+                  VerifyReport& r) {
+    std::vector<VerifyIssue>& issues = r.issues;
     // <attributes> 只在第一小节和「真的有变化」时才写，divisions 与拍号必须
     // 沿用上一小节（MusicXML 的继承语义），不能每小节重置成默认值。
     const long d = tagLong(xml, "<divisions>", "</divisions>", ms.bodyBegin, ms.bodyEnd);
@@ -363,6 +371,7 @@ void auditMeasure(const std::string& xml, const std::string& pid,
     const long long perBeat = 4LL * div;
     if (perBeat % beatType != 0) return;   // 一小节不是整 tick，断言不成立
     const long long want = (long long)beats * (perBeat / beatType);
+    ++r.timeChecked;   // 只有走到这里才算真核过一节
     if (cursor != want)
         add(issues, where,
             "时值合计 " + num(cursor) + " tick，拍号 " + num(beats) + "/"
@@ -512,7 +521,7 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
     }
     r.parts = (int)parts.size();
     r.measures = (int)parts.front().measures.size();
-    auditConformance(xml, r.issues);
+    auditConformance(xml, r);
 
     // 2b) HTML 的谱轨只能比全曲少小节（尾休止按设计不补），绝不能多——多铺
     //     出来的空小节会让后续列与正文整体错位（v1.61.0 那类「小节重画」）。
@@ -593,25 +602,33 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
                     + "：中间的小节没有占位，导入器会把它当成同一节的延续");
         }
 
-        // 尾部连续「无实音」的小节必须是整小节休止。写成普通休止（没有
-        // measure="yes"）时导入器会按拍号去凑，谱面凭空多出一串休止符。
-        size_t tail = 0;
-        for (size_t k = p.measures.size(); k-- > 0;) {
-            if (hasTone(xml, p.measures[k])) break;
-            ++tail;
-        }
-        for (size_t k = p.measures.size() - tail; k < p.measures.size(); ++k) {
-            if (!isWholeRest(xml, p.measures[k]))
-                add(r.issues, p.id + " 第 " + p.measures[k].number + " 小节",
-                    "尾节不是整小节休止（缺 <rest measure=\"yes\"/>）："
-                    "导入器会按拍号补休止符，谱面比简谱多出几拍");
+        // 「无实音」的小节一律必须是整小节休止（<rest measure="yes"/>）。
+        // 写成普通休止时导入器会按拍号去凑，谱面凭空多出一串休止符。
+        //
+        // v1.210.0：判据从「只看尾部连续几节」扩到**整条谱表**。旧写法先数
+        // 尾部有几节没实音，再核那几节——末节本身有实音时 tail==0，一节都
+        // 没核，结论句却照样印「尾节均为整小节休止」（130 份素材的 168 个
+        // part 里 159 个是这种情况，用户拿任意一首正常的歌都是）。中间的
+        // 空小节（长前奏、间奏、声部后来才进）与尾节是同一个导入问题，
+        // 也一并核进来。
+        for (const auto& ms : p.measures) {
+            if (hasTone(xml, ms)) continue;
+            ++r.emptyMeasures;
+            if (!isWholeRest(xml, ms))
+                add(r.issues, p.id + " 第 " + ms.number + " 小节",
+                    "这一小节没有实音，却不是整小节休止（缺 "
+                    "<rest measure=\"yes\"/>）：导入器会按拍号补休止符，"
+                    "谱面比简谱多出几拍");
         }
 
         long div = 0, beats = 0, beatType = 0;
         for (const auto& ms : p.measures) {
             if (ms.implicit) ++r.implicitMeasures;
-            auditMeasure(xml, p.id, ms, div, beats, beatType, r.issues);
+            auditMeasure(xml, p.id, ms, div, beats, beatType, r);
         }
+        // 跨谱表判据只在真的排了两行谱的 part 上有内容可说。
+        if (findIn(xml, "<staves>2</staves>", p.bodyBegin, p.bodyEnd) != kNpos)
+            ++r.twoStaffParts;
     }
 
     return r;
@@ -624,7 +641,20 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
                         + num(r.measures) + " 小节";
         if (r.implicitMeasures > 0)
             out += "（含 " + num(r.implicitMeasures) + " 个弱起/截短小节）";
-        out += "，各 part 等长、时值守恒、";
+        // 每一个分句都只说「这次真核到了什么」。v1.210.0 之前这一行是固定
+        // 文案：168 个 part 里 159 个的末节全是实音，尾节判据一节都没核，
+        // 照样印「尾节均为整小节休止」；单 part 文件印「各 part 等长」、
+        // 无词文件印「<lyric> 写法合法」、无方向记号的文件印「声部号有对应
+        // 音符」，都是同一类「把没核说成核过」。
+        out += r.parts > 1
+             ? "，" + num(r.parts) + " 条谱表逐节号对齐"
+             : "，单条谱表（不涉及多谱表对齐）";
+        out += "、";
+        if (r.timeChecked > 0)
+            out += num(r.timeChecked) + " 小节时值守恒";
+        else
+            out += "没有可核时值的小节，本次未核时值守恒";
+        out += "、";
         // 已核与未核必须分开说：单小节曲子不印首节号，HTML 里一个小节号都
         // 没有，此时只能说「没有可比对的号」，不能说「小节号连续」。
         if (r.htmlChecked && r.htmlBarnos > 0) {
@@ -636,11 +666,26 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         } else {
             out += "小节号连续";
         }
-        out += "、尾节均为整小节休止";
+        // 空小节：核了就报核过几节，全谱无空小节时也得说清「这是没有」而
+        // 不是「都合格」。
+        if (r.emptyMeasures > 0)
+            out += "、无实音小节 " + num(r.emptyMeasures) + " 个均为整小节休止";
+        else
+            out += "、全谱无空小节（每节都有实音）";
         // 这条是 v1.204 新收进来的：<octave> 的取值区间与 <lyric> 的内容模型
         // 都由 XSD 定死，越界就是「整份文件非法」，不是排版好不好看的问题。
-        out += "，<octave> 在 0~9 内、<lyric> 的写法合法、"
-               "同一 <voice> 不跨两行谱、方向记号的声部号有对应音符";
+        out += "，<octave> 在 0~9 内、";
+        out += r.lyricChecked > 0
+             ? "<lyric> 写法合法（" + num(r.lyricChecked) + " 处）"
+             : "谱中无歌词";
+        out += "、";
+        out += r.twoStaffParts > 0
+             ? "同一 <voice> 不跨两行谱"
+             : "单行谱表（无跨谱表声部）";
+        out += "、";
+        out += r.dirVoiceChecked > 0
+             ? "方向记号的声部号有对应音符（" + num(r.dirVoiceChecked) + " 处）"
+             : "无带声部号的方向记号";
         return out;
     }
     std::string out = pfx + "输出自检发现 " + num((long long)r.issues.size())

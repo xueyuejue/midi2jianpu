@@ -922,11 +922,13 @@ const char* midi2jianpu_get_notes_json(const uint8_t* midiData, int size) {
     // 弯音也要与谱面同源（v1.176.0）：三端 writer 早已把 RPN 范围内的
     // pitch-bend 折算进音高，试听过去直接用原始 pitch，于是谱面写 72
     // 而耳朵听到 60。共用 notation.cpp 的 pitchBendOffset()，不再第五次
-    // 抄同一段取平均逻辑。
+    // 抄同一段取平均逻辑。加了偏移后同样要折回 MIDI 音域（v1.210.0）：
+    // 不折的话试听会去合成 pitch 156 这种谱面上并不存在的音。
     for (auto& n : data.notes) {
-        const double off = m2j::pitchBendOffset(
-            data, n.startTicks, n.startTicks + n.durationTicks, n.channel);
-        if (std::abs(off) >= 0.5) n.pitch += (int)std::round(off);
+        n.pitch = m2j::foldBendPitch(
+            n.pitch,
+            m2j::pitchBendOffset(data, n.startTicks,
+                                 n.startTicks + n.durationTicks, n.channel));
     }
 
     // 生成JSON: [{time, pitch, duration, velocity}]

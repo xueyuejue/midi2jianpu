@@ -38,6 +38,15 @@ struct VerifyReport {
     int htmlTracks = 0;        // HTML 里实际铺出来的谱轨条数
     int htmlBarnos = 0;        // 其中真正印出来的小节号个数（单小节曲子为 0）
 
+    // 下面四个是「核到了多少」的实测量，结论句只说这些数，不说没数的
+    // 结论（v1.210.0：旧结论句对 168 个 part 里的 159 个宣称「尾节均为
+    // 整小节休止」，而那些 part 的末节全是实音，一个小节都没核到）。
+    int emptyMeasures = 0;     // 无实音、按整小节休止核过的小节数
+    int timeChecked = 0;       // 真核过「时值合计 == 拍号」的 (part,小节) 次数
+    int lyricChecked = 0;      // 核过内容模型的 <lyric> 个数
+    int dirVoiceChecked = 0;   // 核过「声部号有对应音符」的 <direction> 个数
+    int twoStaffParts = 0;     // 声明了 <staves>2 的 part 数（跨谱表判据的前提）
+
     bool ok() const { return issues.empty(); }
 };
 

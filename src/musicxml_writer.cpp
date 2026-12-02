@@ -211,12 +211,21 @@ static int xmlOctaveOf(int pitch, int* folded) {
         while (oct < 0) oct += 1;
         if (folded) ++*folded;
     }
+    // 上界同样要折。v1.210.0 之前这里只挡了下界：弯音修正（RPN 弯音范围
+    // 规范上限 48 半音）能把 C8 推到 156，<octave> 就写出 12，XSD 判整份
+    // 文件非法。折回的那一步现在已经挪到 foldBendPitch()（音高分身就是合法
+    // 值），这里只是最后一道防线：即便将来又有别的路径把越界音高送进来，
+    // 也不许交出非法 XML。
+    if (oct > 9) {
+        while (oct > 9) oct -= 1;
+        if (folded) ++*folded;
+    }
     return oct;
 }
 
 std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                            const std::vector<LyricLine>* lyricLines,
-                           int* octaveFolded) {
+                           int* octaveFolded, int* bendFolded) {
     int foldedOctaves = 0;   // 低于 C0、被折回记谱的音数（函数末尾回填）
     std::ostringstream xml;
     xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
@@ -225,11 +234,16 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
     const int division = (data.division > 0) ? data.division : 480;
 
     // 按轨分组（弯音修正口径与文本谱 / HTML / 网页试听共用，v1.176.0）
+    int bendFoldedLocal = 0;
     std::map<int, std::vector<NoteEvent>> byTrack;
     for (auto n : data.notes) {
-        double off = pitchBendOffset(data, n.startTicks,
-                                     n.startTicks + n.durationTicks, n.channel);
-        if (std::abs(off) >= 0.5) n.pitch += (int)std::round(off);
+        bool folded = false;
+        n.pitch = foldBendPitch(n.pitch,
+                                pitchBendOffset(data, n.startTicks,
+                                                n.startTicks + n.durationTicks,
+                                                n.channel),
+                                &folded);
+        if (folded) ++bendFoldedLocal;
         byTrack[n.track].push_back(n);
     }
 
@@ -1363,6 +1377,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
 
     xml << "</score-partwise>\n";
     if (octaveFolded) *octaveFolded = foldedOctaves;
+    if (bendFolded) *bendFolded = bendFoldedLocal;
     return xml.str();
 }
 

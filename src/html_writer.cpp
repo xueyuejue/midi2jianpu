@@ -703,11 +703,18 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
     };
 
     std::map<int, std::vector<NoteEvent>> byTrack;
+    int bendFolded = 0;
     for (auto n : data.notes) {
-        // 弯音修正口径与文本谱 / MusicXML / 网页试听共用（v1.176.0）
-        double off = pitchBendOffset(data, n.startTicks,
-                                     n.startTicks + n.durationTicks, n.channel);
-        if (std::abs(off) >= 0.5) n.pitch += (int)std::round(off);
+        // 弯音修正口径与文本谱 / MusicXML / 网页试听共用（v1.176.0）；
+        // 加了偏移后必须折回 MIDI 音域（v1.210.0）——RPN 弯音范围最大 48
+        // 半音，C8+48=156 会让八度点数与 <octave> 一起越界。
+        bool folded = false;
+        n.pitch = foldBendPitch(n.pitch,
+                                pitchBendOffset(data, n.startTicks,
+                                                n.startTicks + n.durationTicks,
+                                                n.channel),
+                                &folded);
+        if (folded) ++bendFolded;
         byTrack[n.track].push_back(n);
     }
 
@@ -1750,6 +1757,8 @@ h1{font-size:26px;text-align:center;color:#b03030;margin:0 0 6px;font-weight:700
          << (formatLabel(data).empty() ? "" : " ｜ " + htmlEscape(formatLabel(data)))
          << (controllerLabel(data).empty() ? "" : " ｜ " + htmlEscape(controllerLabel(data)))
          << (bendRangeLabel(data).empty() ? "" : " ｜ " + htmlEscape(bendRangeLabel(data)))
+         << (bendFolded > 0 ? " ｜ 弯音修正后有 " + std::to_string(bendFolded)
+                                  + " 个音越出 MIDI 音域，已按八度折回" : "")
          << (runningStatusLabel(data).empty() ? "" : " ｜ " + htmlEscape(runningStatusLabel(data)))
          << (portLabel(data).empty() ? "" : " ｜ " + htmlEscape(portLabel(data)))
          << (sysExLabel(data).empty() ? "" : " ｜ " + htmlEscape(sysExLabel(data)))

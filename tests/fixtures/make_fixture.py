@@ -1884,6 +1884,44 @@ def build_bendrange_crosstrack() -> bytes:
     return header + lead.render() + setup.render()
 
 
+def build_bend_octave() -> bytes:
+    """弯音范围 48 半音（RPN 规范上限）+ 高音，修正后的音高越出 MIDI 音域。
+
+    C8(108) + 48 = 156：既不在 MIDI 的 0~127 里，也不在 MusicXML
+    `<octave>` 的 0~9 里。旧实现把「原始音高 + 弯音偏移」直接交给三端，
+    于是文本谱写出 8 个八度点（`1''''''''`）、MusicXML 写出
+    `<octave>12</octave>`（XSD 判整份文件非法，严格校验的导入器直接拒收），
+    而 `--verify` 自己的 `<octave>` 判据当场报红——**默认参数就能触发**，
+    不需要 `--transpose`。现在按整八度折回（音级不变）：156 -> 120 = C9，
+    谱面写 5 个八度点、`<octave>9</octave>`，页眉与控制台如实报告折回。
+
+    同一份素材里再放一个「低音 + 向下弯音」的音：C2(36) - 48 = -12，
+    折回后是 C0(12)（不是负音高，也不会掉进 `<octave>-1`）。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    high = Track()
+    high.add(0, meta(0x03, b"High"))
+    high.bend_range(0, 48, 0)
+    high.note(0, 108, 96, 0, DIV)          # C8
+    high.bend(0, 16383, 0)                 # 弯音轮推到顶 = +48
+    high.bend(0, 8192, DIV + 1)
+
+    low = Track()
+    low.add(0, meta(0x03, b"Low"))
+    low.bend_range(1, 48, 0)
+    low.note(1, 36, 96, 2 * DIV, DIV)      # C2
+    low.bend(1, 0, 2 * DIV)                # 弯音轮压到底 = -48
+    low.bend(1, 8192, 3 * DIV + 1)
+
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, 3, DIV)
+    return header + t0.render() + high.render() + low.render()
+
+
 def _running_melody(middle: bytes, tail_full_status: bool = False) -> Track:
     """C4 八分 → 中间系统事件 → D4 八分；后半段刻意省略状态字节。
 
@@ -3311,11 +3349,12 @@ def main() -> None:
         f.write(tldata)
     print(f"wrote {tlmid} ({len(tldata)} bytes)")
 
-    # RPN 弯音范围素材（按通道隔离 / 中途改范围 / 跨轨设定）
+    # RPN 弯音范围素材（按通道隔离 / 中途改范围 / 跨轨设定 / 修正后越界）
     for name, builder in (
         ("bendrange_channels", build_bendrange_channels),
         ("bendrange_timeline", build_bendrange_timeline),
         ("bendrange_crosstrack", build_bendrange_crosstrack),
+        ("bend_octave", build_bend_octave),
     ):
         path = os.path.join(here, name + ".mid")
         with open(path, "wb") as f:

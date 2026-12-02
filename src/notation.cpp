@@ -2355,14 +2355,25 @@ double pitchBendOffset(const MidiData& data, long start, long end, int channel) 
     return count > 0 ? sum / count : 0.0;
 }
 
+int foldBendPitch(int pitch, double off, bool* folded) {
+    if (folded) *folded = false;
+    // NaN 安全：std::abs(NaN) >= 0.5 为假，直接原样返回——绝不能落到
+    // `pitch += (int)round(NaN)`（未定义行为，MSVC 上得到 INT_MIN）。
+    if (!(std::abs(off) >= 0.5)) return pitch;
+    int p = pitch + (int)std::round(off);
+    if (p >= 0 && p <= 127) return p;
+    while (p > 127) p -= 12;
+    while (p < 0) p += 12;
+    if (folded) *folded = true;
+    return p;
+}
+
 int correctedGracePitch(const NoteExpression& ne, const MidiData& data,
                         long mainTick, int channel) {
     if (!ne.hasGrace()) return ne.gracePitch;
-    int gp = ne.gracePitch;
     const double off = pitchBendOffset(data, mainTick - data.division / 16,
                                        mainTick, channel);
-    if (std::abs(off) >= 0.5) gp += (int)std::round(off);
-    return gp;
+    return foldBendPitch(ne.gracePitch, off);
 }
 
 std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
@@ -2371,6 +2382,21 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
     const BarGrid grid = barGridOf(data);
     const ExpressionMap expr(data);
     std::ostringstream os;
+    // 按 track 分组（应用弯音修正，偏移口径与 HTML / MusicXML / 试听共用）。
+    // 放在页眉之前：弯音修正可能把音推出 MIDI 音域并按八度折回，这件事必须
+    // 写进页眉（网页版也能看到），而页眉是逐段拼出去的。
+    int bendFolded = 0;
+    std::map<int, std::vector<NoteEvent>> byTrack;
+    for (auto n : data.notes) {
+        bool folded = false;
+        n.pitch = foldBendPitch(n.pitch,
+                                pitchBendOffset(data, n.startTicks,
+                                                n.startTicks + n.durationTicks,
+                                                n.channel),
+                                &folded);
+        if (folded) ++bendFolded;
+        byTrack[n.track].push_back(n);
+    }
     os << keys.summary(grid)
        << "    " << meterSummary(data);
     std::string tempo = tempoSummary(data);
@@ -2386,18 +2412,11 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
     if (data.drumNotesSkipped > 0) {
         os << "    (已跳过 " << data.drumNotesSkipped << " 个打击乐音符)";
     }
-    os << "\n----------------------------------------\n";
-
-    // 按 track 分组（应用弯音修正，偏移口径与 HTML / MusicXML / 试听共用）
-    std::map<int, std::vector<NoteEvent>> byTrack;
-    for (auto n : data.notes) {
-        double off = pitchBendOffset(data, n.startTicks,
-                                     n.startTicks + n.durationTicks, n.channel);
-        if (std::abs(off) >= 0.5) {
-            n.pitch += (int)std::round(off);
-        }
-        byTrack[n.track].push_back(n);
+    if (bendFolded > 0) {
+        os << "    (弯音修正后有 " << bendFolded
+           << " 个音越出 MIDI 音域，已按八度折回记谱)";
     }
+    os << "\n----------------------------------------\n";
 
     // 选出旋律轨：和弦标记只给它。外部歌词（LRC/JSON）与 HTML/XML 走同一份
     // 证据；不传时 profileTracks 仍会读 data.midiLyrics，内置歌词口径不变。

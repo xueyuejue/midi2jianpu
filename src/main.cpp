@@ -900,8 +900,10 @@ int main(int argc, char** argv) {
     }
     // 没给 --musicxml 也要生成：--verify 的体检对象就是 MusicXML。
     int xmlOctaveFolded = 0;
+    int xmlBendFolded = 0;
     if (!xmlOut.empty() || verify)
-        xmlText = m2j::renderMusicXml(data, key, lyricPtr, &xmlOctaveFolded);
+        xmlText = m2j::renderMusicXml(data, key, lyricPtr, &xmlOctaveFolded,
+                                      &xmlBendFolded);
     if (!xmlOut.empty()) {
         if (!writeOutputFile(xmlOut, xmlText, "MusicXML")) return 1;
         std::cout << "MusicXML 已写入: " << xmlOut << "\n";
@@ -913,6 +915,11 @@ int main(int argc, char** argv) {
         std::cout << "MusicXML 折回: " << xmlOctaveFolded
                   << " 个音低于 C0，已按整八度记谱"
                      "（<octave> 只允许 0~9）\n";
+    // 弯音修正也会把音推出 MIDI 音域（RPN 弯音范围上限 48 半音），
+    // 折回口径相同，也要照实说——否则用户看到的音比听到的高八度。
+    if (xmlBendFolded > 0)
+        std::cout << "弯音折回: " << xmlBendFolded
+                  << " 个音在弯音修正后越出 MIDI 音域（0~127），已按八度记谱\n";
     // 自洽性体检（v1.147.0）：各 part 等长、每小节时值守恒、小节号连续、
     // part-list 与正文一致、短轨尾节是整小节休止、正文无 U+FFFD。
     //
