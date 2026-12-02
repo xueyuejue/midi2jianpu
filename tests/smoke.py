@@ -7444,6 +7444,89 @@ def main():
         rcv, vout, verr = run(exe, _mid, "--verify")
         check(rcv == 0, "div=%d 的 --verify 通过" % _div, (vout + verr)[-200:])
 
+    group("[180] v1.209.0 末音的断奏不许用凭空的「下一音头」顶替")
+    # 最后一个音头后面没有音头，gate（发声时长 / 到下一个音头的间隔）无从测量。
+    # 旧实现拿 max(原始时值, 一拍) 当分母：连奏的等间隔八分音符流里，末音
+    # ratio 恒 0.5 → 谱面凭空多一个 `·`；十六分恒 0.25 → 多一个 `▼`；而真
+    # 断奏流（base 也是 0.5）的末音反而成了全轨唯一被判中的音。三种方向都
+    # 说明分母是编出来的：现在末音不进判据。这里用内嵌 SMF 复现两组。
+    def _smf_run(step, raws):
+        """count 个等间隔音头，raws[i] 是第 i 个音的原始发声时长。"""
+        _evs = [(0, b"\xFF\x58\x04\x04\x02\x18\x08"),
+                (0, b"\xFF\x51\x03\x07\xA1\x20"),
+                (0, b"\xC0\x00")]
+        _pitches = [60, 62, 64, 65, 67, 69, 71, 72]
+        for _i, _p in enumerate(_pitches):
+            _evs.append((_i * step, bytes([0x90, _p, 90])))
+            _evs.append((_i * step + raws[_i], bytes([0x80, _p, 0])))
+        _body = bytearray()
+        _last = 0
+        for _tick, _raw in sorted(_evs, key=lambda e: e[0]):
+            _body += _vlq3(_tick - _last) + _raw
+            _last = _tick
+        _body += b"\x00\xFF\x2F\x00"
+        return (b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) +
+                b"MTrk" + struct.pack(">I", len(_body)) + bytes(_body))
+
+    # 连奏：发声时长 == 间隔，八个音一个都不能带断奏记号
+    for _tag, _step in (("eighth", 240), ("sixteenth", 120)):
+        _mid = os.path.join(tmp, "lastnote_%s.mid" % _tag)
+        with open(_mid, "wb") as _f:
+            _f.write(_smf_run(_step, [_step] * 8))
+        rc, out, err = run(exe, _mid)
+        check(rc == 0, "连奏%s流转换成功" % _tag, err[:200])
+        check("断音/重音" not in out,
+              "连奏%s流的末音不再凭空多一个断奏记号" % _tag, out[:200])
+        # 只看谱面正文：页眉的「声部：轨 0·钢琴」自带一个间隔点，不是断奏记号
+        _body = out.split("-----")[-1]
+        check("·" not in _body and "▼" not in _body,
+              "连奏%s流的谱面里没有 · / ▼" % _tag, _body[:200])
+        _xml = os.path.join(tmp, "lastnote_%s.xml" % _tag)
+        rc, _, err = run(exe, _mid, "--musicxml", _xml)
+        check(rc == 0, "连奏%s流导出 MusicXML" % _tag, err[:200])
+        _blob = open(_xml, "r", encoding="utf-8").read() if os.path.exists(_xml) else ""
+        check("<staccato/>" not in _blob and "<staccatissimo/>" not in _blob,
+              "连奏%s流的 MusicXML 不写断奏记号" % _tag, _blob[:200])
+
+    # 对照：第 3 个音真短（60 tick，其余 240）——只许标这一个，末音仍不判
+    _mid = os.path.join(tmp, "lastnote_oneshort.mid")
+    with open(_mid, "wb") as _f:
+        _f.write(_smf_run(240, [240, 240, 60, 240, 240, 240, 240, 240]))
+    rc, out, err = run(exe, _mid)
+    check(rc == 0, "单短音样本转换成功", err[:200])
+    check("断音/重音 1" in out, "只有那个真短的音响了断奏倍", out[:240])
+    check(out.split("-----")[-1].count("▼") == 1, "谱面里正好一个 ▼",
+          out.split("-----")[-1][:200])
+    _xml = os.path.join(tmp, "lastnote_oneshort.xml")
+    rc, _, _ = run(exe, _mid, "--musicxml", _xml)
+    _blob = open(_xml, "r", encoding="utf-8").read() if os.path.exists(_xml) else ""
+    check(_blob.count("<staccatissimo/>") == 1,
+          "MusicXML 里正好一个 <staccatissimo/>",
+          str(_blob.count("<staccatissimo/>")))
+
+    group("[181] v1.209.0 direction 不许声明一条本小节不存在的时间线")
+    # `--pickup 2` 把 xml_structure.mid 的第 1 小节截成弱起后，左手的 mp 落在
+    # 只有右手音符的弱起小节里：旧写法仍写 <voice>2</voice><staff>2</staff>，
+    # v1.207 才加的「方向记号声部号要有对应音符」判据当场报红。修法与判据
+    # 同向——本小节这个声部没有真音符时，voice/staff 两个标签都不写。
+    _mid = os.path.join(FIXTURES, "xml_structure.mid")
+    _xml = os.path.join(tmp, "pickup_dir.xml")
+    rc, out, err = run(exe, _mid, "--pickup", "2", "--musicxml", _xml, "--verify")
+    check(rc == 0, "xml_structure --pickup 2 的 --verify 通过", (out + err)[-240:])
+    check("方向记号的声部号有对应音符" in out,
+          "自检结论句包含「方向记号的声部号有对应音符」", out[-240:])
+    _blob = open(_xml, "r", encoding="utf-8").read() if os.path.exists(_xml) else ""
+    _m0 = _blob.split("</measure>")[0]
+    check("<voice>2</voice>" not in _m0,
+          "弱起小节里没有第二声部的音，direction 不写 <voice>2</voice>", _m0[-200:])
+    check("<staff>2</staff>" not in _m0,
+          "同一条 direction 也不写 <staff>2</staff>", _m0[-200:])
+    check("<voice>2</voice>" in _blob,
+          "第二声部真正进入的小节仍写 <voice>2</voice>", _blob[-200:])
+    check(_m0.count("<dynamics>") == 2,
+          "两条力度记号都还在（只是不再声明声部归属）",
+          str(_m0.count("<dynamics>")))
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

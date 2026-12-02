@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -825,6 +826,21 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             return voiceStaff[voice];
         };
 
+        // 本小节这个声部到底有没有**真音符**（segs 只装音符，休止不在里面）。
+        //
+        // v1.209：<direction> 上的 <voice>/<staff> 是「这条记号落在哪条时间线
+        // 上」的声明。声部整小节没音时仍写上去，记号就挂到了一条不存在的时间
+        // 线——`--pickup 2` 把 `xml_structure.mid` 的第 1 小节截成弱起后，左手
+        // 的 mp 落在只有右手音符的弱起小节里，`<voice>2</voice><staff>2</staff>`
+        // 指向空谱表，v1.207 才加的自检判据当场报红。这种小节里的记号按
+        // 「整份 part 的记号」写（只留 direction-type 与 sound），既保住了
+        // 力度记号本身，也不再凭空声明一个不存在的声部时间线。
+        std::set<std::pair<int, int>> barVoiceNotes;
+        for (const auto& s : segs) barVoiceNotes.insert({s.bar, s.voice});
+        auto voiceHasNoteInBar = [&](int bar, int voice) -> bool {
+            return barVoiceNotes.count({bar, voice}) > 0;
+        };
+
         // 速度记号（♩=N / rit. / accel.）与段落名原来整块长在
         // emitDirections 里，而 emitDirections 的第一句就是
         // `if (!expr.enabled()) return;`。于是 --no-dynamics 把整条速度轨
@@ -935,14 +951,19 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                     return "        <voice>" + std::to_string(voiceForStaff(staff))
                          + "</voice>\n";
                 };
+                // 本小节没有这个声部的音时，voice/staff 两个标签都不写：
+                // 记号退化成整份 part 的记号，仍留在小节上方，但不声明一条
+                // 不存在的时间线（见上面 voiceHasNoteInBar 的注释）。
+                const bool anchored = voiceHasNoteInBar(bar, v);
                 // 大谱表：每条方向记号按自己的拍位找该声部最近的音符，标到
                 // 那颗音所在的谱表；声部在小节之间换谱表时记号不会留在空白谱上。
                 auto staffTagFor = [&](long tick) -> std::string {
-                    if (!grand) return std::string();
+                    if (!grand || !anchored) return std::string();
                     return "        <staff>" + std::to_string(staffAt(bar, v, tick))
                          + "</staff>\n";
                 };
                 auto voiceTagFor = [&](long tick) -> std::string {
+                    if (!anchored) return std::string();
                     return voiceTagForStaff(grand ? staffAt(bar, v, tick) : 1);
                 };
                 const std::string wedgeNum = std::to_string(v + 1);
@@ -989,14 +1010,15 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 for (const auto& m : expr.inRange(bs, be, ch)) {
                     if (m.wedge != 0) {
                         const int anchor = (grand ? staffAt(bar, v, m.tick) : 1);
-                        wedgeAnchorStaff[v] = anchor;
+                        if (anchored) wedgeAnchorStaff[v] = anchor;
                         xml << "      <direction placement=\"above\">\n"
                             << "        <direction-type><wedge type=\""
                             << (m.wedge > 0 ? "crescendo" : "diminuendo")
                             << "\" number=\"" << wedgeNum << "\"/></direction-type>\n"
-                            << voiceTagForStaff(anchor)
-                            << (grand ? ("        <staff>" + std::to_string(anchor)
-                                         + "</staff>\n") : std::string())
+                            << (anchored ? voiceTagForStaff(anchor) : std::string())
+                            << ((grand && anchored)
+                                    ? ("        <staff>" + std::to_string(anchor)
+                                       + "</staff>\n") : std::string())
                             << "      </direction>\n";
                     }
                     if (m.wedgeStop) {
@@ -1005,9 +1027,10 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                         xml << "      <direction placement=\"above\">\n"
                             << "        <direction-type><wedge type=\"stop\" "
                             << "number=\"" << wedgeNum << "\"/></direction-type>\n"
-                            << voiceTagForStaff(anchor)
-                            << (grand ? ("        <staff>" + std::to_string(anchor)
-                                         + "</staff>\n") : std::string())
+                            << (anchored ? voiceTagForStaff(anchor) : std::string())
+                            << ((grand && anchored)
+                                    ? ("        <staff>" + std::to_string(anchor)
+                                       + "</staff>\n") : std::string())
                             << "      </direction>\n";
                         wedgeAnchorStaff[v] = -1;
                     }

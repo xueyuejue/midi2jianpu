@@ -307,7 +307,7 @@ def structural_regress(old_exe):
             print(line)
         for mid in fixtures():
             name = os.path.basename(mid)
-            if regress_skip.skip(mid):
+            if regress_skip.ignore(mid):
                 continue        # 本轮新增素材：旧版没有它，不算回归
             # 两次产物落在不同目录，避免互相覆盖
             o1 = os.path.join(td, "old")

@@ -263,7 +263,7 @@ def structural_regress(old_exe, new_exe):
             print(line)
         for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
             name = os.path.basename(p)
-            if regress_skip.skip(p):
+            if regress_skip.ignore(p):
                 continue        # 本轮新增素材：旧版没有它，不算回归
             new_lines = render_lines(new_exe, p, td, "new")
             old_lines = render_lines(old_exe, p, td, "old")

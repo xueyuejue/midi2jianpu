@@ -88,6 +88,40 @@ NEW_FIXTURES = set()
 # --pickup 带小数时生效：零回归跑的是不带参数的三端默认输出，自动判定出来的
 # 弱起永远是整拍、走整数分支，输出与旧版一字不差。故本表为空。
 
+# v1.209.0 的 ARTIC_CHANGED：末音不再被凭空判成断奏（旧实现拿「一拍」当
+# 末音的下一音头，连奏流的末音 ratio 恒 0.5 / 0.25）。这 30 份素材的末音
+# 少一个记号，三端输出**有意**同时变化：文本谱少一个 `·` / `▼`、HTML 少
+# 一个 `<span class='artic'>`、MusicXML 少一对 `<staccato/>` /
+# `<staccatissimo/>`，页眉「断音/重音 N」随之 -1。逐份核过差异只有这一处
+# （.probe/v209/regress.py 的 390 次比对：90 个产物有差异，全在这 30 份里，
+# 其余 100 份三端逐字节一致）。下一轮基线包含修复后的输出，本表立即清空。
+ARTIC_CHANGED = {
+    "bank_ch9_plain.mid", "bank_conductor.mid", "bank_no_program.mid",
+    "bank_normal.mid", "bank_port.mid", "bank_reset.mid",
+    "bank_switch_back.mid", "bank_xg_drum.mid", "beam_octave.mid",
+    "diag_consistency.mid", "lyric_chord.mid", "lyric_track.mid",
+    "poly_gate.mid", "program_timeline.mid", "sysex_ch9_drum.mid",
+    "sysex_ch9_normal.mid", "sysex_conductor.mid", "sysex_gm_reset.mid",
+    "sysex_gs_drum.mid", "sysex_gs_normal.mid", "sysex_gs_reset.mid",
+    "sysex_unknown.mid", "sysex_xg_drum.mid", "sysex_xg_reset.mid",
+    "track_conductor.mid", "track_empty.mid", "track_leak.mid",
+    "track_leak_base.mid", "track_pedal.mid", "triplet_crossbar.mid",
+}
+
+
+def artic_changed(path):
+    """该素材的三端输出本轮**有意**变化（末音断奏记号修正），零回归不比字节。
+
+    只影响 `--regress` 的逐字节比对；常规审计（`--self-test` 与全量素材审计）
+    照常跑这些素材——修完的谱面本来就更该被守护。
+    """
+    return os.path.basename(str(path)) in ARTIC_CHANGED
+
+
+def ignore(path):
+    """零回归比对该素材是否整体不参与：本轮新增，或本轮有意变化。"""
+    return skip(path) or artic_changed(path)
+
 # v1.144.0 曾经有一张 HTML_CHANGED = {"parts.mid", "overfull.mid"}：那一版把
 # 倚音前面的空拍补成休止列，`--regress` 对这两份既有素材放行了「HTML 有意
 # 变化」。v1.145.0 的基线已经包含 v1.144 的输出，它们不再特殊——该机制连同
@@ -165,8 +199,13 @@ def skip(path):
 
 
 def note():
-    """统一格式的跳过提示；没有登记新增素材时返回 None（不打印）。"""
-    if not NEW_FIXTURES:
-        return None
-    return ("[NOTE] 跳过 %d 份本轮新增素材（旧版没有它们，零回归不比对）：%s"
-            % (len(NEW_FIXTURES), " / ".join(sorted(NEW_FIXTURES))))
+    """统一格式的跳过提示；两张表都为空时返回 None（不打印）。"""
+    parts = []
+    if NEW_FIXTURES:
+        parts.append("跳过 %d 份本轮新增素材（旧版没有它们，零回归不比对）：%s"
+                     % (len(NEW_FIXTURES), " / ".join(sorted(NEW_FIXTURES))))
+    if ARTIC_CHANGED:
+        parts.append("另有 %d 份素材的末音断奏记号本轮有意消失（页眉计数 -1），"
+                     "零回归不比对字节：%s"
+                     % (len(ARTIC_CHANGED), " / ".join(sorted(ARTIC_CHANGED))))
+    return ("[NOTE] " + "；".join(parts)) if parts else None

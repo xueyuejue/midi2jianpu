@@ -2294,6 +2294,40 @@ int main() {
         ExpressionMap me(mixed);
         check(me.articulationCount() == 0,
               "节奏混合的旋律里不误判断奏（宁可漏判也不污染谱面）");
+
+        // v1.209.0：末音的 gate 没有分母可量，不许凭空补一个「下一音头」。
+        // 旧实现拿 max(原始时值, 一拍) 当分母，八分末音 ratio 恒 0.5、十六分
+        // 恒 0.25，等间隔流里末音必然被标成断奏 / 断奏倍。
+        auto runOf = [](long step, long raw) {
+            MidiData m;
+            m.division = 480;
+            m.timeSig = TimeSignature{4, 2, true};
+            for (int i = 0; i < 8; i++) {
+                NoteEvent n;
+                n.startTicks = i * step;
+                n.pitch = 60 + i;
+                n.track = 0;
+                n.channel = 0;
+                n.velocity = 90;
+                n.rawDurationTicks = raw;
+                n.durationTicks = raw;
+                m.notes.push_back(n);
+            }
+            return m;
+        };
+        ExpressionMap legato8(runOf(240, 240));
+        check(legato8.articulationCount() == 0,
+              "连奏的等间隔八分音符流：末音不再凭空多一个断奏");
+        ExpressionMap legato16(runOf(120, 120));
+        check(legato16.articulationCount() == 0,
+              "连奏的等间隔十六分音符流：末音不再凭空多一个断奏倍");
+        // 真短的那个音仍在：判据只对「有下一个音头」的音成立，末音不参与。
+        MidiData oneShort = runOf(240, 240);
+        oneShort.notes[2].rawDurationTicks = 60;
+        ExpressionMap short3(oneShort);
+        check(short3.noteAt(480, 0).staccatissimo, "中间那个真短的音仍是断奏倍");
+        check(!short3.noteAt(1680, 0).any(), "末音不参与断奏判定（没有下一个音头）");
+        check(short3.articulationCount() == 1, "整轨只标出那一个真短音");
     }
 
     std::cout << "\n测试解析层：velocity / 原始时值 / 事件排序\n";
@@ -5689,6 +5723,63 @@ int main() {
         const std::string oneXml = renderMusicXml(one, key);
         check(occurrences(oneXml, "        <voice>") == 0,
               "单声部 part 的 direction 保持旧版逐字节输出");
+    }
+
+    // -------------------------------------------------------------------
+    // 声部整小节没音时，direction 不许声明一条空时间线（v1.209.0）
+    // `--pickup 2` 把 xml_structure.mid 的第 1 小节截成弱起后，左手的 mp 落在
+    // 只有右手音符的小节里，旧写法仍写 <voice>2</voice><staff>2</staff>；
+    // v1.207 才加的自检判据当场报红。这里用可直接构造的 MidiData 复现：
+    // 弱起两拍，右手在弱起小节就进，左手 tick 960 才进，两通道都在 tick 0
+    // 有力度事件。
+    // -------------------------------------------------------------------
+    {
+        auto occurrences = [](const std::string& s, const std::string& sub) {
+            size_t n = 0, pos = 0;
+            while ((pos = s.find(sub, pos)) != std::string::npos) {
+                n++; pos += sub.size();
+            }
+            return n;
+        };
+        const KeyEstimate key{0, true};
+
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.pickupTicks = 960;                  // 弱起 2 拍：bar0 = [0, 960)
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Piano";
+        d.channelProgram[0] = 0;
+        NoteEvent n;
+        n.track = 0; n.velocity = 90;
+        n.startSeconds = 0; n.durationSeconds = 0.5;
+        // 右手：弱起小节就进，一路越过 tick 960（与左手交叠 → 两个声部）
+        for (int i = 0; i < 6; i++) {
+            n.channel = 0; n.pitch = 84 + (i % 4);
+            n.startTicks = i * 240; n.durationTicks = 240;
+            d.notes.push_back(n);
+        }
+        // 左手：tick 960（第 1 小节）才进，一条长音；音高跨度 48 → 大谱表
+        n.channel = 1; n.pitch = 36; n.startTicks = 960; n.durationTicks = 1920;
+        d.notes.push_back(n);
+        // 两条力度都落在 tick 0：左手那条落在只有右手的弱起小节里
+        d.dynamics.push_back({0, 80, 0});
+        d.dynamics.push_back({0, 80, 1});
+
+        const std::string xml = renderMusicXml(d, key);
+        const size_t firstEnd = xml.find("</measure>");
+        check(firstEnd != std::string::npos, "弱起样本写出了第 1 个小节");
+        const std::string m0 = xml.substr(0, firstEnd);
+        check(m0.find("<staves>2</staves>") != std::string::npos,
+              "该样本确实排成大谱表（两行谱）");
+        check(m0.find("<voice>2</voice>") == std::string::npos,
+              "弱起小节里没有第二声部的音，direction 不写 <voice>2</voice>");
+        check(m0.find("<staff>2</staff>") == std::string::npos,
+              "同一条 direction 也不写 <staff>2</staff>");
+        check(xml.find("<voice>2</voice>") != std::string::npos,
+              "第二声部真正进入的小节仍写 <voice>2</voice>");
+        check(occurrences(m0, "<dynamics>") == 2,
+              "两条力度记号都还在（只是不再声明声部归属）");
     }
 
     // -------------------------------------------------------------------

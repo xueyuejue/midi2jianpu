@@ -264,7 +264,7 @@ def structural_regress(old_exe, new_exe):
             print(line)
         for mid in fixtures():
             name = os.path.basename(mid)
-            if regress_skip.skip(mid):
+            if regress_skip.ignore(mid):
                 continue        # 本轮新增素材：旧版没有它，不算回归
             old_xml = run_xml(old_exe, mid, td, "old")
             new_xml = run_xml(new_exe, mid, td, "new")

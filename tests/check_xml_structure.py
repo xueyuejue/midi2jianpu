@@ -356,7 +356,7 @@ def structural_regress(old_exe, new_exe):
     with tempfile.TemporaryDirectory() as td:
         for mid in fixtures():
             name = os.path.basename(mid)
-            if regress_skip.skip(mid):
+            if regress_skip.ignore(mid):
                 continue        # 本轮新增素材：旧版没有它，不算回归
             o = render(old_exe, mid, td, "old")
             n = render(new_exe, mid, td, "new")

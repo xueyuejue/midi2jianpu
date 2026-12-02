@@ -4463,13 +4463,19 @@ ExpressionMap::ExpressionMap(const MidiData& data) {
                 rawMax.back() = std::max(rawMax.back(), r);
             }
         }
+        // 末音单独处理（v1.209.0）：它后面没有音头，gate（发声时长 / 到下一个
+        // 音头的间隔）根本无从测量。旧实现拿 `max(原始时值, 一拍)` 顶替分母，
+        // 于是分母永远 >= 一拍，八分音符的末音 ratio 恒为 0.5、十六分恒为 0.25
+        // ——只要整轨是等间隔流，末音就必然比常态「短」，凭空多出一个断奏。
+        // 反过来，真断奏流的 base 也是 0.5，末音 ratio 0.25 反而成了全轨唯一
+        // 的 `rel <= 0.55`，同样凭空多一个记号。两种情形方向相反，说明这个
+        // 分母不是估计偏差，而是编出来的。现在末音不进样本、也不进判据：
+        // ratios 初值 1.0，`rel = 1/base >= 0.9`，无论如何都不会被标成断奏。
         std::vector<double> ratios(onsets.size(), 1.0), samples;
         std::map<long, int> gapHist;
-        for (size_t k = 0; k < onsets.size(); k++) {
-            const long ioi = (k + 1 < onsets.size())
-                           ? onsets[k + 1] - onsets[k]
-                           : std::max<long>(rawMax[k], div);
-            if (k + 1 < onsets.size()) gapHist[ioi]++;
+        for (size_t k = 0; k + 1 < onsets.size(); k++) {
+            const long ioi = onsets[k + 1] - onsets[k];
+            gapHist[ioi]++;
             if (ioi >= div / 4) {
                 ratios[k] = (double)rawMax[k] / (double)ioi;
                 samples.push_back(ratios[k]);

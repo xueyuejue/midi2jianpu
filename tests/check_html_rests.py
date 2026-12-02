@@ -327,7 +327,7 @@ def structural_regress(old_exe, new_exe):
             print(hline)
         for mid in fixtures():
             stem = os.path.splitext(os.path.basename(mid))[0]
-            if regress_skip.skip(mid):
+            if regress_skip.ignore(mid):
                 continue        # 本轮新增素材：旧版没有它，不算回归
             a = render(old_exe, mid, td, "old")
             b = render(new_exe, mid, td, "new")

@@ -5153,6 +5153,94 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
   }
 }
 
+// ---- 131. 末音的断奏不许用凭空的「下一音头」顶替 ----
+// 网页侧走同一份 ExpressionMap。旧实现给末音补的分母是 max(原始时值, 一拍)，
+// 连奏的等间隔八分音符流末音 ratio 恒 0.5（十六分 0.25），会在最后一颗音上
+// 多印一个 `·` / `▼`。这里直接用 8 个等间隔音头复现，并留一个「第 3 个音真短」
+// 的对照，确认判据本身没被削弱。
+{
+  const vlqL = (n) => {
+    const o = [n & 0x7f];
+    n = Math.floor(n / 128);
+    while (n > 0) {
+      o.unshift((n & 0x7f) | 0x80);
+      n = Math.floor(n / 128);
+    }
+    return o;
+  };
+  const be32L = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const smfRun = (step, raws) => {
+    const pitches = [60, 62, 64, 65, 67, 69, 71, 72];
+    const evs = [];
+    pitches.forEach((p, i) => {
+      evs.push([i * step, 2, [0x90, p, 90]]);
+      evs.push([i * step + raws[i], 1, [0x80, p, 0]]);
+    });
+    evs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let last = 0;
+    const body = [...vlqL(0), 0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08,
+                  ...vlqL(0), 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20,
+                  ...vlqL(0), 0xc0, 0x00];
+    for (const [tick, , raw] of evs) {
+      body.push(...vlqL(tick - last), ...raw);
+      last = tick;
+    }
+    body.push(...vlqL(0), 0xff, 0x2f, 0x00);
+    const head = [0x4d, 0x54, 0x68, 0x64, ...be32L(6), 0, 1, 0, 1, 0x01, 0xe0];
+    return new Uint8Array([...head, 0x4d, 0x54, 0x72, 0x6b,
+                           ...be32L(body.length), ...body]);
+  };
+
+  for (const [tag, step] of [['eighth', 240], ['sixteenth', 120]]) {
+    const cl = makeCaller(mod);
+    cl.setMidi(smfRun(step, Array(8).fill(step)));
+    const tl = cl.call('midi2jianpu_parse', -1, 1) || '';
+    check(!tl.includes('断音/重音'),
+      `WASM 连奏${tag}流的末音不再凭空多一个断奏`, tl.slice(0, 160));
+    // 只看谱面正文：页眉的「声部：轨 0·钢琴」自带一个间隔点，不是断奏记号
+    const body = tl.split('-----').pop();
+    check(!body.includes('·') && !body.includes('▼'),
+      `WASM 连奏${tag}流的谱面里没有 · / ▼`, body.slice(0, 200));
+    const xl = cl.call('midi2jianpu_musicxml', -1, 1) || '';
+    check(!xl.includes('<staccato'),
+      `WASM 连奏${tag}流的 MusicXML 不写断奏记号`, xl.slice(0, 200));
+  }
+
+  const cs = makeCaller(mod);
+  cs.setMidi(smfRun(240, [240, 240, 60, 240, 240, 240, 240, 240]));
+  const ts = cs.call('midi2jianpu_parse', -1, 1) || '';
+  check(ts.includes('断音/重音 1'), 'WASM 只有那个真短的音响了断奏倍', ts.slice(0, 240));
+  check((ts.match(/▼/g) || []).length === 1, 'WASM 谱面里正好一个 ▼', ts.slice(-160));
+  const xs = cs.call('midi2jianpu_musicxml', -1, 1) || '';
+  check((xs.match(/<staccatissimo\/>/g) || []).length === 1,
+    'WASM MusicXML 里正好一个 <staccatissimo/>',
+    String((xs.match(/<staccatissimo\/>/g) || []).length));
+}
+
+// ---- 132. direction 不许声明一条本小节不存在的时间线 ----
+// 网页的「弱起」下拉与 CLI 的 --pickup 同源。`--pickup 2` 把 xml_structure.mid
+// 的第 1 小节截成弱起后，左手的 mp 落在只有右手音符的小节里；旧写法仍写
+// <voice>2</voice><staff>2</staff>，记号挂在一条不存在的时间线上。
+{
+  const midi = readFileSync(path.join(FIXTURES, 'xml_structure.mid'));
+  const cp = makeCaller(mod);
+  cp.setMidi(midi);
+  if (mod._midi2jianpu_set_pickup) mod._midi2jianpu_set_pickup(2);
+  const xp = cp.call('midi2jianpu_musicxml', -1, 1) || '';
+  const m0 = xp.split('</measure>')[0];
+  check(m0.includes('<staves>2</staves>'), 'WASM 弱起样本仍是大谱表', m0.slice(0, 160));
+  check(!m0.includes('<voice>2</voice>'),
+    'WASM 弱起小节里没有第二声部的音，direction 不写 <voice>2</voice>', m0.slice(-160));
+  check(!m0.includes('<staff>2</staff>'),
+    'WASM 同一条 direction 也不写 <staff>2</staff>', m0.slice(-160));
+  check(xp.includes('<voice>2</voice>'),
+    'WASM 第二声部真正进入的小节仍写 <voice>2</voice>', xp.slice(-160));
+  check((m0.match(/<dynamics>/g) || []).length === 2,
+    'WASM 两条力度记号都还在（只是不再声明声部归属）',
+    String((m0.match(/<dynamics>/g) || []).length));
+  if (mod._midi2jianpu_set_pickup) mod._midi2jianpu_set_pickup(-1);
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

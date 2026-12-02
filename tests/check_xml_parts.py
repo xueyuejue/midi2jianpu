@@ -187,7 +187,7 @@ def regress(old_exe, new_exe):
     skipped = []
     for mid in fixtures():
         name = os.path.basename(mid)
-        if regress_skip.skip(mid):
+        if regress_skip.ignore(mid):
             skipped.append(name)
             continue
         with tempfile.TemporaryDirectory() as td:
