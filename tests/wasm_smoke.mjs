@@ -5099,6 +5099,60 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
   }
 }
 
+// ---- 130. PPQ 不被 24 整除：网页侧同样不许把单旋律推成复调 ----
+// division=1024 / 1000 都不被 24 整除，旧实现按截断的 div/24 网格吸附音头，
+// 相位误差逐拍累积，八个四分音符被拆成两个声部、时值碎成记不出来的数。
+{
+  // VLQ 必须「高位组带 0x80、低位组收尾」：先取低 7 位当尾巴，再把剩余高位
+  // 依次 unshift 上去。写成「先把低字节或上 0x80」的版本在 n>=128 时会算错
+  // （1024 被写成 0x80 0x08，解出来是 8），这条趟过坑。
+  const vlqP = (n) => {
+    const o = [n & 0x7f];
+    n = Math.floor(n / 128);
+    while (n > 0) {
+      o.unshift((n & 0x7f) | 0x80);
+      n = Math.floor(n / 128);
+    }
+    return o;
+  };
+  const be32P = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const smfPpq = (div) => {
+    const scale = [60, 62, 64, 65, 67, 69, 71, 72];
+    const evs = [];
+    scale.forEach((p, i) => {
+      evs.push([i * div, 2, [0x90, p, 90]]);
+      evs.push([(i + 1) * div, 1, [0x80, p, 0]]);
+    });
+    evs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let last = 0;
+    const body = [...vlqP(0), 0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08,
+                  ...vlqP(0), 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20,
+                  ...vlqP(0), 0xc0, 0x00];
+    for (const [tick, , raw] of evs) {
+      body.push(...vlqP(tick - last), ...raw);
+      last = tick;
+    }
+    body.push(...vlqP(0), 0xff, 0x2f, 0x00);
+    const head = [0x4d, 0x54, 0x68, 0x64, ...be32P(6), 0, 1, 0, 1,
+                  (div >> 8) & 255, div & 255];
+    return new Uint8Array([...head, 0x4d, 0x54, 0x72, 0x6b,
+                           ...be32P(body.length), ...body]);
+  };
+  for (const div of [1024, 1000]) {
+    const cp = makeCaller(mod);
+    cp.setMidi(smfPpq(div));
+    const xp = cp.call('midi2jianpu_musicxml', -1, 1) || '';
+    const quarters = (xp.match(/<type>quarter<\/type>/g) || []).length;
+    check(quarters === 8,
+      `WASM div=${div} 的 MusicXML 写出 8 个四分音符，实际 ${quarters}`,
+      xp.slice(0, 200));
+    check(!xp.includes('<rest/>'),
+      `WASM div=${div} 的 MusicXML 不补出虚假休止符`, xp.slice(0, 200));
+    check(!xp.includes('<backup>'),
+      `WASM div=${div} 的单旋律不被拆成两个声部`, xp.slice(0, 200));
+  }
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

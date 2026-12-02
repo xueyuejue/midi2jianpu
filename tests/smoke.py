@@ -7387,6 +7387,63 @@ def main():
             check(rcv == 0 and "方向记号的声部号有对应音符" in vout,
                   _gname + " --verify 核过方向记号声部", (vout + verr)[-240:])
 
+    group("[179] v1.208.0 PPQ 不被 24 整除时，音头吸附不许逐拍漂移")
+    # division=1024（部分 DAW / 硬件）与 1000（SMPTE 25fps×80 在 ♩=120 折算）
+    # 都不被 24 整除：旧实现按 `llround(tick/(div/24))*(div/24)` 吸附，每拍
+    # 留下单向相位误差，八个四分音符走完两小节就被推歪上百 tick，量化器再
+    # 把歪出的交叠当成复调证据——一条单旋律被拆成两个声部，时值碎成
+    # 1034/6/20/26 这种记不出来的数。这里用内嵌 SMF 复现，不新增素材文件。
+    def _vlq3(n):
+        out = bytearray([n & 0x7F])
+        n >>= 7
+        while n:
+            out.insert(0, (n & 0x7F) | 0x80)
+            n >>= 7
+        return bytes(out)
+
+    def _smf_quarters(division, pitches):
+        evs = [(0, b"\xFF\x58\x04\x04\x02\x18\x08"),
+               (0, b"\xFF\x51\x03\x07\xA1\x20"),
+               (0, b"\xC0\x00")]
+        for i, p in enumerate(pitches):
+            evs.append((i * division, bytes([0x90, p, 90])))
+            evs.append(((i + 1) * division, bytes([0x80, p, 0])))
+        body = bytearray()
+        last = 0
+        for tick, raw in sorted(evs, key=lambda e: e[0]):
+            body += _vlq3(tick - last) + raw
+            last = tick
+        body += b"\x00\xFF\x2F\x00"
+        return (b"MThd" + struct.pack(">IHHH", 6, 0, 1, division) +
+                b"MTrk" + struct.pack(">I", len(body)) + bytes(body))
+
+    _scale = [60, 62, 64, 65, 67, 69, 71, 72]
+    for _div in (1024, 1000):
+        _mid = os.path.join(tmp, "ppq%d.mid" % _div)
+        with open(_mid, "wb") as _f:
+            _f.write(_smf_quarters(_div, _scale))
+        rc, out, err = run(exe, _mid)
+        check(rc == 0, "div=%d 转换成功" % _div, err[:200])
+        check("1 2 3 4  |" in out and "5 6 7 1'  |" in out,
+              "div=%d 的八个四分音符排成两小节" % _div, out[-200:])
+        check("声部2" not in out, "div=%d 的单旋律不被拆成两个声部" % _div,
+              out[-200:])
+        check("时值量化" not in out, "div=%d 的整拍音头不触发量化修正" % _div,
+              out[:160])
+
+        _xml = os.path.join(tmp, "ppq%d.xml" % _div)
+        rc, _, err = run(exe, _mid, "--musicxml", _xml)
+        check(rc == 0, "div=%d 导出 MusicXML" % _div, err[:200])
+        _blob = open(_xml, "r", encoding="utf-8").read() if os.path.exists(_xml) else ""
+        check(_blob.count("<type>quarter</type>") == 8,
+              "div=%d 的 MusicXML 写出 8 个四分音符" % _div,
+              str(_blob.count("<type>quarter</type>")))
+        check("<rest/>" not in _blob,
+              "div=%d 的 MusicXML 不补出虚假休止符" % _div)
+
+        rcv, vout, verr = run(exe, _mid, "--verify")
+        check(rcv == 0, "div=%d 的 --verify 通过" % _div, (vout + verr)[-200:])
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

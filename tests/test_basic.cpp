@@ -12844,6 +12844,83 @@ int main() {
         check(hit, "自检明确指出方向记号的声部号没有对应音符");
     }
 
+    // ---- v1.208 PPQ 不被 24 整除时，音头吸附不许逐拍累积相位差 ----
+    std::cout << "\n测试 PPQ 非 24 整数倍的音头吸附 (v1.208.0)\n";
+    {
+        const KeyEstimate kc{0, true};
+        auto countSub = [](const std::string& s, const std::string& needle) {
+            size_t n = 0, p = 0;
+            while ((p = s.find(needle, p)) != std::string::npos) { ++n; p += needle.size(); }
+            return n;
+        };
+        // 1024 与 1000（SMPTE 25fps×80 在 ♩=120 折算出的每拍 tick）都不被 24
+        // 整除：grid = div/24 是截断值，24 格拼不回一拍。旧实现对 tick 取模，
+        // 每拍留下 (div-24*grid)/24 tick 的单向误差，八个四分音符走完两小节
+        // 就被推歪上百 tick，量化器把歪出的交叠当成复调证据，一条单旋律被
+        // 拆成两个声部、时值碎成 1034/6/20/26 这种记不出来的数。
+        for (int div : {1024, 1000}) {
+            const std::string tag = "div=" + std::to_string(div);
+            MidiData d;
+            d.division = div;
+            d.timeSig = TimeSignature{4, 2, true};
+            d.trackNames[0] = "PPQ";
+            const int scale[8] = {60, 62, 64, 65, 67, 69, 71, 72};
+            for (int i = 0; i < 8; i++) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.velocity = 90;
+                n.pitch = scale[i];
+                n.startTicks = (long)i * div;
+                n.durationTicks = div;
+                d.notes.push_back(n);
+            }
+            const QuantizeReport rep = quantizeTiming(d);
+            check(rep.adjusted == 0,
+                  tag + " 的整拍音头不被量化器推动，实际修正 " +
+                      std::to_string(rep.adjusted));
+
+            bool intact = d.notes.size() == 8;
+            for (size_t i = 0; i < d.notes.size(); i++)
+                if (d.notes[i].startTicks != (long)i * div ||
+                    d.notes[i].durationTicks != div)
+                    intact = false;
+            check(intact, tag + " 的八个四分音符位置与时值原样保留");
+
+            const std::string jp = formatJianpu(d, kc);
+            check(jp.find("1 2 3 4  |") != std::string::npos &&
+                      jp.find("5 6 7 1'  |") != std::string::npos,
+                  tag + " 的文本谱是两小节直排四分音符：" + jp);
+            check(jp.find("声部2") == std::string::npos,
+                  tag + " 的单旋律不被拆成两个声部");
+
+            const std::string xml = renderMusicXml(d, kc);
+            check(countSub(xml, "<type>quarter</type>") == 8,
+                  tag + " 的 MusicXML 写出 8 个四分音符，实际 " +
+                      std::to_string(countSub(xml, "<type>quarter</type>")));
+            check(xml.find("<rest/>") == std::string::npos,
+                  tag + " 的 MusicXML 不补出虚假休止符");
+        }
+
+        // 反向约束：离拍 10 tick 的音头仍要吸回拍上，而且误差不跨拍累积
+        // （按拍换算后每拍都从整拍重新起算，不会像逐拍取模那样越走越偏）。
+        MidiData e;
+        e.division = 1024;
+        e.timeSig = TimeSignature{4, 2, true};
+        e.trackNames[0] = "PPQ";
+        for (int i = 0; i < 8; i++) {
+            NoteEvent n;
+            n.track = 0; n.channel = 0; n.velocity = 90;
+            n.pitch = 60 + 2 * i;
+            n.startTicks = (long)i * 1024 + 10;
+            n.durationTicks = 1004;
+            e.notes.push_back(n);
+        }
+        quantizeTiming(e);
+        bool snapped = e.notes.size() == 8;
+        for (size_t i = 0; i < e.notes.size(); i++)
+            if (e.notes[i].startTicks != (long)i * 1024) snapped = false;
+        check(snapped, "离拍 10 tick 的音头吸回整拍，不出现逐拍漂移");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

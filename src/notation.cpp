@@ -709,6 +709,23 @@ static double snapBeats(double beats) {
     return best;
 }
 
+// 音头吸附：格宽是 1/24 拍，但换算走「tick → 拍 → 格 → tick」，不是对 tick 取模。
+//
+// grid = div/24 是整数截断，只有 div 被 24 整除时 24*grid 才等于 div。div=1024
+// （部分 DAW / 硬件）与 SMPTE 折算出的 1000 都属于「24 格拼不回一拍」：按
+// `llround(tick/grid)*grid` 吸附，每拍都会留下 (div-24*grid)/24 tick 的相位差，
+// 而且是单向累积的——八个四分音符走完两小节，音头已经被推歪上百 tick，量化器
+// 再把歪出来的交叠当成复调证据，一条单旋律被拆成两个声部、时值碎成
+// `1034/6/20/26` 这种记不出来的数（v1.208 之前的实际输出）。
+// 按拍换算后，拍边界恒定落在整 tick 上，误差不跨拍累积；div 是 24 的倍数时
+// 两种写法逐 tick 等价，既有素材不受影响。
+static long snapOnsetTicks(long tick, int division) {
+    if (division <= 0 || tick <= 0) return tick;
+    const double beats = (double)tick / (double)division;
+    const long step = (long)std::llround(beats * 24.0);
+    return (long)std::llround((double)step * (double)division / 24.0);
+}
+
 // 把同轨音符拆成互不重叠的「声部」（lane）。口径与 splitVoices() 一致：
 // 同拍同值算和弦共用一个 lane，其余优先复用已经收尾的 lane。
 // 第一遍估门限因子与第二遍补空档都用它，保证两边看到的是同一套声部。
@@ -865,7 +882,9 @@ QuantizeReport quantizeTiming(MidiData& data) {
         });
 
         for (size_t i : idxs) {
-            long q = (long)std::llround((double)data.notes[i].startTicks / grid) * grid;
+            // 音头按拍吸附（见 snapOnsetTicks）：div 不被 24 整除时，
+            // 对 tick 取模会让相位误差逐拍累积，把单旋律推成复调。
+            long q = snapOnsetTicks(data.notes[i].startTicks, div);
             if (q != data.notes[i].startTicks) {
                 data.notes[i].startTicks = q;
                 rep.adjusted++;
