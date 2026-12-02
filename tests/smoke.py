@@ -7352,6 +7352,41 @@ def main():
         check("<staff>" not in ptext and "<voice>2</voice>" not in ptext,
               "单谱表素材不引入声部号变化")
 
+    group("[178] v1.207.0 大谱表方向记号的声部号要在那行谱上有对应音符")
+    # 带 <voice>+<staff> 的 <direction> 若引用一个本小节、本谱表没有任何
+    # 音符使用的 voice，记号就落在空时间线上。用现有大谱表素材核对每条
+    # 方向记号的 (voice, staff) 都能在本小节找到同号同谱表的真音符。
+    def dir_voice_pairs(path):
+        root = ET.parse(path).getroot()
+        bad = []
+        for pi, part in enumerate(root.findall("part"), 1):
+            for measure in part.findall("measure"):
+                notes = set()
+                for note in measure.findall("note"):
+                    if note.find("rest") is not None:
+                        continue
+                    v = note.findtext("voice") or "1"
+                    s = note.findtext("staff") or "1"
+                    notes.add((v, s))
+                for d in measure.findall("direction"):
+                    v, s = d.findtext("voice"), d.findtext("staff")
+                    if v and s and (v, s) not in notes:
+                        bad.append("P%d m%s voice=%s staff=%s"
+                                   % (pi, measure.get("number"), v, s))
+        return bad
+
+    for _gname in ("grand_staff.mid", "staff_switch.mid"):
+        _mid = os.path.join(FIXTURES, _gname)
+        _xml = os.path.join(tmp, _gname + ".v207.xml")
+        rc, out, err = run(exe, _mid, "--musicxml", _xml)
+        check(rc == 0, _gname + " 导出 MusicXML（v1.207）", err[:200])
+        if rc == 0:
+            _bad = dir_voice_pairs(_xml)
+            check(not _bad, _gname + " 方向记号的声部号有对应音符", str(_bad[:3]))
+            rcv, vout, verr = run(exe, _mid, "--verify")
+            check(rcv == 0 and "方向记号的声部号有对应音符" in vout,
+                  _gname + " --verify 核过方向记号声部", (vout + verr)[-240:])
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

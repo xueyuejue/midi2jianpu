@@ -160,6 +160,29 @@ def voice_staff_errors(meas, where):
     return []
 
 
+def direction_voice_errors(meas, where):
+    """带 <voice>+<staff> 的 <direction>，声部号必须在本小节那行谱上有真音符（v1.207）。
+
+    跨两行谱的声部下行谱会用另一个 voice 号；力度/楔形若仍写上行谱的 v+1，
+    就会在 staff 2 上出现一个没有音符用的 voice，导入器把记号挂到空时间线。
+    """
+    note_vs = set()
+    for node in meas.findall("note"):
+        if node.find("rest") is not None:
+            continue
+        voice = node.findtext("voice") or "1"
+        staff = node.findtext("staff") or "1"
+        note_vs.add((voice, staff))
+    errs = []
+    for d in meas.findall("direction"):
+        v = d.findtext("voice")
+        s = d.findtext("staff")
+        if v and s and (v, s) not in note_vs:
+            errs.append("%s: <direction> 的 voice=%s/staff=%s 在本小节没有对应音符"
+                        "（记号落在空时间线）" % (where, v, s))
+    return errs
+
+
 def structure_errors(xml):
     """严格解析 + 逐小节求和 + 子元素顺序；返回问题列表。"""
     if isinstance(xml, bytes):
@@ -180,6 +203,7 @@ def structure_errors(xml):
             errs, _, _ = measure_errors(meas, div, sig, where)
             out += errs
             out += voice_staff_errors(meas, where)
+            out += direction_voice_errors(meas, where)
             tm = meas.find("./attributes/time")
             if tm is None:
                 tm = meas.find("time")
@@ -477,6 +501,22 @@ def self_test():
                             + '</measure>')) == [],
        "同一 voice 跨小节换谱表是合法记谱")
     ok(structure_errors(doc(four)) == [], "单谱表小节不受 voice/staff 判据影响")
+    # direction 的 voice/staff 必须有对应音符（v1.207）
+    dir_with_note = good_dir + note(480, extra="<staff>1</staff>") * 4
+    ok(structure_errors(doc(dir_with_note)) == [],
+       "direction 的 voice/staff 有对应音符时合法")
+    dir_bad_voice = ('<direction placement="above"><direction-type>'
+                     '<dynamics><p/></dynamics></direction-type>'
+                     '<voice>3</voice><staff>1</staff></direction>')
+    ok(any("空时间线" in x for x in structure_errors(
+        doc(dir_bad_voice + note(480) * 4))),
+       "direction 的 voice 在本小节无音符被抓到")
+    ok(any("空时间线" in x for x in structure_errors(
+        doc(four + "<backup><duration>1920</duration></backup>"
+            + good_dir.replace("<voice>1</voice>", "<voice>3</voice>")
+                         .replace("<staff>1</staff>", "<staff>2</staff>")
+            + note(480, extra="<staff>2</staff>") * 4))),
+       "direction 的 voice 在标注的谱表上无音符被抓到")
 
     # 21~24 HTML 标签配对
     ok(html_errors("<div><span class='x'>a</span></div>") == [],

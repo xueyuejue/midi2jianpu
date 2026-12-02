@@ -5062,6 +5062,43 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
   }
 }
 
+// v1.207.0：带 voice+staff 的 <direction>，声部号必须在本小节那行谱上有音符。
+// 网页走同一份 wasm，必须一起核，否则「网页下载 MusicXML」落在空时间线。
+{
+  const dirVoicePairErrors = (xml) => {
+    const bad = [];
+    for (const part of xml.match(/<part id="[^"]+">[\s\S]*?<\/part>/g) || []) {
+      for (const meas of part.match(/<measure[^>]*>[\s\S]*?<\/measure>/g) || []) {
+        const notes = new Set();
+        for (const body of meas.match(/<note>[\s\S]*?<\/note>/g) || []) {
+          if (/<rest/.test(body)) continue;
+          const v = (body.match(/<voice>(\d+)<\/voice>/) || [])[1] || '1';
+          const s = (body.match(/<staff>(\d+)<\/staff>/) || [])[1] || '1';
+          notes.add(v + '/' + s);
+        }
+        for (const d of meas.match(/<direction[\s\S]*?<\/direction>/g) || []) {
+          const vm = d.match(/<voice>(\d+)<\/voice>/);
+          const sm = d.match(/<staff>(\d+)<\/staff>/);
+          if (vm && sm && !notes.has(vm[1] + '/' + sm[1]))
+            bad.push(`voice ${vm[1]} staff ${sm[1]}`);
+        }
+      }
+    }
+    return bad;
+  };
+  for (const name of ['grand_staff.mid', 'staff_switch.mid']) {
+    const midi = readFileSync(path.join(FIXTURES, name));
+    const c207 = makeCaller(mod);
+    c207.setMidi(midi);
+    const x207 = c207.call('midi2jianpu_musicxml', -1, 1) || '';
+    check(x207.includes('<staves>2</staves>'),
+      `WASM ${name} 仍是双谱表`, x207.slice(0, 200));
+    const bad = dirVoicePairErrors(x207);
+    check(bad.length === 0,
+      `WASM ${name} 方向记号的声部号有对应音符`, bad.slice(0, 3).join(', '));
+  }
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

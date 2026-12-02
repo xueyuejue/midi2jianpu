@@ -922,10 +922,19 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 if (ch < 0) continue;
                 // 单声部保持旧版逐字节输出；多声部才补 <voice> 归属，并让
                 // 每个声部用独立的 wedge number，避免两条楔形抢 number="1"。
-                const std::string voiceTag = (vmax > 1)
-                    ? ("        <voice>" + std::to_string(v + 1) + "</voice>\n")
-                    : std::string();
-                const std::string wedgeNum = std::to_string(v + 1);
+                // v1.207：<voice> 号必须跟记号落的那行谱上「音符实际用的号」
+                // 一致。v1.206 给跨两行谱的声部下行谱另编了 voiceOut2[v]（上行
+                // 谱仍是 v+1），若这里照写 v+1，力度/楔形会挂到上行谱那条空
+                // 时间线上——导入器按 voice 组织音符时，记号与发声的音错开。
+                // 单声部、没跨谱表的声部 voiceOut2[v] == v+1，输出逐字节不变。
+                auto voiceForStaff = [&](int staff) -> int {
+                    return (grand && staff == 2) ? voiceOut2[v] : (v + 1);
+                };
+                auto voiceTagForStaff = [&](int staff) -> std::string {
+                    if (vmax <= 1) return std::string();
+                    return "        <voice>" + std::to_string(voiceForStaff(staff))
+                         + "</voice>\n";
+                };
                 // 大谱表：每条方向记号按自己的拍位找该声部最近的音符，标到
                 // 那颗音所在的谱表；声部在小节之间换谱表时记号不会留在空白谱上。
                 auto staffTagFor = [&](long tick) -> std::string {
@@ -933,12 +942,16 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                     return "        <staff>" + std::to_string(staffAt(bar, v, tick))
                          + "</staff>\n";
                 };
+                auto voiceTagFor = [&](long tick) -> std::string {
+                    return voiceTagForStaff(grand ? staffAt(bar, v, tick) : 1);
+                };
+                const std::string wedgeNum = std::to_string(v + 1);
                 const std::string dyn = expr.dynamicAt(bs, ch);
                 if (!dyn.empty() && dyn != lastDyn[v]) {
                     xml << "      <direction placement=\"above\">\n"
                         << "        <direction-type><dynamics><" << dyn
                         << "/></dynamics></direction-type>\n"
-                        << voiceTag
+                        << voiceTagFor(bs)
                         << staffTagFor(bs)
                         << "        <sound dynamics=\"" << dynamicToMidiVolume(dyn)
                         << "\"/>\n"
@@ -957,7 +970,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                         << "        <direction-type><dynamics><" << m.dynamic
                         << "/></dynamics></direction-type>\n"
                         << "        <offset>" << (m.tick - bs) << "</offset>\n"
-                        << voiceTag
+                        << voiceTagFor(m.tick)
                         << staffTagFor(m.tick)
                         << "        <sound dynamics=\"" << dynamicToMidiVolume(m.dynamic)
                         << "\"/>\n"
@@ -981,7 +994,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                             << "        <direction-type><wedge type=\""
                             << (m.wedge > 0 ? "crescendo" : "diminuendo")
                             << "\" number=\"" << wedgeNum << "\"/></direction-type>\n"
-                            << voiceTag
+                            << voiceTagForStaff(anchor)
                             << (grand ? ("        <staff>" + std::to_string(anchor)
                                          + "</staff>\n") : std::string())
                             << "      </direction>\n";
@@ -992,7 +1005,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                         xml << "      <direction placement=\"above\">\n"
                             << "        <direction-type><wedge type=\"stop\" "
                             << "number=\"" << wedgeNum << "\"/></direction-type>\n"
-                            << voiceTag
+                            << voiceTagForStaff(anchor)
                             << (grand ? ("        <staff>" + std::to_string(anchor)
                                          + "</staff>\n") : std::string())
                             << "      </direction>\n";

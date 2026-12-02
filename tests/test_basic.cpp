@@ -12782,6 +12782,68 @@ int main() {
               "低音谱表的休止也写独立声部号，不与上行谱并线");
     }
 
+    // ---- v1.207 大谱表多声部的方向记号 <voice> 必须跟对下行谱 ----
+    std::cout << "\n测试 MusicXML 大谱表方向记号声部号 (v1.207.0)\n";
+    {
+        auto measureBody = [](const std::string& xml, int num) {
+            const std::string tag = "<measure number=\"" + std::to_string(num) + "\">";
+            const size_t a = xml.find(tag);
+            if (a == std::string::npos) return std::string();
+            const size_t b = xml.find("</measure>", a);
+            return xml.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        };
+        const KeyEstimate kx{0, true};
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Piano";
+        d.channelProgram[0] = 0;
+        NoteEvent n;
+        n.track = 0; n.velocity = 90;
+        // 声部 0（lane 0，ch0）：四分序列跨中音 C，第 2 小节开头就是低音 36。
+        // 这些音互不重叠，全进 lane 0；v1.206 会给它的下行谱另分配 voice 号。
+        n.channel = 0; n.durationTicks = 480;
+        const int seq0[8] = {84, 36, 84, 36, 36, 84, 36, 84};
+        for (int i = 0; i < 8; i++) {
+            n.pitch = seq0[i]; n.startTicks = (long)i * 480;
+            d.notes.push_back(n);
+        }
+        // 声部 1（lane 1，ch1）：一条长音与声部 0 全程交叠，把声部数撑到 2。
+        n.channel = 1; n.pitch = 60; n.startTicks = 0; n.durationTicks = 3840;
+        d.notes.push_back(n);
+        // 力度写在声部 0 的通道 0：第 2 小节开头 tick 1920 落在下行谱。
+        d.dynamics.push_back({0, 60, 0});
+        d.dynamics.push_back({1920, 100, 0});
+
+        const std::string xml = renderMusicXml(d, kx);
+        const std::string m2 = measureBody(xml, 2);
+        check(xml.find("<staves>2</staves>") != std::string::npos,
+              "跨中音 C 的多声部钢琴判成大谱表");
+        check(m2.find("<voice>3</voice>\n        <staff>2</staff>")
+                  != std::string::npos,
+              "力度记号的 voice 号跟随下行谱音符（voice 3 / staff 2）");
+        check(m2.find("<voice>1</voice>\n        <staff>2</staff>")
+                  == std::string::npos,
+              "力度记号不再写上行谱的 voice 1 到下行谱上");
+        check(verifyOutputs("", "", xml).ok(),
+              "修复后的 MusicXML 通过 --verify");
+
+        // 把方向记号的 voice 改回旧口径 v+1，自检必须当场照出来。
+        std::string bad = xml;
+        const std::string from = "<voice>3</voice>\n        <staff>2</staff>";
+        const std::string to = "<voice>1</voice>\n        <staff>2</staff>";
+        size_t p = bad.find(from);
+        if (p != std::string::npos) bad.replace(p, from.size(), to);
+        const VerifyReport r = verifyOutputs("", "", bad);
+        check(!r.ok(), "旧写法（记号 voice 落在空时间线）被自检判红");
+        bool hit = false;
+        for (const auto& it : r.issues)
+            if (it.what.find("记号落在空时间线上") != std::string::npos)
+                hit = true;
+        check(hit, "自检明确指出方向记号的声部号没有对应音符");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

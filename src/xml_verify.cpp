@@ -245,6 +245,57 @@ void auditConformance(const std::string& xml, std::vector<VerifyIssue>& issues) 
             "有 " + num(badVoiceStaff) + " 处 <voice> 在同一小节里同时写在两行谱上"
             "（如 " + voiceSample + "）：<backup> 退回后两条时间线共用一个声部号，"
             "按 voice 组织音符的导入器会把左右手并成一条");
+
+    // 4) 同一条 <direction> 的 <voice> 与 <staff> 必须配套：它标的声部号
+    //    要在那行谱上真有音符。v1.206 给跨两行谱的声部下行谱另编了 voice 号，
+    //    v1.207 之前力度/楔形仍写上行谱的 v+1，于是在 staff 2 上出现一个
+    //    「没有任何音符使用」的 voice —— 导入器按 voice 组织时记号落在空
+    //    时间线上，实际发声的声部反而看不到力度。
+    int badDirVoice = 0;
+    std::string dirSample;
+    for (const Part& part : splitParts(xml)) {
+        for (const Measure& ms : part.measures) {
+            // 先收集本小节每个 (voice, staff) 组合上是否有真音符。
+            std::vector<std::pair<long, long>> noteVS;
+            size_t np = ms.bodyBegin;
+            while ((np = xml.find("<note>", np)) != kNpos && np < ms.bodyEnd) {
+                const size_t ne = xml.find("</note>", np);
+                if (ne == kNpos || ne > ms.bodyEnd) break;
+                if (xml.find("<rest", np) == kNpos || xml.find("<rest", np) > ne) {
+                    const long voice = tagLong(xml, "<voice>", "</voice>", np, ne);
+                    const long st0 = tagLong(xml, "<staff>", "</staff>", np, ne);
+                    const long st = st0 > 0 ? st0 : 1;
+                    if (voice > 0) noteVS.emplace_back(voice, st);
+                }
+                np = ne + litLen("</note>");
+            }
+            // 再看每条带 voice+staff 的方向记号，它的 (voice, staff) 必须出现。
+            size_t dp = ms.bodyBegin;
+            while ((dp = xml.find("<direction", dp)) != kNpos && dp < ms.bodyEnd) {
+                const size_t de = xml.find("</direction>", dp);
+                if (de == kNpos || de > ms.bodyEnd) break;
+                const long voice = tagLong(xml, "<voice>", "</voice>", dp, de);
+                const long st0 = tagLong(xml, "<staff>", "</staff>", dp, de);
+                if (voice > 0 && st0 > 0) {
+                    bool found = false;
+                    for (const auto& e : noteVS)
+                        if (e.first == voice && e.second == st0) { found = true; break; }
+                    if (!found) {
+                        ++badDirVoice;
+                        if (dirSample.empty())
+                            dirSample = "P" + part.id + " 第" + ms.number
+                                      + "小节 voice=" + num(voice) + "/staff=" + num(st0);
+                    }
+                }
+                dp = de + litLen("</direction>");
+            }
+        }
+    }
+    if (badDirVoice > 0)
+        add(issues, "MusicXML 方向记号声部",
+            "有 " + num(badDirVoice) + " 处 <direction> 的 <voice>/<staff> 组合"
+            "在本小节没有对应的音符（如 " + dirSample + "）：记号落在空时间线上，"
+            "导入器按 voice 组织时力度/楔形与发声的声部错开");
 }
 
 void auditMeasure(const std::string& xml, const std::string& pid,
@@ -589,7 +640,7 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         // 这条是 v1.204 新收进来的：<octave> 的取值区间与 <lyric> 的内容模型
         // 都由 XSD 定死，越界就是「整份文件非法」，不是排版好不好看的问题。
         out += "，<octave> 在 0~9 内、<lyric> 的写法合法、"
-               "同一 <voice> 不跨两行谱";
+               "同一 <voice> 不跨两行谱、方向记号的声部号有对应音符";
         return out;
     }
     std::string out = pfx + "输出自检发现 " + num((long long)r.issues.size())
