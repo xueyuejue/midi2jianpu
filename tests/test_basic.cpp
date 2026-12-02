@@ -12697,6 +12697,91 @@ int main() {
         }
     }
 
+    std::cout << "\n测试 MusicXML 大谱表声部号跨谱表冲突 (v1.206.0)\n";
+    {
+        auto countSub = [](const std::string& s, const std::string& needle) {
+            size_t n = 0, pos = 0;
+            while ((pos = s.find(needle, pos)) != std::string::npos) {
+                n++; pos += needle.size();
+            }
+            return n;
+        };
+        const KeyEstimate key{0, true};
+
+        // 单声部钢琴，音高在 C2/C6 之间来回跳：同一原始 voice 同时落在
+        // 上下两行谱。旧版两行都写 <voice>1</voice>，backup 回退后两条
+        // 时间线共用一个声部号；现在下行谱换独立号。
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Piano";
+        d.channelProgram[0] = 0;
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 90; n.durationTicks = 480;
+        const int pitches[4] = {72, 36, 84, 48};
+        for (int i = 0; i < 4; i++) {
+            n.pitch = pitches[i]; n.startTicks = (long)i * 480;
+            d.notes.push_back(n);
+        }
+        const std::string xml = renderMusicXml(d, key);
+        check(xml.find("<staves>2</staves>") != std::string::npos,
+              "跨中音 C 的宽音域钢琴判成大谱表");
+        check(countSub(xml, "<voice>2</voice><type>quarter</type><staff>2</staff>") == 4,
+              "下行谱的四个音都写 <voice>2</voice>");
+        check(countSub(xml, "<voice>1</voice><type>quarter</type><staff>1</staff>") == 4,
+              "上行谱仍写 <voice>1</voice>（含休止）");
+        check(xml.find("<voice>1</voice><type>quarter</type><staff>2</staff>")
+                  == std::string::npos,
+              "上行谱的声部号不再串到下行谱");
+        check(verifyOutputs("", "", xml).ok(), "修复后的 MusicXML 通过 --verify");
+
+        // 把下行谱的号改回 1，自检必须当场照出来——判据是从生成好的
+        // 文本重扫，而不是复用 writer 的中间量。
+        std::string bad = xml;
+        const std::string from = "<voice>2</voice><type>quarter</type><staff>2</staff>";
+        const std::string to = "<voice>1</voice><type>quarter</type><staff>2</staff>";
+        size_t p = 0;
+        while ((p = bad.find(from, p)) != std::string::npos) {
+            bad.replace(p, from.size(), to); p += to.size();
+        }
+        const VerifyReport r = verifyOutputs("", "", bad);
+        check(!r.ok(), "旧写法（两行谱同用 voice 1）被自检判红");
+        bool hit = false;
+        for (const auto& it : r.issues)
+            if (it.what.find("同一小节里同时写在两行谱上") != std::string::npos)
+                hit = true;
+        check(hit, "自检明确指出 voice 同时写在两行谱上");
+
+        // 单谱表不受影响：非键盘音色即使音域宽也保持单 voice。
+        MidiData v = d;
+        v.trackNames[0] = "Violin"; v.channelProgram[0] = 40;
+        const std::string vx = renderMusicXml(v, key);
+        check(vx.find("<staves>") == std::string::npos
+              && vx.find("<staff>") == std::string::npos,
+              "非键盘音色不排大谱表、不引入 voice 2");
+        check(vx.find("<voice>2</voice>") == std::string::npos,
+              "单谱表输出不出现额外的声部号");
+
+        // 小节内休止也要按谱表沿用各自的声部号：低音谱表那段空白不能
+        // 写成 voice 1，否则又和上行谱的时间线并成一条。
+        MidiData e = d;
+        e.notes.clear();
+        n.pitch = 84; n.startTicks = 0; n.durationTicks = 480;
+        e.notes.push_back(n);
+        n.pitch = 36; n.startTicks = 480; n.durationTicks = 480;
+        e.notes.push_back(n);
+        // 第 4 小节留一颗音，第 2/3 小节就会由「补齐中间空小节」补成整小节休止。
+        n.pitch = 84; n.startTicks = 3840; n.durationTicks = 480;
+        e.notes.push_back(n);
+        const std::string ex = renderMusicXml(e, key);
+        check(ex.find("<voice>2</voice><type>quarter</type><staff>2</staff>")
+                  != std::string::npos
+              && ex.find("<voice>1</voice><type>quarter</type><staff>2</staff>")
+                     == std::string::npos,
+              "低音谱表的休止也写独立声部号，不与上行谱并线");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

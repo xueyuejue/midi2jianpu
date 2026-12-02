@@ -206,6 +206,45 @@ void auditConformance(const std::string& xml, std::vector<VerifyIssue>& issues) 
             "有 " + num(badLyric) + " 个 <lyric> 只写了 <syllabic> 没有 <text>："
             "XSD 只允许「extend 独占」或「text 打头」，这个组合不在任何分支里，"
             "严格校验的导入器会拒收整份文件");
+
+    // 3) XSD 不禁止、但语义上不能成立：同一个 <voice> 在同一小节里同时
+    //    出现在两行谱上。大谱表按音高把一条轨拆成上下两行、中间用 <backup>
+    //    退回小节开头；若两行都写 <voice>1</voice>，按 voice 组织音符的
+    //    导入器会把左右手并成一条声部，谱面从左到右全乱。
+    int badVoiceStaff = 0;
+    std::string voiceSample;
+    for (const Part& part : splitParts(xml)) {
+        for (const Measure& ms : part.measures) {
+            std::vector<std::pair<long, long>> seen;  // voice -> staff
+            size_t np = ms.bodyBegin;
+            while ((np = xml.find("<note>", np)) != kNpos && np < ms.bodyEnd) {
+                const size_t ne = xml.find("</note>", np);
+                if (ne == kNpos || ne > ms.bodyEnd) break;
+                const long voice = tagLong(xml, "<voice>", "</voice>", np, ne);
+                if (voice > 0) {
+                    const long st0 = tagLong(xml, "<staff>", "</staff>", np, ne);
+                    const long st = st0 > 0 ? st0 : 1;
+                    bool clash = false;
+                    for (const auto& e : seen)
+                        if (e.first == voice && e.second != st) { clash = true; break; }
+                    if (clash) {
+                        ++badVoiceStaff;
+                        if (voiceSample.empty())
+                            voiceSample = "P" + part.id + " 第" + ms.number
+                                        + "小节 voice=" + num(voice);
+                    } else {
+                        seen.emplace_back(voice, st);
+                    }
+                }
+                np = ne + litLen("</note>");
+            }
+        }
+    }
+    if (badVoiceStaff > 0)
+        add(issues, "MusicXML 声部",
+            "有 " + num(badVoiceStaff) + " 处 <voice> 在同一小节里同时写在两行谱上"
+            "（如 " + voiceSample + "）：<backup> 退回后两条时间线共用一个声部号，"
+            "按 voice 组织音符的导入器会把左右手并成一条");
 }
 
 void auditMeasure(const std::string& xml, const std::string& pid,
@@ -549,7 +588,8 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         out += "、尾节均为整小节休止";
         // 这条是 v1.204 新收进来的：<octave> 的取值区间与 <lyric> 的内容模型
         // 都由 XSD 定死，越界就是「整份文件非法」，不是排版好不好看的问题。
-        out += "，<octave> 在 0~9 内、<lyric> 的写法合法";
+        out += "，<octave> 在 0~9 内、<lyric> 的写法合法、"
+               "同一 <voice> 不跨两行谱";
         return out;
     }
     std::string out = pfx + "输出自检发现 " + num((long long)r.issues.size())

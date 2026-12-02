@@ -5029,6 +5029,39 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
     'WASM 谱面页眉：与文件面板同口径', html205.slice(0, 300));
 }
 
+// v1.206.0：大谱表两行谱不能共用同一个 <voice>。CLI 修了 writer，
+// 网页走同一份 wasm，必须一起核，否则「网页下载 MusicXML」还是旧的坏谱。
+{
+  const voiceStaffClash = (xml) => {
+    const bad = [];
+    for (const part of xml.match(/<part id="[^"]+">[\s\S]*?<\/part>/g) || []) {
+      for (const meas of part.match(/<measure[^>]*>[\s\S]*?<\/measure>/g) || []) {
+        const seen = new Map();
+        for (const body of meas.match(/<note>[\s\S]*?<\/note>/g) || []) {
+          const v = (body.match(/<voice>(\d+)<\/voice>/) || [])[1] || '1';
+          const s = (body.match(/<staff>(\d+)<\/staff>/) || [])[1] || '1';
+          if (seen.has(v) && seen.get(v) !== s) bad.push(`voice ${v} staff ${seen.get(v)}/${s}`);
+          seen.set(v, s);
+        }
+      }
+    }
+    return bad;
+  };
+  for (const name of ['grand_staff.mid', 'staff_switch.mid']) {
+    const midi = readFileSync(path.join(FIXTURES, name));
+    const c206 = makeCaller(mod);
+    c206.setMidi(midi);
+    const x206 = c206.call('midi2jianpu_musicxml', -1, 1) || '';
+    check(x206.includes('<staves>2</staves>') && x206.includes('<backup>'),
+      `WASM ${name} 仍是双谱表`, x206.slice(0, 200));
+    const clash = voiceStaffClash(x206);
+    check(clash.length === 0,
+      `WASM ${name} 同一 voice 不跨两行谱`, clash.slice(0, 3).join(', '));
+    check(x206.includes('<voice>2</voice>'),
+      `WASM ${name} 下行谱已换成独立声部号`, x206.slice(0, 300));
+  }
+}
+
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

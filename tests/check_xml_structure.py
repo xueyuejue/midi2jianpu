@@ -142,6 +142,24 @@ def measure_errors(meas, div, sig, where):
     return out, want, lines
 
 
+def voice_staff_errors(meas, where):
+    """同一小节里同一个 <voice> 不能同时占两行谱（v1.206）。
+
+    <backup> 退回小节开头后，写作「另一行谱」的那条时间线必须换一个
+    voice 号；否则按 voice 组织音符的导入器会把左右手并成一条声部。
+    XSD 管不到这层语义，只能在这里按已知写法核对。
+    """
+    seen = {}
+    for node in meas.findall("note"):
+        voice = node.findtext("voice") or "1"
+        staff = node.findtext("staff") or "1"
+        if voice in seen and seen[voice] != staff:
+            return ["%s: <voice>%s</voice> 同时写在 staff %s 与 %s（backup 后没换号）"
+                    % (where, voice, seen[voice], staff)]
+        seen[voice] = staff
+    return []
+
+
 def structure_errors(xml):
     """严格解析 + 逐小节求和 + 子元素顺序；返回问题列表。"""
     if isinstance(xml, bytes):
@@ -161,6 +179,7 @@ def structure_errors(xml):
             where = "P%d 第%d小节" % (pi, mi)
             errs, _, _ = measure_errors(meas, div, sig, where)
             out += errs
+            out += voice_staff_errors(meas, where)
             tm = meas.find("./attributes/time")
             if tm is None:
                 tm = meas.find("time")
@@ -442,7 +461,24 @@ def self_test():
         "</attributes>"))),
        "attributes 里 divisions 排在 time 之后被抓到")
 
-    # 17~20 HTML 标签配对
+    # 17~20 voice / staff 语义（XSD 管不到，但左右手并成一条就全乱）
+    two_staves = (four + "<backup><duration>1920</duration></backup>"
+                  + note(480, extra="<staff>2</staff>") * 4)
+    ok(any("backup 后没换号" in x for x in structure_errors(doc(two_staves))),
+       "同一小节 voice 1 同时写在两行谱被抓到")
+    def note_v2(dur=480):
+        return note(dur).replace("<voice>1</voice>", "<voice>2</voice>") \
+                        .replace("</note>", "<staff>2</staff></note>")
+    ok(structure_errors(doc(four + "<backup><duration>1920</duration></backup>"
+                            + note_v2() * 4)) == [],
+       "下行谱换成 voice 2 后合法")
+    ok(structure_errors(doc(four, extra_part='<measure number="2">'
+                            + note_v2() * 4
+                            + '</measure>')) == [],
+       "同一 voice 跨小节换谱表是合法记谱")
+    ok(structure_errors(doc(four)) == [], "单谱表小节不受 voice/staff 判据影响")
+
+    # 21~24 HTML 标签配对
     ok(html_errors("<div><span class='x'>a</span></div>") == [],
        "正常嵌套 HTML 合法")
     ok(html_errors("<div><span>a</div>") != [], "未闭合 <span> 被抓到")

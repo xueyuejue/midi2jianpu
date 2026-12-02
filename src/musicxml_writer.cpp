@@ -186,7 +186,8 @@ struct Segment {
     int bar = 0;           // 所属小节（从 0 计）
     int pitch = 0;
     int channel = 0;       // 演奏法按 (tick, channel) 查，不能只按 tick
-    int voice = 0;         // 同轨复调的声部号（0 = 最高声部），写出时 +1 成 <voice>
+    int voice = 0;         // 同轨复调的声部号（0 = 最高声部），业务逻辑仍按它分组
+    int outVoice = 0;      // 写进 <voice> 的号：大谱表下同一声部跨两行谱时要另编号
     bool triplet = false;  // 属于三连音组，需要 <time-modification>
     bool tieStart = false; // 后面还有延续段 -> <tie type="start"/>
     bool tieEnd = false;   // 前面有被切开的段 -> <tie type="stop"/>
@@ -469,11 +470,30 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
         // 每个 <voice> 归属哪个谱表：取该声部音符的多数音高侧（≥中音 C 在高音
         // 谱表 = 1，否则低音谱表 = 2）。大谱表下演奏记号要按此标 <staff>。
         std::vector<int> voiceStaff(voiceCount, 1);
-        for (int v = 0; v < voiceCount; ++v) {
-            int lo = 0, hi = 0;
-            for (const auto& n : voiceNotes[v])
-                (n.pitch < 60 ? lo : hi)++;
-            voiceStaff[v] = (lo >= hi) ? 2 : 1;
+        // v1.206：大谱表按音高把同一原始声部拆到上下两行谱，但 <voice> 号
+        // 一直沿用 v+1。backup 回退后两行谱的时间线共用同一个号，导入器按
+        // voice 组织音符时会把左右手并成一条声部（grand_staff / staff_switch
+        // 的真实样本里同一小节里两条 staff 都写 <voice>1</voice>）。只给
+        // 「确实同时落在两行谱」的声部的下行谱另分配未占用的号；单谱表、
+        // 原本已逐声部分开的素材输出逐字节不变。
+        std::vector<int> voiceOut2(voiceCount);
+        for (int v = 0; v < voiceCount; ++v) voiceOut2[v] = v + 1;
+        if (grand) {
+            int nextVoice = voiceCount + 1;
+            for (int v = 0; v < voiceCount; ++v) {
+                int lo = 0, hi = 0;
+                for (const auto& n : voiceNotes[v])
+                    (n.pitch < 60 ? lo : hi)++;
+                voiceStaff[v] = (lo >= hi) ? 2 : 1;
+                if (lo > 0 && hi > 0) voiceOut2[v] = nextVoice++;
+            }
+        } else {
+            for (int v = 0; v < voiceCount; ++v) {
+                int lo = 0, hi = 0;
+                for (const auto& n : voiceNotes[v])
+                    (n.pitch < 60 ? lo : hi)++;
+                voiceStaff[v] = (lo >= hi) ? 2 : 1;
+            }
         }
         std::vector<std::string> lastDyn(voiceCount);
         // 一条楔形（crescendo / diminuendo → stop）的起止必须落同一谱表：
@@ -541,6 +561,8 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 s.voice = (i < voiceOf.size()) ? voiceOf[i] : 0;
                 // 大谱表：按音高分流到上下两行谱（中音 C 及以下进低音谱表）。
                 s.staff = grand ? ((n.pitch < 60) ? 2 : 1) : 1;
+                s.outVoice = (grand && s.staff == 2)
+                           ? voiceOut2[s.voice] : s.voice + 1;
                 s.triplet = (i < triplets.size()) ? triplets[i] : false;
                 s.tieEnd = !firstPart;      // 前面被切过
                 s.tieStart = (segEnd < end); // 后面还有
@@ -681,10 +703,11 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
         long writtenUpTo = 0;   // 当前小节内已写到的绝对 tick
         long lastSegStart = -1; // 识别同拍和弦
         long lastSegDur = -1;   // 和弦成员必须同拍且同值才是真和弦
-        int curVoice = -1;      // 当前正在写的声部
+        int curVoice = -1;      // 当前正在写的声部（0 基，业务口径）
+        int curOutVoice = -1;   // 当前写进 <voice> 的号（大谱表下可能与 curVoice+1 不同）
         int curStaff = -1;      // 当前正在写的谱表（大谱表下 1=上行 2=下行）
 
-        auto emitRest = [&](long from, long to, int voice) {
+        auto emitRest = [&](long from, long to, int outVoice) {
             if (to <= from) return;
             const long len = to - from;
             const std::vector<RestPart> parts = splitRestDuration(len, division);
@@ -698,14 +721,14 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 // 当场打架。MusicXML 的 <type> 本来就是可选的：表达不了就
                 // 不写，只留 duration 推进，时间轴仍然准确。
                 xml << "      <note><rest/><duration>" << len
-                    << "</duration><voice>" << (voice + 1) << "</voice>";
+                    << "</duration><voice>" << outVoice << "</voice>";
                 if (grand && curStaff >= 1) xml << "<staff>" << curStaff << "</staff>";
                 xml << "</note>\n";
                 return;
             }
             for (const auto& p : parts) {
                 xml << "      <note><rest/><duration>" << p.ticks
-                    << "</duration><voice>" << (voice + 1) << "</voice><type>" << p.type << "</type>";
+                    << "</duration><voice>" << outVoice << "</voice><type>" << p.type << "</type>";
                 if (p.dotted) xml << "<dot/>";
                 // 大谱表：休止也要标到对应谱表，否则落到上行谱与音符错位。
                 if (grand && curStaff >= 1) xml << "<staff>" << curStaff << "</staff>";
@@ -1014,6 +1037,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             }
             writtenUpTo = grid.barStart(bar);
             curVoice = -1;
+            curOutVoice = -1;
             curStaff = -1;
             lastSegStart = -1;
             lastSegDur = -1;
@@ -1030,14 +1054,14 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 while (pendingIdx < pendingChords.size()) {
                     const ChordMark& cm = *pendingChords[pendingIdx++];
                     if (writtenUpTo < cm.startTick) {
-                        emitRest(writtenUpTo, cm.startTick, curVoice);
+                        emitRest(writtenUpTo, cm.startTick, curOutVoice);
                         writtenUpTo = cm.startTick;
                     }
                     emitHarmonyXml(xml, cm, prefersFlats(keys.at(cm.startTick)));
                 }
             }
             if (curVoice >= 0 && writtenUpTo < barEndTick)
-                emitRest(writtenUpTo, barEndTick, curVoice);
+                emitRest(writtenUpTo, barEndTick, curOutVoice);
         };
 
         auto closeMeasure = [&]() {
@@ -1049,6 +1073,11 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
         // 退回谱表开头）。前导空小节、中间空小节、结尾补齐的尾节共用这一份——
         // 三处必须是同一种写法，否则「空小节」在谱面上会长得不一样。
         auto emitEmptyMeasure = [&](long b) {
+            // 整小节休止在上下两行谱各写一条；下行谱不能沿用 voice 1，
+            // 否则 backup 回退后两行谱共用一个 voice，与相邻小节的双谱表
+            // 声部口径不一致（grand_staff.mid 第 2 小节就是这样被判重叠的）。
+            // voice 0 本来跨两行谱时下行谱已有专用号，直接用它；否则取 2。
+            const int restVoice2 = (voiceOut2[0] > 1) ? voiceOut2[0] : 2;
             xml << "    <measure number=\"" << grid.measureNumber(b) << "\"";
             // 弱起小节在别的声部里是空小节，同样要标 implicit，否则各声部的
             // 小节号与 MuseScore 的编号对不上；被 0x58 截短的空小节同理
@@ -1081,8 +1110,8 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                     << "      <backup><duration>" << grid.barSpan(b)
                     << "</duration></backup>\n"
                     << "      <note><rest measure=\"yes\"/><duration>"
-                    << grid.barSpan(b) << "</duration><voice>1</voice>"
-                    << "<type>whole</type><staff>2</staff></note>\n";
+                    << grid.barSpan(b)                     << "</duration><voice>" << restVoice2
+                    << "</voice><type>whole</type><staff>2</staff></note>\n";
             } else {
                 xml << "      <note><rest measure=\"yes\"/><duration>"
                     << grid.barSpan(b) << "</duration><voice>1</voice>"
@@ -1117,6 +1146,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 xml << "      <backup><duration>" << grid.barSpan(curBar)
                     << "</duration></backup>\n";
                 curVoice = -1;
+                curOutVoice = -1;
                 writtenUpTo = grid.barStart(curBar);
                 lastSegStart = -1;
                 lastSegDur = -1;
@@ -1134,6 +1164,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                         << "</duration></backup>\n";
                 }
                 curVoice = seg.voice;
+                curOutVoice = seg.outVoice;
                 writtenUpTo = grid.barStart(curBar);
                 lastSegStart = -1;
                 lastSegDur = -1;
@@ -1144,7 +1175,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             // 那是两个声部，分声部之后本就不会走到这里。
             bool isChordMember = (seg.start == lastSegStart && seg.dur == lastSegDur);
             if (!isChordMember && seg.start > writtenUpTo)
-                emitRest(writtenUpTo, seg.start, curVoice);
+                emitRest(writtenUpTo, seg.start, curOutVoice);
 
             // 和弦符号按音头位置插入：此刻文档已推进到 seg.start，写在这里
             // 就正好落在该拍上方。只在最高声部写一次。
@@ -1217,7 +1248,8 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                         << "<pitch><step>" << gstep << "</step>";
                     if (galter != 0) xml << "<alter>" << galter << "</alter>";
                     xml << "<octave>" << goct << "</octave></pitch>"
-                        << "<voice>1</voice><type>eighth</type>";
+                        << "<voice>" << seg.outVoice
+                        << "</voice><type>eighth</type>";
                     if (grand) xml << "<staff>" << seg.staff << "</staff>";
                     xml << "</note>\n";
                 }
@@ -1231,7 +1263,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 << "<duration>" << seg.dur << "</duration>";
             if (seg.tieEnd)   xml << "<tie type=\"stop\"/>";
             if (seg.tieStart) xml << "<tie type=\"start\"/>";
-            xml << "<voice>" << (seg.voice + 1) << "</voice><type>" << ntype << "</type>";
+            xml << "<voice>" << seg.outVoice << "</voice><type>" << ntype << "</type>";
             if (ndot) xml << "<dot/>";
             if (seg.triplet) {
                 xml << "<time-modification>"

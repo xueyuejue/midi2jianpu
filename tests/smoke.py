@@ -7305,6 +7305,53 @@ def main():
     check("源文件约 513." not in out, "整小节不加小数点", out[:300])
 
 
+    group("[177] v1.206.0 大谱表同一个 voice 不许同时写在两行谱上")
+    # 键盘大谱表按音高把一条轨拆到上下两行，中间用 <backup> 退回小节开头。
+    # 旧版两行都写 <voice>1</voice>，按 voice 组织音符的导入器会把左右手
+    # 并成一条声部；现在下行谱另分配未占用的号，整小节休止也一样。
+    def voice_staff_pairs(path):
+        root = ET.parse(path).getroot()
+        bad = []
+        for pi, part in enumerate(root.findall("part"), 1):
+            for measure in part.findall("measure"):
+                seen = {}
+                for note in measure.findall("note"):
+                    v = note.findtext("voice") or "1"
+                    s = note.findtext("staff") or "1"
+                    if v in seen and seen[v] != s:
+                        bad.append("P%d m%s voice=%s staff=%s/%s"
+                                   % (pi, measure.get("number"), v, seen[v], s))
+                    seen[v] = s
+        return bad
+
+    for _gname in ("grand_staff.mid", "staff_switch.mid"):
+        _mid = os.path.join(FIXTURES, _gname)
+        _xml = os.path.join(tmp, _gname + ".v206.xml")
+        rc, out, err = run(exe, _mid, "--musicxml", _xml)
+        check(rc == 0, _gname + " 导出 MusicXML", err[:200])
+        if rc == 0:
+            _bad = voice_staff_pairs(_xml)
+            check(not _bad, _gname + " 同一小节里每个 voice 只落一行谱", str(_bad[:3]))
+            _text = open(_xml, encoding="utf-8").read()
+            check("<staves>2</staves>" in _text and "<backup>" in _text,
+                  _gname + " 仍是大谱表且用 backup 切游标")
+            check("<voice>2</voice><staff>2</staff>" in _text or
+                  "<voice>2</voice><type>" in _text,
+                  _gname + " 下行谱已换成独立声部号")
+            rcv, vout, verr = run(exe, _mid, "--verify")
+            check(rcv == 0 and "同一 <voice> 不跨两行谱" in vout,
+                  _gname + " --verify 核过声部号", (vout + verr)[-240:])
+
+    # 单谱表素材不受影响：不引入 <staff>，也不冒出新 voice。
+    plain = os.path.join(tmp, "plain.v206.xml")
+    rc, _, err = run(exe, os.path.join(FIXTURES, "sample.mid"),
+                     "--musicxml", plain)
+    check(rc == 0, "sample.mid 导出 MusicXML", err[:200])
+    if rc == 0:
+        ptext = open(plain, encoding="utf-8").read()
+        check("<staff>" not in ptext and "<voice>2</voice>" not in ptext,
+              "单谱表素材不引入声部号变化")
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")
