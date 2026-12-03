@@ -313,6 +313,15 @@ int main(int argc, char** argv) {
             if (!parseBeats(argv[++i], pickupBeats)) {
                 std::cerr << "错误: --pickup 需要正数（单位：拍，如 1 / 1.5）\n"; return 1;
             }
+            // 两条失败成因分开报：负数/非数字是「写错了」，超过上界是「这不是
+            // 弱起」。合成一句会让 1e19 拿到「需要正数」的提示，等于说它没写正。
+            // 上界与网页同源（m2j::kMaxPickupBeats，见 notation.hpp）：以前这侧
+            // 只有下界，--pickup 1e19 会一路走到 formatBeatCount() 的 llround()。
+            if (pickupBeats > m2j::kMaxPickupBeats) {
+                std::cerr << "错误: --pickup 拍数过大（最多 "
+                          << (int)m2j::kMaxPickupBeats
+                          << " 拍，收到 \"" << argv[i] << "\"）\n"; return 1;
+            }
         }
         else if (a == "--track" && i + 1 < argc) {
             if (!parseInt(argv[++i], trackFilter)) {

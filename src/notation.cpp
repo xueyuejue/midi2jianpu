@@ -1397,6 +1397,20 @@ long detectPickupTicks(const MidiData& data) {
 // check_bar_beats.py 把页眉这个数当作首小节期望拍数，写错会连带把守护脚本
 // 判歪，所以这里不只是文案。
 static std::string formatBeatCount(double beats) {
+    // 超大值不许送进 llround()（v1.214.0）：超出 long long 表示范围是未定义
+    // 行为，实测 1e19 折回 0、9223372036854775807 折回 -9223372036854775808，
+    // 报错文案于是印成「弱起 0 拍不小于整小节 4 拍」与「弱起 -9223372036854775808
+    // 拍不小于整小节 4 拍」——同一句话里的两个数字互相打脸。
+    // 阈值取 9.0e18（< LLONG_MAX 9.223e18，留一位余量）。这类值只有报错文案
+    // 会碰到（合法弱起受 tick 与拍号分子限制，量级在几十以内），如实按定点
+    // 整数打印即可：不追求好看，只求不自相矛盾。
+    if (std::fabs(beats) >= 9.0e18) {
+        std::ostringstream os;
+        os.setf(std::ios::fixed);
+        os.precision(0);
+        os << beats;
+        return os.str();
+    }
     if (std::fabs(beats - std::round(beats)) < 1e-6)
         return std::to_string((long long)std::llround(beats));
     static const int precs[] = {2, 4, 6};
@@ -1416,6 +1430,7 @@ static std::string formatBeatCount(double beats) {
         return s;
     }
     // 到不了：tick 至少 1，拍长最大也就几千，两位小数已能写非零值。
+    // 上面已把超出 long long 的量提前打印掉了，这里的 llround() 一定安全。
     return std::to_string((long long)std::llround(beats));
 }
 

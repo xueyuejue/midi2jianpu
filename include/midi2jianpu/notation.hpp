@@ -17,6 +17,14 @@ struct LyricLine;  // 定义在下方歌词入口处；formatJianpu 只需指针
 // 取 99 而不是 0，因为 0 是 C 大调这个合法值。
 constexpr int kFifthsAuto = 99;
 
+// 弱起拍数的合法上界（v1.214.0）：合法拍号的分子最多 32 拍（midifile.cpp 的
+// 0x58 只收 1..32 的拍号），弱起还必须短于小节，64 已是一倍余量。
+// CLI 的 --pickup 与网页的 midi2jianpu_set_pickup() 共用这一个常量——两处各写
+// 一个字面量就一定会漂，而它们必须同域：网页自 v1.166 起就按 64 拦，CLI 却
+// 只有下界，于是 --pickup 1e19 一路走到 formatBeatCount() 的 llround()，溢出后
+// 报出「弱起 0 拍不小于整小节 4 拍」。
+constexpr double kMaxPickupBeats = 64.0;
+
 // 调性识别结果
 struct KeyEstimate {
     int tonicPitchClass = 0;  // 0=C ... 11=B；越界值按模 12 归一（v1.199）

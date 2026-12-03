@@ -837,6 +837,44 @@ int main() {
               "越界被拒时不留半设置的 tick（保留上一次的值）");
         check(applyPickupOption(pd, 2, false).empty() && pd.pickupTicks == 960,
               "手动 2 拍换算成 960 tick（4/4、480 division）");
+
+        // 超大拍数（v1.214.0）：formatBeatCount() 对大值做 std::llround()，
+        // 超出 long long 表示范围是未定义行为。实测 1e19 折回 0、
+        // 9223372036854775807 折回 -9223372036854775808，报错文案于是写成
+        // 「弱起 0 拍不小于整小节 4 拍」与「弱起 -9223372036854775808 拍…」——
+        // 同一句话里拿 0 和负数去说「不小于」，比不报还糟。
+        // 断言按**数值**比较（报出的量必须真的大于整小节 4 拍），不比字符串：
+        // 「10000000000000000000」与「0」都是合法数字串，只有比较大小才分得清。
+        auto reportedBeats = [](const std::string& msg) -> double {
+            const std::string tag = "弱起 ";
+            size_t p = msg.find(tag);
+            if (p == std::string::npos) return -1.0;
+            p += tag.size();
+            size_t q = msg.find(" 拍", p);
+            if (q == std::string::npos || q <= p) return -1.0;
+            try {
+                return std::stod(msg.substr(p, q - p));
+            } catch (...) {
+                return -1.0;
+            }
+        };
+        const double hugeBeats[] = {1e19, 9.3e18, 9223372036854775807.0, 1e300};
+        for (double huge : hugeBeats) {
+            const std::string msg = pickupArgError(huge, s44);
+            const double shown = reportedBeats(msg);
+            check(msg.find("不小于整小节") != std::string::npos && shown > 4.0,
+                  "超大拍数报出的量必须真的大于整小节，实际: " + msg);
+            // 绕过 parseBeats 的调用方（网页 / 未来的 API）也得先过这里，
+            // 不许留下半设置的 tick。
+            MidiData hd;
+            hd.division = 480;
+            hd.timeSig = s44;
+            hd.pickupTicks = -1;
+            check(!applyPickupOption(hd, huge, false).empty() && hd.pickupTicks == -1,
+                  "超大拍数被拒后不留半设置的 tick");
+        }
+        // 边界：合法的最大值（4/4 内 3.999 拍）不受这次上界影响。
+        check(pickupArgError(3.999, s44).empty(), "3.999 拍仍合法（上界没误伤）");
     }
 
     {

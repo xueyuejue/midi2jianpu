@@ -19,11 +19,22 @@ WASM 冒烟组数过去刻意不核：README 里「N 组 WASM 冒烟」出现三
 彼此一致」这一条；WASM 组数本身仍没有静态可数的锚点（wasm_smoke.mjs 没有
 group() 语法），所以只说核了两处一致，不说核到了产物。
 
+v1.214.0 又补了三类同样会漂、而此前完全没人看的数字：
+
+  * README「贡献」段 14 行命令后面的「全部 N 份素材」——ci.yml 那半早已是
+    130，这半一直写着 118；
+  * 各守卫脚本的自测项数：README 能力清单写 38、命令清单写 41、ci.yml 步骤名
+    写 34，而 check_xml_structure.py 实跑就是 41（三处各写一遍，加一条自测
+    要改三处，谁都不会记得）。现在直接跑 `--self-test` 取实际项数来对；
+  * 跑不出项数的脚本（check_html_hints 只说「…全过」）进「未核」并点名，
+    不许当成通过。
+
 用法：
   python tests/check_doc_counts.py                 # 全量核对（有产物则连同单测数一起核）
   python tests/check_doc_counts.py --self-test     # 纯逻辑自测
   python tests/check_doc_counts.py --exe PATH      # 指定单元测试可执行文件
   python tests/check_doc_counts.py --no-unit       # 只核静态项，明确跳过单测数
+  python tests/check_doc_counts.py --no-selftest   # 不跑各守卫的 --self-test（明说「未核」）
 """
 import glob
 import os
@@ -33,6 +44,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 README = os.path.join(ROOT, "README.md")
+BUILD = os.path.join(ROOT, "BUILD.md")
 CI = os.path.join(ROOT, ".github", "workflows", "ci.yml")
 SMOKE = os.path.join(ROOT, "tests", "smoke.py")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -49,6 +61,81 @@ P_README_WASM_TEST = re.compile(r"以及 (\d+) 组 WASM 冒烟")
 P_CI_FIXTURES = re.compile(r"^\s*- name: .*?(\d+) 份素材", re.M)
 P_CI_UNIT = re.compile(r"^\s*- name: .*?单元测试（(\d+) 项）", re.M)
 P_CI_SMOKE = re.compile(r"^\s*- name: .*?CLI 端到端冒烟（(\d+) 组）", re.M)
+
+# README 的「贡献」段把每条守护命令都写了一遍，后面跟「# 全部 N 份素材」。
+# 它和 ci.yml 的步骤名是同一个数，但两处各自维护：v1.198 起 ci.yml 已改成
+# 130，README 这 14 行一直写着 118（v1.214.0 才发现）。锚点是完整句式
+# 「全部 N 份素材」，不匹配裸数字。
+P_README_FIXTURES = re.compile(r"全部 (\d+) 份素材")
+
+# 各守卫脚本的自测项数：README 有两处（能力清单 / 命令清单）写着同一个数，
+# ci.yml 的步骤名再写一遍。三处各自维护，于是 check_xml_structure 的自测
+# 早就是 41 项了，README 能力清单还写 38、ci.yml 步骤名还写 34（v1.214.0）。
+# 这里靠「脚本名 + --self-test + N 项」的相邻关系认锚点，两处写法都吃得下：
+#   README 命令清单：python tests/check_x.py --self-test      # 29 项拍数守恒自测
+#   README 能力清单：`tests/check_x.py --self-test` 29 项拍数守恒自测
+P_README_SELFTEST = re.compile(r"tests/(\w+\.py)[`\s]*--self-test[`\s]*(?:#\s*)?(\d+)\s*项")
+P_CI_STEP_TITLE_SELFTEST = re.compile(r"（(\d+) 项自测")
+P_CI_STEP_SCRIPT = re.compile(r"tests/(\w+\.py)\s+--self-test")
+# BUILD.md 里给读者看的单测输出样例。
+P_BUILD_UNIT = re.compile(r"共 (\d+) 项，失败 0 项")
+
+# 自测输出取项数的四种句式（各脚本历史上写成了四种样子）。
+P_SELFTEST_OUT = [
+    re.compile(r"self-test:\s*(\d+) 项"),
+    re.compile(r"自测[：:]\s*共\s*(\d+)\s*项"),      # fuzz_parse：自测：共 48 项
+    re.compile(r"自测\s*(\d+)\s*项"),
+    re.compile(r"自测通过[：:]\s*(\d+)\s*项"),
+    re.compile(r"自测全部通过（(\d+) 项）"),
+]
+
+
+def read_selftest_count(script, timeout=300):
+    """跑一次 `tests/<script> --self-test`，取它自报的项数；取不到返回 None。
+
+    这些自测都是纯逻辑（不需要构建产物），所以 CI 里可以直接跑。返回 None 的
+    情形有两类，都进「未核」而不是「通过」：脚本起不来，或它的输出里没有可数
+    的项数（如 check_html_hints 只说「…全过」）。
+    """
+    path = os.path.join(ROOT, "tests", script)
+    if not os.path.exists(path):
+        return None
+    try:
+        r = subprocess.run([sys.executable, path, "--self-test"],
+                           capture_output=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = ((r.stdout or b"") + (r.stderr or b"")).decode("utf-8", "replace")
+    for pat in P_SELFTEST_OUT:
+        found = pat.findall(out)
+        if found:
+            # 自测自己红了就不是「项数对上」了：宁可报未核，也不许拿红的结果
+            # 去核文案（与单测数那条同口径）。
+            if r.returncode != 0:
+                return None
+            return int(found[-1])
+    return None
+
+
+def selftest_anchors(readme_text, ci_text, build_text=None):
+    """返回 [(来源, 脚本名, 写的项数), ...]。
+
+    README 两处（能力清单 / 命令清单）+ BUILD.md 命令清单 + ci.yml 每步各一条。
+    ci.yml 只看**步骤名那一行**：注释里也会追述「（34 项自测」这种历史话，
+    宽匹配会把注释数进去。
+    """
+    out = [("README", m.group(1), int(m.group(2)))
+           for m in P_README_SELFTEST.finditer(readme_text)]
+    out += [("BUILD.md", m.group(1), int(m.group(2)))
+            for m in P_README_SELFTEST.finditer(build_text or "")]
+    for block in re.split(r"\n\s*- name: ", ci_text or "")[1:]:
+        title = block.split("\n", 1)[0]
+        m_num = P_CI_STEP_TITLE_SELFTEST.search(title)
+        m_script = P_CI_STEP_SCRIPT.search(block)
+        if m_num and m_script:
+            out.append(("ci.yml「%s」" % title.split("（")[0], m_script.group(1),
+                        int(m_num.group(1))))
+    return out
 
 
 def count_smoke_groups(path=SMOKE):
@@ -84,12 +171,18 @@ def read_unit_count(exe):
     return int(total)
 
 
-def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures):
+def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=None,
+          build_text=None):
     """返回 (errors, checked, skipped)。
 
     errors  : 需要让 CI 变红的文案列表
     checked : 真的核过的项（每条带实际值，方便对账）
     skipped : 明确没核的项（必须说清为什么没核）
+
+    selftest: {脚本名: 实跑项数 或 None}。给了才核「各处写的自测项数」这一项；
+              None 表示本调用不涉及（--self-test 的纯逻辑用例就不涉及）。
+    build_text: BUILD.md 的内容。给了就一并核它的「全部 N 份素材」与自测项数
+              ——同一类数字它也有 20 多处，没有理由只盯 README。
     """
     errors, checked, skipped = [], [], []
 
@@ -160,6 +253,69 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures):
             checked.append("ci.yml %d 处「%d 份素材」= tests/fixtures 的实际份数"
                            % (len(ci_fixtures), fixtures))
 
+    # ③b README 的「全部 N 份素材」（贡献段命令清单，14 处）：与 ci.yml 是同一个
+    #     数，但两处各自维护。ci.yml 那半从 v1.198 起就是 130，README 这半一直
+    #     写着 118，直到 v1.214.0 才发现——同一个事实写两处就一定会漂，两处都钉。
+    readme_fixtures = [int(x) for x in P_README_FIXTURES.findall(readme_text)]
+    if not readme_fixtures:
+        errors.append("README 里找不到「全部 N 份素材」这样的句式，锚点失效")
+    else:
+        wrong = sorted({n for n in readme_fixtures if n != fixtures})
+        if wrong:
+            errors.append("README 有 %d 处「全部 %s 份素材」，"
+                          "tests/fixtures 实际有 %d 份"
+                          % (len(readme_fixtures), " / ".join(map(str, wrong)),
+                             fixtures))
+        else:
+            checked.append("README %d 处「全部 %d 份素材」= 实际份数"
+                           % (len(readme_fixtures), fixtures))
+
+    # ③b' BUILD.md 的同一类句式（贡献段命令清单里 20 多处）。它没有 README 那么
+    #      常被读，于是历史上落后得更远：整张 CI 流水线表还写着 121 份素材、
+    #      ctest 1832 项、check_xml_structure 34 项自测（v1.214.0 一并对齐）。
+    if build_text is not None:
+        build_fixtures = [int(x) for x in P_README_FIXTURES.findall(build_text)]
+        if not build_fixtures:
+            skipped.append("BUILD.md 里没有「全部 N 份素材」句式，素材份数未核")
+        else:
+            wrong = sorted({n for n in build_fixtures if n != fixtures})
+            if wrong:
+                errors.append("BUILD.md 有 %d 处「全部 %s 份素材」，"
+                              "tests/fixtures 实际有 %d 份"
+                              % (len(build_fixtures), " / ".join(map(str, wrong)),
+                                 fixtures))
+            else:
+                checked.append("BUILD.md %d 处「全部 %d 份素材」= 实际份数"
+                               % (len(build_fixtures), fixtures))
+
+    # ③c 各守卫脚本的自测项数（README 两处 + BUILD.md + ci.yml 步骤名）。这是最
+    #     容易漂的一类数字：加一条自测就要改四处，谁都不会记得。v1.214.0 实测
+    #     check_xml_structure 已是 41 项，README 能力清单写 38、ci.yml 写 34。
+    if selftest is not None:
+        anchors = selftest_anchors(readme_text, ci_text or "", build_text)
+        if not anchors:
+            errors.append("找不到任何「<脚本> --self-test → N 项」的锚点，锚点失效")
+        bad = []
+        agree = 0
+        unknowns = {}
+        for src, script, claimed in anchors:
+            actual = selftest.get(script)
+            if actual is None:
+                unknowns[script] = src
+                continue
+            if actual != claimed:
+                bad.append("%s 说 %s 自测 %d 项，实跑 %d 项"
+                           % (src, script, claimed, actual))
+            else:
+                agree += 1
+        errors.extend(bad)
+        if agree:
+            checked.append("%d 处自测项数 = 各脚本 --self-test 实跑结果（涉及 %d 个脚本）"
+                           % (agree, len(set(s for _, s, _ in anchors) - set(unknowns))))
+        for script, src in sorted(unknowns.items()):
+            skipped.append("%s 的项数未核（%s 提到它，但它的 --self-test 输出里"
+                           "没有可数的项数）" % (script, src))
+
     # ④ 单测数：README 两处 + ci.yml 步骤名，有产物才核得动。
     m_ci_unit = P_CI_UNIT.search(ci_text or "")
     if not m_ci_unit:
@@ -179,17 +335,23 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures):
         skipped.append("单测实际条数未核：没拿到可执行的 test_basic"
                        "（传 --exe 或先构建）；上面只验了 README 两处彼此相等")
     else:
+        # BUILD.md 里有一行「成功时输出 `共 1832 项，失败 0 项 -> 全部通过`」，
+        # 那是给读者看的样例；数字停在 v1.98 的量级，比 README 落后得更远。
+        m_build_unit = (P_BUILD_UNIT.search(build_text)
+                        if build_text is not None else None)
         named = [("README 文首徽章", top_unit), ("README 测试段", badge_unit),
                  ("README CI 说明", int(m_ci_desc.group(1)) if m_ci_desc else None),
-                 ("ci.yml 步骤名", int(m_ci_unit.group(1)) if m_ci_unit else None)]
+                 ("ci.yml 步骤名", int(m_ci_unit.group(1)) if m_ci_unit else None),
+                 ("BUILD.md 输出样例",
+                  int(m_build_unit.group(1)) if m_build_unit else None)]
         bad = [(label, value) for label, value in named
                if value is not None and value != unit_count]
         for label, value in bad:
             errors.append("%s 说 %d 项单元测试，实际跑出 %d 项"
                           % (label, value, unit_count))
         if not bad and all(v is not None for _, v in named):
-            checked.append("单元测试数 %d = test_basic 实跑结果（README 两处 + ci.yml）"
-                           % unit_count)
+            checked.append("单元测试数 %d = test_basic 实跑结果"
+                           "（README 两处 + ci.yml + BUILD.md）" % unit_count)
 
     return errors, checked, skipped
 
@@ -214,19 +376,23 @@ def self_test():
         else:
             print("  [PASS] " + label)
 
-    def readme(top_unit, top_smoke, badge_unit, wasm_groups=7, ci_unit=None):
+    def readme(top_unit, top_smoke, badge_unit, wasm_groups=7, ci_unit=None,
+               fix=128, selftest=""):
         return ("- [x] %d 项单元测试 + %d 组端到端冒烟测试 + 28 项 CI 失败报告自测\n"
                 "- 测试：内置断言 %d 项单元测试，另有解析层模糊测试\n"
                 "- [x] %d 组 WASM 产物一致性检查\n"
                 "推送后跑 CMake 编译 + %d 项单测，以及 %d 组 WASM 冒烟\n"
+                "python tests/check_bar_beats.py   # 全部 %d 份素材拍数守恒\n"
+                "%s"
                 % (top_unit, top_smoke, badge_unit, wasm_groups,
-                   top_unit if ci_unit is None else ci_unit, wasm_groups))
+                   top_unit if ci_unit is None else ci_unit, wasm_groups, fix,
+                   selftest))
 
-    def ci(fix, unit, smoke, places=2):
+    def ci(fix, unit, smoke, places=2, selftest=""):
         head = "      - name: 单元测试（%d 项）\n" % unit
         mid = "".join("      - name: 守卫（%d 份素材）\n" % fix for _ in range(places))
         tail = "      - name: CLI 端到端冒烟（%d 组）\n" % smoke
-        return head + mid + tail
+        return head + mid + tail + selftest
 
     # 1. 全对
     e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128)
@@ -276,6 +442,60 @@ def self_test():
     ck(any("未核到产物" in x for x in c),
        "WASM 组数核过的地方明说未核到产物: %r" % (c,))
 
+    # 5d. README 的「全部 N 份素材」（v1.214.0）：与 ci.yml 是同一个事实、两处
+    #     各写一遍，实测就一直停在 118。
+    e, c, s = audit(readme(90, 7, 90, fix=118), ci(128, 90, 7), 7, 90, 128)
+    ck(any("README 有 1 处「全部 118 份素材」" in x for x in e),
+       "README 的「全部 118 份素材」停在旧值时报出来: %r" % (e,))
+    e, c, s = audit(readme(90, 7, 90, fix=128), ci(128, 90, 7), 7, 90, 128)
+    ck(not e, "README 素材份数对上时不报错: %r" % (e,))
+
+    # 5e. 各脚本的自测项数：README 两处 + ci.yml 步骤名，三处各写一遍。
+    st = {"check_x.py": 41}
+    readme_ok = readme(90, 7, 90,
+                       selftest="`tests/check_x.py --self-test` 41 项 XML 结构守卫自测\n")
+    ci_ok = ci(128, 90, 7,
+               selftest="      - name: 结构（41 项自测 + 128 份素材）\n"
+                        "        run: |\n"
+                        "          python3 tests/check_x.py --self-test\n")
+    e, c, s = audit(readme_ok, ci_ok, 7, 90, 128, st)
+    ck(not e, "自测项数三处一致时不报错: %r" % (e,))
+    ck(any("2 处自测项数" in x for x in c),
+       "两处锚点都核过并记账: %r" % (c,))
+
+    e, c, s = audit(readme(90, 7, 90, selftest="`tests/check_x.py --self-test` 38 项自测\n"),
+                    ci_ok, 7, 90, 128, st)
+    ck(any("README 说 check_x.py 自测 38 项，实跑 41 项" in x for x in e),
+       "README 写 38、实跑 41 时报出来: %r" % (e,))
+
+    e, c, s = audit(readme_ok, ci_ok.replace("（41 项自测", "（34 项自测"),
+                    7, 90, 128, st)
+    ck(any("ci.yml" in x and "34 项" in x for x in e),
+       "ci.yml 步骤名写 34、实跑 41 时报出来: %r" % (e,))
+
+    # 跑不出项数的脚本必须进「未核」并点名，不许当成通过。
+    e, c, s = audit(readme_ok, ci_ok, 7, 90, 128, {"check_x.py": None})
+    ck(not e and any("check_x.py" in x and "未核" in x for x in s),
+       "取不到实跑项数时进「未核」并点名脚本: %r" % (s,))
+
+    # selftest=None（--no-selftest）时不核这一项，也不冤枉旧数字。
+    e, c, s = audit(readme(90, 7, 90, selftest="`tests/check_x.py --self-test` 38 项自测\n"),
+                    ci_ok, 7, 90, 128, None)
+    ck(not e, "不核自测项数时不因旧数字报错: %r" % (e,))
+
+    # 5f. BUILD.md 的同类数字（v1.214.0）：素材份数、单测输出样例、自测项数
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None,
+                    "python tests/check_bar_beats.py   # 全部 118 份素材\n"
+                    "成功时输出 `共 1832 项，失败 0 项 -> 全部通过`。\n")
+    ck(any("BUILD.md 有 1 处「全部 118 份素材」" in x for x in e),
+       "BUILD.md 素材份数停在旧值时报出来: %r" % (e,))
+    ck(any("BUILD.md 输出样例 说 1832 项" in x for x in e),
+       "BUILD.md 的单测输出样例也逐处核: %r" % (e,))
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None,
+                    "python tests/check_bar_beats.py   # 全部 128 份素材\n"
+                    "成功时输出 `共 90 项，失败 0 项 -> 全部通过`。\n")
+    ck(not e, "BUILD.md 数字对上时不报错: %r" % (e,))
+
     # 6. 锚点被改掉：不许静默通过
     e, c, s = audit("README 改得面目全非\n", "", 7, 90, 128)
     ck(len(e) >= 4 and all("找不到" in x for x in e),
@@ -305,11 +525,25 @@ def main():
         readme_text = f.read()
     with open(CI, encoding="utf-8") as f:
         ci_text = f.read()
+    build_text = None
+    if os.path.exists(BUILD):
+        with open(BUILD, encoding="utf-8") as f:
+            build_text = f.read()
     smoke = count_smoke_groups()
     fixtures = count_fixtures()
     unit = read_unit_count(exe)
+    # 文档里提到项数的每个守卫脚本都实跑一次 --self-test（纯逻辑，不需要产物）。
+    want_selftest = "--no-selftest" not in sys.argv
+    selftest = None
+    if want_selftest:
+        scripts = sorted({s for _, s, _ in
+                          selftest_anchors(readme_text, ci_text, build_text)})
+        selftest = {s: read_selftest_count(s) for s in scripts}
 
-    errors, checked, skipped = audit(readme_text, ci_text, smoke, unit, fixtures)
+    errors, checked, skipped = audit(readme_text, ci_text, smoke, unit, fixtures,
+                                     selftest, build_text)
+    if not want_selftest:
+        skipped.append("各处写的自测项数未核：显式给了 --no-selftest")
     for line in checked:
         print("[ok] " + line)
     for line in skipped:

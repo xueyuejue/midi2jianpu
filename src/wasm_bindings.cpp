@@ -467,9 +467,12 @@ int midi2jianpu_set_bars(int perRow) {
 // 网页「弱起」：-1 = 自动判定（CLI 默认），0 = 关闭（--no-pickup），
 // >0 = 手动拍数（--pickup N，须短于小节）。取值域与 CLI 的 parseBeats 一致：
 // 非有限值（NaN/Inf）与过大拍数直接拒绝，返回实际生效值让页面把下拉拉回。
+// 上界用 m2j::kMaxPickupBeats（notation.hpp）与 CLI 共用同一个常量——v1.214.0
+// 之前这里写死 64、CLI 那侧根本没有上界，两边「一致」只是注释里的说法。
 // 真正的「短于小节」校验要等解析出 timeSig，由 applyPickupOption 在渲染时做。
 double midi2jianpu_set_pickup(double beats) {
-    if (!std::isfinite(beats) || beats < -1 || beats > 64) return g_pickupBeats;
+    if (!std::isfinite(beats) || beats < -1 || beats > m2j::kMaxPickupBeats)
+        return g_pickupBeats;
     g_pickupBeats = beats;
     return g_pickupBeats;
 }

@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2069 项）
+      - name: 单元测试（2078 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -125,7 +125,7 @@ jobs:
           python3 tests/check_three_way.py --self-test
           python3 tests/check_three_way.py
 
-      - name: MusicXML 结构一致性（34 项自测 + 130 份素材）
+      - name: MusicXML 结构一致性（41 项自测 + 130 份素材）
         run: |
           python3 tests/check_xml_structure.py --self-test
           python3 tests/check_xml_structure.py
@@ -158,6 +158,17 @@ jobs:
         run: |
           python3 tests/check_html_player.py --self-test
           python3 tests/check_html_player.py
+
+      - name: 跨端音高一致性（22 项自测 + 130 份素材 + edge/ 3 份）
+        # 谱面（MusicXML <pitch>）与试听（网页 PLAY 的 notes[i][2]）是两条
+        # 独立代码路径，各自都对、合起来却可能对不上：v1.213.0 的倚音缺陷就是
+        # 谱面写弯后 E4、试听播 D4，当时没有任何常驻守护在看这件事。这里比
+        # 「每个音的起点的音高多重集」是否相等；连音线续段（<tie type="stop">）
+        # 不算新音，整八度折回（低于 C0 / 弯音修正越界，v1.96/v1.204/v1.210）
+        # 只对 OCTAVE_FOLD_ALLOWED 点名的素材放行——按形状放行会把真分叉吞掉。
+        run: |
+          python3 tests/check_xml_player_pitch.py --self-test
+          python3 tests/check_xml_player_pitch.py
 
       - name: 三端 UTF-8 完整性（22 项自测 + 130 份素材）
         # MIDI 里的段落名 / 轨名 / 歌词是裸字节，任何一处按字节截断都会留下
@@ -192,12 +203,14 @@ jobs:
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 
-      - name: 文档计数与产物一致（17 项自测）
+      - name: 文档计数与产物一致（28 项自测）
         # README 两处「当前总数」+ ci.yml 的步骤名都要跟产物对得上。历史上：
         # v1.192→v1.197 只改了文首徽章，「测试」段停在 1891/167 报了五个版本；
         # ci.yml 的 14 个步骤名同时写着「122 份素材」而实际已是 128 份。
         # 单测条数只有跑过才知道，这里在 ctest 之后跑，正好核得到；
         # 拿不到产物时脚本会明说「未核」而不是假装核过。
+        # v1.214.0 起还核 README「贡献」段 14 处「全部 N 份素材」与各守卫的
+        # 自测项数（直接跑 --self-test 取实跑项数；数不出项数的进「未核」）。
         run: |
           python3 tests/check_doc_counts.py --self-test
           python3 tests/check_doc_counts.py

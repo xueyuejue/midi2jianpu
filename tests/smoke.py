@@ -548,6 +548,20 @@ def main():
         rc3, out3, _ = run(exe, pk, "--pickup", "2")
         check(rc3 == 0 and "弱起 2 拍" in out3, "--pickup 2 手动指定生效")
 
+        # 超大拍数（v1.214.0）：旧版 CLI 这侧只有下界，--pickup 1e19 会一路走到
+        # formatBeatCount() 的 llround（超出 long long 是未定义行为），溢出成 0 后
+        # 报出「弱起 0 拍不小于整小节 4 拍」——拿 0 去说「不小于」。
+        # 现在入口就按 64 拍上界拒绝，且与「写错了」分开报。
+        rc7, _, err7 = run(exe, pk, "--pickup", "1e19")
+        check(rc7 == 1 and "拍数过大" in err7,
+              "--pickup 1e19 报「拍数过大」而不是「0 拍不小于 4 拍」", err7)
+        rc8, _, err8 = run(exe, pk, "--pickup", "9223372036854775807")
+        check(rc8 == 1 and "拍数过大" in err8, "--pickup 最大 long long 同样被拒", err8)
+        # 上界之内仍按老口径判「不小于整小节」：64 拍能过参数关，栽在拍号关。
+        rc9, _, err9 = run(exe, pk, "--pickup", "64")
+        check(rc9 == 1 and "不小于整小节" in err9,
+              "--pickup 64 仍报「不小于整小节」（上界没把两条成因并成一条）", err9)
+
         # 没有弱起的曲子不能被误判
         rc4, out4, _ = run(exe, os.path.join(FIXTURES, "sample.mid"))
         check(rc4 == 0 and "弱起" not in out4, "普通曲子不误判弱起", out4[:300])
@@ -3076,8 +3090,15 @@ def main():
     check("（手动指定）" not in out,
           "拒绝时不再输出只剩后缀的「（手动指定）」空壳行", out[:200])
 
+    # v1.214.0 起 64 拍以上在参数层就被拒（与网页 set_pickup 同域，报「拍数
+    # 过大」）；上界之内仍按「不小于整小节」拒绝——两条成因分开报。
     rc, _, err = run(exe, smp, "--pickup", "99")
-    check(rc != 0 and "不小于整小节" in err, "--pickup 99 同样被拒绝", err[-160:])
+    check(rc != 0 and "拍数过大" in err, "--pickup 99 被参数上界拒绝", err[-160:])
+
+    rc, _, err = run(exe, smp, "--pickup", "40")
+    check(rc != 0 and "不小于整小节" in err,
+          "--pickup 40 仍按「不小于整小节」拒绝（上界没把两条成因并成一条）",
+          err[-160:])
 
     rc, _, err = run(exe, smp, "--pickup", "0")
     check(rc != 0 and "--no-pickup" in err,
