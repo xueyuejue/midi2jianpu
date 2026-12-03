@@ -2698,7 +2698,7 @@ if (existsSync(partsPath75)) {
   // 轨名是 0x03 里的自由文本：引号 / 反斜杠 / 换行 / 裸 C0 都要转义，
   // 否则 JSON.parse 抛错，整个下拉框会变成空的。
   const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-  const vlq = (n) => { const o = []; let b = n & 0x7f; n >>= 7; while (n) { o.unshift((b | 0x80) & 0xff); b = n & 0x7f; n >>= 7; } o.push(b); return o; };
+  const vlq = (n) => { const o = [n & 0x7f]; n = Math.floor(n / 128); while (n > 0) { o.unshift((n & 0x7f) | 0x80); n = Math.floor(n / 128); } return o; };
   const weird = smfWithName([0x61, 0x22, 0x62, 0x5c, 0x63, 0x0a, 0x64, 0x01, 0x65]); // a"b\c\nd<C0>e
   function smfWithName(nameBytes) {
     const body = [...vlq(0), 0xff, 0x03, ...vlq(nameBytes.length), ...nameBytes,
@@ -2877,9 +2877,9 @@ if (existsSync(twoLyrics76)) {
 // 「乐器: 钢琴」。新字段 insts 把每条通道在它首音时刻的 GM 名带出来。
 {
   const vlq79 = (n) => {
-    const o = []; let b = n & 0x7f; n >>= 7;
-    while (n) { o.unshift((b | 0x80) & 0xff); b = n & 0x7f; n >>= 7; }
-    o.push(b); return o;
+    const o = [n & 0x7f]; n = Math.floor(n / 128);
+    while (n > 0) { o.unshift((n & 0x7f) | 0x80); n = Math.floor(n / 128); }
+    return o;
   };
   const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
   const body79 = [
@@ -4143,7 +4143,7 @@ if (existsSync(twoLyrics76)) {
 // C4 从 D（简谱 2）记成高八度的 C（简谱 1'）。CLI 冒烟 [157] 是同一份输入。
 {
   const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-  const vlq = (n) => { const o = []; let b = n & 0x7f; n >>= 7; while (n) { o.unshift((b | 0x80) & 0xff); b = n & 0x7f; n >>= 7; } o.push(b); return o; };
+  const vlq = (n) => { const o = [n & 0x7f]; n = Math.floor(n / 128); while (n > 0) { o.unshift((n & 0x7f) | 0x80); n = Math.floor(n / 128); } return o; };
   const rpnMidi = (explicitNull) => {
     const body = [
       ...vlq(0), 0xb0, 101, 0, ...vlq(0), 0xb0, 100, 0,   // 选中 RPN 0
@@ -4186,7 +4186,7 @@ if (existsSync(twoLyrics76)) {
 // 满弯音的 C4 从 D（简谱 2）记成高八度的 C（简谱 1'）。CLI 冒烟 [158] 同输入。
 {
   const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-  const vlq = (n) => { const o = []; let b = n & 0x7f; n >>= 7; while (n) { o.unshift((b | 0x80) & 0xff); b = n & 0x7f; n >>= 7; } o.push(b); return o; };
+  const vlq = (n) => { const o = [n & 0x7f]; n = Math.floor(n / 128); while (n > 0) { o.unshift((n & 0x7f) | 0x80); n = Math.floor(n / 128); } return o; };
   const nrpnMidi = (explicitNull, sel) => {
     const body = [
       ...vlq(0), 0xb0, 101, 0, ...vlq(0), 0xb0, 100, 0,   // 选中 RPN 0
@@ -4230,7 +4230,7 @@ if (existsSync(twoLyrics76)) {
 // 旧 HTML 把续段 llround 成 1 拍（quarter -），文本/MusicXML 都是 0.5 拍。
 {
   const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-  const vlq = (n) => { const o = []; let b = n & 0x7f; n >>= 7; while (n) { o.unshift((b | 0x80) & 0xff); b = n & 0x7f; n >>= 7; } o.push(b); return o; };
+  const vlq = (n) => { const o = [n & 0x7f]; n = Math.floor(n / 128); while (n > 0) { o.unshift((n & 0x7f) | 0x80); n = Math.floor(n / 128); } return o; };
   const body = [
     0x00, 0xff, 0x58, 0x04, 4, 2, 0x18, 8,            // 4/4
     0x8d, 0x10, 0x90, 60, 64,                         // delta 1680 = 3.5 拍，NoteOn
@@ -5269,6 +5269,59 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
     JSON.stringify(pitches.slice(0, 8)));
 }
 
+// ---- 134. 跨 3 字节 VLQ 边界的 delta：网页按真实 tick 记谱 ----
+// 旧版 5 处手写 vlq() 把续位标打在低字节上：vlq(480) 解成 12291、
+// vlq(16384) 解成 1。网页自定义 MIDI 的时间轴因此全是错的，只是断言
+// 从来不查时间。这里既有素材（3 字节 delta 真值 18720 tick），也有
+// 现场编码的 16384 tick 边界，逼编码器与时间轴一起受验。
+{
+  const vlq134 = (n) => {
+    const o = [n & 0x7f]; n = Math.floor(n / 128);
+    while (n > 0) { o.unshift((n & 0x7f) | 0x80); n = Math.floor(n / 128); }
+    return o;
+  };
+  const be32_134 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const name134 = [0x4c, 0x6f, 0x6e, 0x67];
+  const body134 = [...vlq134(0), 0xff, 0x03, ...vlq134(name134.length), ...name134,
+                  ...vlq134(0), 0xc0, 0x00,
+                  ...vlq134(0), 0x90, 60, 96,
+                  ...vlq134(16384), 0x80, 60, 0,
+                  ...vlq134(0), 0xff, 0x2f, 0x00];
+  const head134 = [0x4d, 0x54, 0x68, 0x64, ...be32_134(6), 0, 1, 0, 1, 0x01, 0xe0];
+  const track134 = [0x4d, 0x54, 0x72, 0x6b, ...be32_134(body134.length), ...body134];
+  const bigDelta = new Uint8Array([...head134, ...track134]);
+  const bc = makeCaller(mod); bc.setMidi(bigDelta);
+  const bn = JSON.parse(bc.call('midi2jianpu_get_notes_json', -1, 1) || '[]');
+  check(bn.length === 1 && bn[0].duration > 17 && bn[0].duration < 17.2,
+    '现场编码的 3 字节 VLQ 16384 tick 解成 17.1 秒（旧编码器只有 0.002 秒）',
+    JSON.stringify(bn));
+
+  const midi134 = readFileSync(path.join(FIXTURES, 'vlq3byte.mid'));
+  const ptr134 = mod._malloc(midi134.length);
+  mod.HEAPU8.set(midi134, ptr134);
+  const hint134 = mod.UTF8ToString(
+    mod._midi2jianpu_file_header_info(ptr134, midi134.length));
+  mod._free(ptr134);
+  check(!hint134.includes('曲长超出谱面上限'),
+    '40 拍的合法 3 字节间隔不触发时间轴护栏', hint134);
+  const c134 = makeCaller(mod); c134.setMidi(midi134);
+  const notes134 = JSON.parse(c134.call('midi2jianpu_get_notes_json', -1, 1) || '[]');
+  check(notes134.length === 3 &&
+        Math.abs(notes134[1].time - 20) < 0.01 &&
+        Math.abs(notes134[2].time - 21) < 0.01,
+    '三颗音的起拍是 0 / 20 / 21 秒（D4 没有掉回第 1 小节）',
+    JSON.stringify(notes134));
+  const text134 = c134.call('midi2jianpu_parse', -1, 1) || '';
+  check((text134.match(/\|/g) || []).length === 11,
+    'WASM 文本谱 11 小节，D4 落在第 11 节', text134.slice(-160));
+  const html134 = c134.call('midi2jianpu_html', -1, 1) || '';
+  check((html134.match(/class='measure'/g) || []).length === 11,
+    'WASM HTML 同样 11 小节', html134.slice(-160));
+  const xml134 = c134.call('midi2jianpu_musicxml', -1, 1) || '';
+  check(xml134.includes('<measure number="11">') &&
+        (xml134.match(/<pitch>/g) || []).length === 3,
+    'WASM MusicXML 写到第 11 小节且保留 3 颗音', xml134.slice(-160));
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

@@ -1922,6 +1922,36 @@ def build_bend_octave() -> bytes:
     return header + t0.render() + high.render() + low.render()
 
 
+def build_vlq3byte() -> bytes:
+    """跨 3 字节 VLQ 边界的合法 delta（v1.212.0）。
+
+    `tests/wasm_smoke.mjs` 曾有 5 处手写 VLQ 编码器把续位标打在低字节上：
+    vlq(480) 解成 12291、vlq(16384) 解成 1，只有 0~127 和 16383 碰巧对。
+    网页冒烟里的自定义 MIDI 因此全都带着错误的时间轴，断言又不查时间，
+    这个错一直没露馅；跨 3 字节边界的真实 delta 也从未进过 WASM 守护。
+
+    本素材 4/4、division=480、120 BPM：
+      * C4 在 tick 0（第 1 小节第 1 拍），note-off 在 480；
+      * D4 在 tick 19200 = 40 拍 = 第 11 小节第 1 拍，与 C4 的 note-off
+        相隔 18720 tick，delta 是 3 字节 VLQ `81 92 20`（旧的错误编码器
+        会把它解成 3 tick → D4 落在第 1 小节末尾）；
+      * E4 在 tick 20160，与 D4 的 note-off 相隔 480 = 2 字节 VLQ `83 60`。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))   # 120 BPM
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))        # 4/4
+    t0.add(0, meta(0x59, bytes([0, 0])))               # C 大调
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Long"))
+    t1.program(0, 0, 0)
+    t1.note(0, 60, 96, 0, DIV)             # C4 在 0
+    t1.note(0, 62, 96, 40 * DIV, DIV)      # D4 在 19200（3 字节 VLQ）
+    t1.note(0, 64, 96, 42 * DIV, DIV)      # E4 在 20160（2 字节 VLQ delta）
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 def _running_melody(middle: bytes, tail_full_status: bool = False) -> Track:
     """C4 八分 → 中间系统事件 → D4 八分；后半段刻意省略状态字节。
 
@@ -3355,6 +3385,7 @@ def main() -> None:
         ("bendrange_timeline", build_bendrange_timeline),
         ("bendrange_crosstrack", build_bendrange_crosstrack),
         ("bend_octave", build_bend_octave),
+        ("vlq3byte", build_vlq3byte),
     ):
         path = os.path.join(here, name + ".mid")
         with open(path, "wb") as f:

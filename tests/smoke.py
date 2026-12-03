@@ -7621,6 +7621,40 @@ def main():
           "既有「4 小节守恒 + 末小节 1」口径不变", out[-400:])
 
     print("\n" + "-" * 48)
+    group("[185] v1.212.0 跨 3 字节 VLQ 边界的 delta：三端都按真实 tick 记谱")
+    # WASM 冒烟曾有 5 处手写 VLQ 把续位标打在低字节上：vlq(480) 解成
+    # 12291、vlq(16384) 解成 1。网页侧自定义 MIDI 的时间轴全是错的，只是
+    # 断言不查时间才没露馅。这份素材的 D4 前是一条 3 字节 VLQ（18720 tick）：
+    # 旧编码器若是拿它造文件，D4 会落到第 1 小节而不是第 11 小节。
+    _mid = os.path.join(FIXTURES, "vlq3byte.mid")
+    check(os.path.exists(_mid), "vlq3byte.mid 素材存在", _mid)
+    _raw = open(_mid, "rb").read() if os.path.exists(_mid) else b""
+    check(b"\x81\x92\x20" in _raw,
+          "素材里确实含 3 字节 VLQ 81 92 20（18720 tick）")
+    rc, out, err = run(exe, _mid)
+    check(rc == 0 and "共提取 3 个音符" in out,
+          "三字节 delta 之后的音没被丢，仍是 3 个音", (out + err)[:300])
+    check("曲长超出谱面上限" not in out,
+          "40 拍的合法间隔不触发时间轴护栏", out[:300])
+    _score = out[out.find("1=C"):] if "1=C" in out else out
+    check(_score.count("|") == 11,
+          "D4 落在第 11 小节（文本谱 11 行 / 11 小节），实际 %d 行" % _score.count("|"),
+          _score[:400])
+    rc, out, err = run(exe, _mid, "--verify")
+    check(rc == 0 and "11 小节时值守恒" in out,
+          "自检核到 11 小节守恒", out[-300:])
+    _xml = os.path.join(tmp, "vlq3byte.xml")
+    rc, _, err = run(exe, _mid, "--musicxml", _xml)
+    _xt = open(_xml, encoding="utf-8").read() if os.path.exists(_xml) else ""
+    check(rc == 0 and _xt.count("<pitch>") == 3,
+          "MusicXML 里 3 颗音都在", err)
+    check('<measure number="11">' in _xt,
+          "MusicXML 也写到第 11 小节")
+    _html = os.path.join(tmp, "vlq3byte.html")
+    rc, _, err = run(exe, _mid, "--html", _html)
+    _ht = open(_html, encoding="utf-8").read() if os.path.exists(_html) else ""
+    check(rc == 0 and _ht.count("class='measure'") == 11,
+          "HTML 也是 11 小节，实际 %d" % _ht.count("class='measure'"), err)
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={
