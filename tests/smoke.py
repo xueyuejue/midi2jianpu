@@ -7589,6 +7589,37 @@ def main():
     check("单条谱表（不涉及多谱表对齐）" in out,
           "单个 part 不说「等长」", out[-300:])
 
+    group("[184] v1.211.0 文本谱自检把「没核到」与「按设计豁免」分开说")
+    # short_meter.mid 的 1/16 首节太短、文本谱按设计不印，于是谱行 40 节
+    # 对不上模型的 41 节，整行跳过。旧报告把这 40 节全说成「按设计不判：
+    # 弱起、变拍号截短、末小节」——其实一节都没核，只是模型无法确定起点。
+    _mid = os.path.join(FIXTURES, "edge", "short_meter.mid")
+    rc, out, err = run(exe, _mid, "--verify")
+    check(rc == 0, "short_meter.mid 的 --verify 通过（不因无法对齐就报错）",
+          (out + err)[-300:])
+    check("文本谱核对 1 行 / 0 小节" in out and "本次未做拍数核对" in out,
+          "一节都没核时直说没核", out[-400:])
+    check("40 小节按设计不判" not in out,
+          "40 节对不上模型时不许说成按设计豁免", out[-400:])
+    check("另有 40 小节本次未能核对（不是按设计豁免）" in out and
+          "谱行小节数与模型不符 40" in out,
+          "逐项报出未核数与成因", out[-400:])
+    check("这些小节的拍数本次未核" in out,
+          "明说这些小节本次未核，不让人误以为核过", out[-400:])
+
+    _mid = os.path.join(FIXTURES, "pickup.mid")
+    rc, out, err = run(exe, _mid, "--verify")
+    check(rc == 0 and "按设计不判：末小节 2、弱起/截短 2" in out,
+          "弱起素材仍按实际成因报设计豁免，数量也算对", out[-400:])
+    check("本次未能核对" not in out,
+          "真按设计豁免时不冒充「没核到」", out[-400:])
+
+    _mid = os.path.join(FIXTURES, "section_struct.mid")
+    rc, out, err = run(exe, _mid, "--verify")
+    check(rc == 0 and "文本谱核对 1 行 / 4 小节" in out and
+          "按设计不判：末小节 1" in out,
+          "既有「4 小节守恒 + 末小节 1」口径不变", out[-400:])
+
     print("\n" + "-" * 48)
     if failures:
         print(f"失败 {len(failures)} 项")

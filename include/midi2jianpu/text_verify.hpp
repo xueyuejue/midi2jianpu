@@ -38,7 +38,18 @@ struct TextBarIssue {
 struct TextVerifyReport {
     int lines = 0;      // 认出来的谱行数
     int bars = 0;       // 核对过的小节数
-    int skipped = 0;    // 按设计豁免的小节数（弱起 / 截短 / 末小节 / 认不出）
+    // skipped 是下面四项之和（保留旧口径）。v1.211.0 起按**成因**分开记：
+    // 只有前两项是「按设计不判」，后三项是本次根本没能核对，报告必须分开说。
+    int skipped = 0;
+    int skipLastBar = 0;     // 每条谱行的末小节：尾上休止按设计不补
+    int skipShortBar = 0;    // 网格里本节本来就不满（弱起 / 变拍号截短）
+    int skipUnparsed = 0;    // 认不出的 token，本行放弃判定
+    int skipMisaligned = 0;  // 谱行小节数与模型不一致，起点无法确定
+    int skipUnpaired = 0;    // 谱行描述对不上唯一一条 RowSpan
+    int designSkipped() const { return skipLastBar + skipShortBar; }
+    int uncheckedSkipped() const {
+        return skipUnparsed + skipMisaligned + skipUnpaired;
+    }
     std::vector<TextBarIssue> issues;  // 真问题：网格说是整小节，谱面却不满
     // `--no-quantize` 保留 MIDI 原始时值，时值只能吸附到最近的记谱档
     // （0.975 拍印成 `1`），个别小节拍数不满是这种模式的必然结果，

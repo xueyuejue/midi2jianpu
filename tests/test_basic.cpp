@@ -11347,6 +11347,15 @@ int main() {
             const TextVerifyReport r = verifyTextScore(
                 score("8", {"1?? 2 3 4", "1 2 3 4"}), d, false);
             check(r.ok() && r.bars == 0, "认不出的 token 不判，也不报");
+            // v1.211.0：没核到就是没核到，不能报成「按设计豁免」
+            check(r.skipUnparsed == 1 && r.skipLastBar == 1 &&
+                      r.uncheckedSkipped() == 1 && r.designSkipped() == 1,
+                  "认不出的写法计入「本次未能核对」，末小节仍算设计豁免");
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(rep.find("本次未能核对（不是按设计豁免）") != std::string::npos &&
+                      rep.find("小节里有认不出的写法 1") != std::string::npos &&
+                      rep.find("按设计不判：末小节 1") != std::string::npos,
+                  "报告把认不出的写法说成没核到、末小节仍说按设计，实际: " + rep);
         }
         // 谱行小节数与全曲小节数对不上：起点无法确定，整行不判
         {
@@ -11354,6 +11363,37 @@ int main() {
             const TextVerifyReport r = verifyTextScore(
                 score("8", {"1 2 3 4", "1 2 3 4", "1 2 3 4"}), d, false);
             check(r.ok() && r.bars == 0, "小节数对不上的谱行整行不判");
+            // short_meter.mid 的真实成因：40 小节一行都没核，旧报告全归给
+            // 「弱起/截短/末小节」，等于把没核说成按设计核不了。
+            check(r.skipMisaligned == 3 && r.skipped == 3 &&
+                      r.designSkipped() == 0 && r.uncheckedSkipped() == 3,
+                  "小节数不符 3 节全计入未核，不计入设计豁免");
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(rep.find("谱行小节数与模型不符 3") != std::string::npos &&
+                      rep.find("这些小节的拍数本次未核") != std::string::npos &&
+                      rep.find("按设计不判") == std::string::npos,
+                  "报告不为没核到的小节找设计借口，实际: " + rep);
+        }
+        // 五种成因分开记账：按设计两组，未核三组，各自报出实测数
+        {
+            TextVerifyReport r;
+            r.lines = 4; r.bars = 6;
+            r.skipLastBar = 2; r.skipShortBar = 1;
+            r.skipUnparsed = 5; r.skipMisaligned = 3; r.skipUnpaired = 4;
+            r.skipped = r.designSkipped() + r.uncheckedSkipped();
+            check(r.skipped == 15 && r.designSkipped() == 3 &&
+                      r.uncheckedSkipped() == 12,
+                  "五类豁免相加等于 skipped 总数");
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(rep.find("另有 3 小节按设计不判：末小节 2、弱起/截短 1") !=
+                      std::string::npos,
+                  "设计豁免只报真正核过的成因与数量: " + rep);
+            check(rep.find("另有 12 小节本次未能核对（不是按设计豁免）") !=
+                      std::string::npos &&
+                      rep.find("谱行小节数与模型不符 3") != std::string::npos &&
+                      rep.find("谱行描述对不上唯一一条轨道 4") != std::string::npos &&
+                      rep.find("小节里有认不出的写法 5") != std::string::npos,
+                  "未核的三类成因逐项报数: " + rep);
         }
         // 两条轨音数撞车：谱行按打印顺序与 RowSpan 直接配对，两行照判。
         // 单靠音数匹配会 hit=2 整行不判，守恒覆盖凭空掉一半（sample.mid

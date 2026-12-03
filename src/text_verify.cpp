@@ -482,7 +482,10 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             }
         }
         if ((long)bars.size() != want) {
-            r.skipped += (int)bars.size();      // 起点无法确定，整行不判
+            // 起点无法确定，整行不判。这不是「按设计豁免」——是本次没核到，
+            // 必须和弱起/末小节分开报（v1.211.0）。
+            r.skipped += (int)bars.size();
+            r.skipMisaligned += (int)bars.size();
             continue;
         }
         if (rowSpan == nullptr) {
@@ -490,6 +493,7 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             // 允许量没法算在这行真正印出的音上，整行不判。猜错的代价是
             // 报一个假问题，比少判一行严重得多（与上面 want 的口径一致）。
             r.skipped += (int)bars.size();
+            r.skipUnpaired += (int)bars.size();
             continue;
         }
 
@@ -737,13 +741,23 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             const PrintedBar& pb = bars[i];
             const bool last = (i + 1 == bars.size());
             long barNo = (long)i;
-            if (!pb.ok || last) { r.skipped++; continue; }
-            // 网格里这一小节本身就不满（弱起 / 0x58 落在小节中间被截断 /
-            // 全曲末节），按设计就短，不判。
+            if (!pb.ok) {
+                r.skipped++;
+                r.skipUnparsed++;
+                continue;
+            }
+            if (last) {                       // 尾上休止按设计不补，末节不判
+                r.skipped++;
+                r.skipLastBar++;
+                continue;
+            }
+            // 网格里这一小节本身就不满（弱起 / 0x58 落在小节中间被截断），
+            // 按设计就短，不判。
             const long fullLen =
                 (long)std::llround(grid.sigForBar(barNo).barLengthTicks(division));
             if (fullLen <= 0 || grid.barSpan(barNo) != fullLen) {
                 r.skipped++;
+                r.skipShortBar++;
                 continue;
             }
             const TimeSignature sig = grid.sigForBar(barNo);
@@ -802,9 +816,44 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
                 + " 小节拍数精确守恒，" + std::to_string(loose)
                 + " 小节只能近似记谱（见提示）";
         }
-        if (r.skipped > 0)
-            out += "（另有 " + std::to_string(r.skipped)
-                 + " 小节按设计不判：弱起、变拍号截短、末小节）";
+        // 跳过的原因必须分开报：弱起/截短/末小节是「按设计不判」，
+        // 谱行对不上模型或 token 认不出是「本次没核到」。旧版把五项合成
+        // 一句「按设计不判」，short_meter.mid 的 40 小节其实一行都没核，
+        // 报告却让读者以为都是设计上豁免的（v1.211.0）。
+        const int design = r.designSkipped();
+        if (design > 0) {
+            out += "（另有 " + std::to_string(design) + " 小节按设计不判：";
+            bool first = true;
+            if (r.skipLastBar > 0) {
+                out += "末小节 " + std::to_string(r.skipLastBar);
+                first = false;
+            }
+            if (r.skipShortBar > 0) {
+                if (!first) out += "、";
+                out += "弱起/截短 " + std::to_string(r.skipShortBar);
+            }
+            out += "）";
+        }
+        const int unchecked = r.uncheckedSkipped();
+        if (unchecked > 0) {
+            out += "\n" + pfx + "提示：另有 " + std::to_string(unchecked)
+                 + " 小节本次未能核对（不是按设计豁免）：";
+            bool first = true;
+            if (r.skipMisaligned > 0) {
+                out += "谱行小节数与模型不符 " + std::to_string(r.skipMisaligned);
+                first = false;
+            }
+            if (r.skipUnpaired > 0) {
+                if (!first) out += "、";
+                out += "谱行描述对不上唯一一条轨道 " + std::to_string(r.skipUnpaired);
+                first = false;
+            }
+            if (r.skipUnparsed > 0) {
+                if (!first) out += "、";
+                out += "小节里有认不出的写法 " + std::to_string(r.skipUnparsed);
+            }
+            out += "；这些小节的拍数本次未核，不能据此说全谱守恒";
+        }
     } else {
         out = pfx + "文本谱拍数不守恒 " + std::to_string(r.issues.size())
             + " 处：";
