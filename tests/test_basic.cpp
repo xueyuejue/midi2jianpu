@@ -11264,6 +11264,105 @@ int main() {
                   c.find("无带声部号的方向记号") != std::string::npos,
                   "三个「没有」分支都要如实说，实际: " + c);
         }
+        // ⑤e v1.215.0：首小节号从来没被核过。下面的跳号循环从 k=1 起，
+        // 只比**相邻两个号**，第一个号不在任何比较对里；报告却无条件印
+        // 「小节号连续」。133 份素材里 49 份的每个谱表只有 1 节，一句话
+        // 一对都没比过。同时 `number="0"` 的 implicit="yes" 也不是装饰——
+        // 缺了它，导入器会把弱起当成正式的第 0 小节印出来。
+        {
+            const std::string oneBarOk = doc({partXml("P1", {fullBar("1", true)})});
+            const VerifyReport r1 = auditXml(oneBarOk);
+            const std::string rep1 = formatVerifyReport(r1, "one.mid");
+            check(r1.ok() && r1.xmlBarPairs == 0 && r1.xmlFirstBars == 1,
+                  "单小节谱表：0 对可比、首节号核过 1 次，实际对数 " +
+                      std::to_string(r1.xmlBarPairs) + " / 首节 " +
+                      std::to_string(r1.xmlFirstBars));
+            check(rep1.find("小节号连续") == std::string::npos,
+                  "一对都没比过时不许宣称「小节号连续」，实际: " + rep1);
+            check(rep1.find("没有相邻两节可比") != std::string::npos,
+                  "一对都没比过时要明说没有相邻两节，实际: " + rep1);
+
+            const std::string twoBar = doc({partXml("P1", {fullBar("1", true),
+                                                          fullBar("2", false)})});
+            const VerifyReport r2 = auditXml(twoBar);
+            check(r2.ok() && r2.xmlBarPairs == 1 && r2.xmlFirstBars == 1,
+                  "两小节谱表只比 1 对，实际 " + std::to_string(r2.xmlBarPairs));
+            check(formatVerifyReport(r2, "two.mid").find("小节号连续") !=
+                      std::string::npos,
+                  "真比过一对时照常报「小节号连续」");
+
+            // 首节号 = 7：旧版一句话都不说（ok=1），新版必须报。
+            const std::string badFirst = doc({partXml("P1", {fullBar("7", true)})});
+            const VerifyReport r3 = auditXml(badFirst);
+            check(!r3.ok() && hasIssue(r3, "只能是 1"),
+                  "首小节号是 7 时必须报问题（旧版这里 ok=1）");
+
+            // number="0" 不带 implicit：弱起标志丢了。
+            const std::string noImplicit =
+                doc({partXml("P1", {measureXml("0", attrBlock() + toneNote(1920)),
+                                    fullBar("1", false)})});
+            const VerifyReport r4 = auditXml(noImplicit);
+            check(!r4.ok() && hasIssue(r4, "implicit"),
+                  "小节号 0 缺 implicit 时必须报问题");
+
+            // number="0" 带 implicit：弱起的正确写法，绝不误报。
+            const std::string withImplicit =
+                doc({partXml("P1", {measureXml("0", attrBlock() + toneNote(1920), true),
+                                    fullBar("1", false)})});
+            const VerifyReport r5 = auditXml(withImplicit);
+            check(r5.ok() && r5.implicitMeasures == 1 && r5.xmlBarPairs == 1,
+                  "弱起小节（0 + implicit）不误报，且 0->1 记 1 对");
+
+            // HTML 侧的对数：首节号按设计不印，所以 N 节只有 N-1 个号、
+            // N-2 对。两小节（只印「2」）→ 0 对；三小节（印 2、3）→ 1 对。
+            // 这个差不是缺陷，但报告里必须如实——XML 说 1 对时 HTML 可能 0 对。
+            const std::string html2 =
+                "<div class='track'><div class='staff'>"
+                "<span class='measure'><span class='barno'>2</span></span>"
+                "</div></div>";
+            const VerifyReport rh2 = verifyOutputs("", html2, "");
+            check(rh2.ok() && rh2.htmlBarnos == 1 && rh2.htmlBarPairs == 0,
+                  "HTML 两小节只有首节号，0 对可比，实际 " +
+                      std::to_string(rh2.htmlBarPairs));
+            const std::string repH2 = formatVerifyReport(rh2, "h2.mid");
+            check(repH2.find("没有相邻对可比") != std::string::npos &&
+                      repH2.find("小节号连续") == std::string::npos,
+                  "HTML 只有首节号时不许说「连续」，实际: " + repH2);
+            const std::string html3 =
+                "<div class='track'><div class='staff'>"
+                "<span class='measure'><span class='barno'>2</span></span>"
+                "<span class='measure'><span class='barno'>3</span></span>"
+                "</div></div>";
+            check(verifyOutputs("", html3, "").htmlBarPairs == 1,
+                  "HTML 三小节有 1 对可比");
+
+            // 真实输出上的恒等式：对数 == sum(每个 part 的小节数 - 1)，
+            // 首节号核过的次数 == part 数。这条把「实测量」本身钉住——
+            // 上面的措辞分支全靠这两个数说话。
+            MidiData mv;
+            mv.division = 480;
+            mv.timeSig = TimeSignature{4, 2, true};
+            for (int i = 0; i < 4; ++i) {
+                NoteEvent nv;
+                nv.startTicks = i * 1920;
+                nv.durationTicks = 1920;
+                nv.pitch = 60 + i;
+                nv.track = 0;
+                mv.notes.push_back(nv);
+            }
+            const VerifyReport real = verifyOutputs(
+                "", "",
+                renderMusicXml(mv, estimateKey(mv)));
+            check(real.ok() && real.xmlBarPairs > 0 &&
+                      real.xmlFirstBars == real.parts &&
+                      real.xmlBarPairs == real.parts * (real.measures - 1),
+                  "真实输出的首节号次数与对数自洽，实际 " +
+                      std::to_string(real.parts) + " part / " +
+                      std::to_string(real.measures) + " 小节 / " +
+                      std::to_string(real.xmlFirstBars) + " 节 / " +
+                      std::to_string(real.xmlBarPairs) + " 对");
+        }
+
     }
 
     // ---- v1.148.0 文本谱拍数守恒（判据的基准是 BarGrid，不是页眉文字） ----

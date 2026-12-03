@@ -38,6 +38,13 @@ struct VerifyReport {
     int htmlTracks = 0;        // HTML 里实际铺出来的谱轨条数
     int htmlBarnos = 0;        // 其中真正印出来的小节号个数（单小节曲子为 0）
 
+    // 「小节号连续」是关系断言，必须有比较对。这两个数记的是**真比过几对**
+    // 相邻号：单小节谱表一对都没有（v1.215.0 之前照样印「连续」，133 份
+    // 素材里 49 份踩这条，见 formatVerifyReport 里的注释）。
+    int xmlBarPairs = 0;       // MusicXML 侧比过的相邻小节号对数
+    int htmlBarPairs = 0;      // HTML 侧比过的相邻小节号对数
+    int xmlFirstBars = 0;      // 核过首小节号的 part 数（每个 part 一个）
+
     // 下面四个是「核到了多少」的实测量，结论句只说这些数，不说没数的
     // 结论（v1.210.0：旧结论句对 168 个 part 里的 159 个宣称「尾节均为
     // 整小节休止」，而那些 part 的末节全是实音，一个小节都没核到）。

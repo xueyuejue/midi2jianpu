@@ -6518,11 +6518,14 @@ def main():
     check("歌词已加载: 2 行" not in out, "JSON 歌词不再说成「行」")
 
     # ⑤ --verify 现在也看 HTML：导出 HTML 时报告里要写清楚两侧都查过。
+    #    v1.215.0 起两侧各自按「真比过几对」说话，不再用一句「均连续」概括：
+    #    MusicXML 从第 1 节起就有号，HTML 按设计不印首个号，同样 N 节时 HTML
+    #    少一对——把两个数都印出来，读者才不会以为两边核了一样多。
     with tempfile.TemporaryDirectory() as td:
         hp = os.path.join(td, "s.html")
         r, out, err = run(exe, sample, "--html", hp, "--verify")
-    check(r == 0 and "MusicXML 与 HTML 的小节号均连续" in out,
-          "--verify 一并核对 HTML 小节号", out.strip()[-200:])
+    check(r == 0 and out.count("对小节号连续") == 2,
+          "--verify 一并核对 HTML 小节号（两侧各报各的对数）", out.strip()[-200:])
 
     group("[152] 不在 1/8 拍网格上的音头（晚进声部只能近似记谱）")
     og = os.path.join(FIXTURES, "offgrid_rest.mid")
@@ -7127,8 +7130,8 @@ def main():
     check("'barno'" not in html_ln,
           "单小节曲子的 HTML 里本来就没有小节号（前提成立）",
           "barno=%d" % html_ln.count("class='barno'"))
-    check("HTML 的小节号均连续" not in out,
-          "没有小节号可核时不许宣称「MusicXML 与 HTML 的小节号均连续」",
+    check("均连续" not in out,
+          "没有小节号可核时不许用「均连续」一句话概括",
           out.strip()[-220:])
     check("没有可比对的号" in out,
           "要说清 HTML 侧没核到号，并说明实际核了什么", out.strip()[-220:])
@@ -7140,8 +7143,8 @@ def main():
         hp = os.path.join(td, "s2.html")
         rc, out, err = run(exe, os.path.join(FIXTURES, "sample.mid"),
                            "--html", hp, "--verify")
-    check("MusicXML 与 HTML 的小节号均连续" in out,
-          "多小节素材仍说两侧小节号都连续（没有被上一句改坏）",
+    check(out.count("对小节号连续") == 2,
+          "多小节素材两侧各报各的对数（没有被上一句改坏）",
           out.strip()[-200:])
 
     group("[172] v1.198.0 页眉声部列表不再漏掉被 SysEx 改回普通乐器的通道 10")
@@ -7702,6 +7705,37 @@ def main():
           "MusicXML 倚音也是 D", _gxml[:200])
     check('"notes":[[20,40,62,1,90]' in _ghtml,
           "试听数据仍是 D4(62)，与三端谱面同高", _ghtml[:300])
+
+    group("[187] v1.215.0 首小节号进了比较对，「连续」只按真比过的对数说")
+    # 首节号此前从来没被核过：跳号循环从 k=1 起，只比相邻两号。133 份素材
+    # 里 49 份的每个谱表只有 1 节，一对都没比过，报告却印着「小节号连续」。
+    # 现在首节号必须落在 {1, 「0 + implicit=yes」} 里，结论句按实测对数说。
+    _single = os.path.join(FIXTURES, "late_note.mid")
+    rc, out, err = run(exe, _single, "--verify")
+    _m = re.search(r"输出自检通过：(\d+) 个 part × (\d+) 小节", out)
+    check(rc == 0 and _m is not None and int(_m.group(2)) == 1,
+          "late_note.mid 是单小节素材（前提成立）", out.strip()[-200:])
+    check("小节号连续" not in out,
+          "单小节谱表没有相邻两节可比，不许说「小节号连续」", out.strip()[-240:])
+    check("首节号已核" in out and "没有相邻两节可比" in out,
+          "要说清首节号核过了、只是没有相邻对", out.strip()[-240:])
+
+    # 多小节素材：对数必须等于 sum(每谱表小节数 - 1) = 3 × (4 - 1)。
+    rc, out, err = run(exe, sample, "--verify")
+    _m = re.search(r"MusicXML (\d+) 对小节号连续", out)
+    check(rc == 0 and _m is not None and int(_m.group(1)) == 9,
+          "sample.mid 3 个谱表 × 4 小节 = 9 对相邻号",
+          out.strip()[-200:] + " / 抓到 %s" % (_m.group(1) if _m else "None"))
+
+    # 弱起（首节 number="0" implicit="yes"）是正确写法，绝不能误报成
+    # 「首节号不是 1」——174 个 part 里 19 个走这条路，误报就是全盘红。
+    _diag = os.path.join(FIXTURES, "diag_consistency.mid")
+    rc, out, err = run(exe, _diag, "--verify")
+    check(rc == 0 and "首小节号是" not in out and "implicit" not in out,
+          "弱起小节的 0 + implicit 写法不被误报", (out + err).strip()[-240:])
+    check("对小节号连续" in out,
+          "弱起素材照样报出真比过的对数", out.strip()[-200:])
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

@@ -396,6 +396,9 @@ void auditMeasure(const std::string& xml, const std::string& pid,
 struct HtmlAudit {
     int tracks = 0;
     int barnos = 0;
+    // 真比过的相邻号对数（barnos 里有几个「非首个」就是几对）。单小节曲子
+    // 印不出任何号，两小节曲子只有 1 个号可比——「连续」说得出口，靠的是它。
+    int barPairs = 0;
     // 逐条谱轨的「每个声部行铺了几个小节」。HTML 把复调拆成多条 `.staff`，
     // 每条各自铺满小节，所以小节数要按声部行核，不能按轨累加。
     std::vector<int> measuresPerStaff;
@@ -465,10 +468,12 @@ HtmlAudit auditHtmlBars(const std::string& html, std::vector<VerifyIssue>& issue
                         add(issues, where,
                             "第一个小节号是 " + num(n) + "，应该是 1 或 2"
                             "（没有弱起时第一小节的号不印）");
-                } else if (n != prev + 1) {
-                    add(issues, where,
-                        "小节号从 " + num(prev) + " 跳到 " + num(n)
-                        + "：中间的小节没有铺出来，后面的谱面会整体错位");
+                } else {
+                    ++out.barPairs;
+                    if (n != prev + 1)
+                        add(issues, where,
+                            "小节号从 " + num(prev) + " 跳到 " + num(n)
+                            + "：中间的小节没有铺出来，后面的谱面会整体错位");
                 }
                 prev = n;
                 first = false;
@@ -507,6 +512,7 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
         htmlAudit = auditHtmlBars(html, r.issues);
         r.htmlTracks = htmlAudit.tracks;
         r.htmlBarnos = htmlAudit.barnos;
+        r.htmlBarPairs = htmlAudit.barPairs;
         // 一条谱轨都没有 = 这份 HTML 不是谱面（或 writer 把轨全吞了），
         // 那就没资格说「HTML 的小节号核过了」。
         r.htmlChecked = (htmlAudit.tracks > 0);
@@ -590,13 +596,40 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
 
     // 3c) 逐个 part 查：小节号连续、尾节是整小节休止、每小节时值守恒。
     for (const auto& p : parts) {
+        // 首小节号从来没被核过（v1.215.0）：下面的循环从 k=1 起，只比**相邻
+        // 两个号**，第一个号不在任何比较对里。于是 `<measure number="7">`
+        // 打头的输出照样「自检通过」，报告还印着「小节号连续」——133 份素材
+        // 里 49 份的每个谱表只有 1 节，这一句话一对都没比过。
+        //
+        // 首节号只有两种合法写法：`number="1"`（没有弱起），或
+        // `number="0" implicit="yes"`（弱起/被截短的首节）。第二种的
+        // implicit 标志不是装饰——缺了它，导入器会把这一节当成正式的第 0
+        // 小节印出来，谱面凭空多一行号。133 份素材的 174 个 part 实测只有
+        // 这两种写法（19 个 "0"+implicit、155 个 "1"），加了这条判据零误报。
+        if (!p.measures.empty()) {
+            const Measure& head = p.measures.front();
+            ++r.xmlFirstBars;
+            if (head.number != "0" && head.number != "1") {
+                add(r.issues, p.id + " 第 1 个 <measure>",
+                    "首小节号是 \"" + head.number
+                    + "\"，只能是 1（无弱起）或 0（弱起）");
+            } else if (head.number == "0" && !head.implicit) {
+                add(r.issues, p.id + " 第 1 个 <measure>",
+                    "小节号是 0 却没写 implicit=\"yes\"：导入器会把它当成"
+                    "正式的第 0 小节印出来，谱面凭空多一小节");
+            }
+        }
         for (size_t k = 1; k < p.measures.size(); ++k) {
             const std::string& prev = p.measures[k - 1].number;
             const std::string& cur = p.measures[k].number;
             // 自己数而不是 std::stol：数字离谱时 stol 会抛 out_of_range，
             // 自检工具不该因为一份坏文件把自己弄崩。
             long a = 0, b = 0;
-            if (parseDigits(prev, a) && parseDigits(cur, b) && b != a + 1)
+            if (!parseDigits(prev, a) || !parseDigits(cur, b)) continue;
+            // 只有两个号都拿到手才算「比过一对」——数不出来就没结论，
+            // 不该记进对数里（记了就是把「没看懂」说成「核过了」）。
+            ++r.xmlBarPairs;
+            if (b != a + 1)
                 add(r.issues, p.id,
                     "小节号跳变 " + prev + " -> " + cur
                     + "：中间的小节没有占位，导入器会把它当成同一节的延续");
@@ -657,14 +690,44 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         out += "、";
         // 已核与未核必须分开说：单小节曲子不印首节号，HTML 里一个小节号都
         // 没有，此时只能说「没有可比对的号」，不能说「小节号连续」。
-        if (r.htmlChecked && r.htmlBarnos > 0) {
-            out += "MusicXML 与 HTML 的小节号均连续";
-        } else if (r.htmlChecked) {
-            out += "MusicXML 的小节号连续；HTML 谱面 " + num(r.htmlTracks)
-                 + " 条谱轨均为单小节，首节号按设计不印、没有可比对的号"
-                   "（已核每条谱轨都铺出了小节）";
-        } else {
-            out += "小节号连续";
+        //
+        // v1.215.0：这条口径此前只落在 HTML 侧（v1.197.0），MusicXML 侧压根
+        // 没有「有没有比较对」的概念——133 份素材里 49 份的每个谱表只有 1 节
+        // （parts × (小节-1) == 0），一对都没比过，报告照样印「小节号连续」。
+        // 现在两侧各自按**真比过几对**说话：有对才说「连续」，没有就明说
+        // 「没有相邻两节」，并把首节号这一项核过的实情报出来。
+        //
+        // 两侧的对数天然不等：MusicXML 从第 1 节起就有号，HTML 按设计不印
+        // 首个号，所以同样 N 节时 HTML 少一对。把两个数都印出来，读者才不
+        // 会以为「HTML 也核了同样多」。
+        {
+            std::vector<std::string> clauses;
+            if (r.parts > 0) {
+                clauses.push_back(
+                    r.xmlBarPairs > 0
+                        ? "MusicXML " + num(r.xmlBarPairs) + " 对小节号连续"
+                        : "MusicXML 每个谱表只有 1 节、首节号已核，"
+                          "没有相邻两节可比");
+            }
+            if (r.htmlChecked) {
+                if (r.htmlBarPairs > 0)
+                    clauses.push_back("HTML " + num(r.htmlBarPairs) +
+                                      " 对小节号连续");
+                else if (r.htmlBarnos > 0)
+                    clauses.push_back(
+                        "HTML 谱面只有首节号（已核是 1 或 2）、"
+                        "没有相邻对可比");
+                else
+                    clauses.push_back(
+                        "HTML 谱面 " + num(r.htmlTracks) +
+                        " 条谱轨均为单小节、首节号按设计不印、没有可比对的号"
+                        "（已核每条谱轨都铺出了小节）");
+            }
+            if (clauses.empty()) clauses.push_back("没有可比对的号");
+            for (size_t i = 0; i < clauses.size(); ++i) {
+                if (i) out += "；";
+                out += clauses[i];
+            }
         }
         // 空小节：核了就报核过几节，全谱无空小节时也得说清「这是没有」而
         // 不是「都合格」。
