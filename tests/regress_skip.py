@@ -85,7 +85,10 @@ import os
 # v1.212.0 新增 vlq3byte.mid（3 字节 VLQ delta 18720 tick）。本轮只修测试
 # 侧的 VLQ 编码器、没有动任何导出字节，旧基线对这份新素材的三端输出与新 exe
 # 逐字节一致（实测 396 次比对 0 差异），所以不登记跳过——它照常参与零回归。
-NEW_FIXTURES = set()
+# v1.213.0 新增 edge/grace_bend_after.mid（弯音落在倚音放完之后）：旧版拿主音
+# 前的窗口猜倚音弯音，三端写 E4 而试听播 D4，三份产物与修复后必然不同，登记
+# 为跳过；它进入 v1.213.0 基线后，下一轮起撤出本表。
+NEW_FIXTURES = {"grace_bend_after.mid"}
 
 # v1.194.0 新增 onset_grace.mid（同 tick 的极短音 + 4 拍长音）：旧版把它当成
 # 倚音后「整组同 tick 音一起跳过」，第 1 小节只剩整小节休止、MusicXML 一个音

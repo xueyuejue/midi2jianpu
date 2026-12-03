@@ -864,6 +864,10 @@ struct NoteExpression {
     bool accent = false;
     BendMark bend = BendMark::None;
     int gracePitch = -1;   // >=0 表示本音前面带一个倚音（MIDI 音号），-1 表示无
+    // 倚音自己的时间窗（tick）。弯音必须按它发声那一刻算，不能借主音的窗口：
+    // 倚音结束后、主音前落下的弯音不属于倚音（v1.213.0）。
+    long graceTicks = 0;
+    long graceTicksEnd = 0;
 
     bool any() const {
         return staccato || staccatissimo || accent ||
@@ -873,11 +877,13 @@ struct NoteExpression {
     std::string symbol() const;  // 文本谱用的紧凑标记，如 "▼>"、"↗"
 };
 
-// 倚音音高也走与主音相同的弯音窗口。XML / 试听早已修正，文本与 HTML 过去
-// 直接印裸 MIDI 音号，弯音范围内会差一整个全音（v1.185.0）。
+// 倚音音高走**它自己**的弯音窗口 [graceTicks, graceTicksEnd]，与主音用
+// [startTicks, startTicks+durationTicks] 完全同一口径。旧版拿主音前的窗口
+// 猜，倚音结束之后才落下的弯音会被算到倚音头上，三端谱面与试听分叉
+// （v1.185.0 修正裸音号，v1.213.0 修正窗口）。
 // 无倚音返回原值；无弯音或偏移不足半音时同样原值返回。
 int correctedGracePitch(const NoteExpression& ne, const MidiData& data,
-                        long mainTick, int channel);
+                        int channel);
 
 class ExpressionMap {
 public:

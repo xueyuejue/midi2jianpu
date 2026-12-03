@@ -3315,6 +3315,13 @@ def main() -> None:
         f.write(gbdata)
     print(f"wrote {gbmid} ({len(gbdata)} bytes)")
 
+    # 倚音放完后才落下的弯音不算在倚音头上（v1.213.0 回归闸门）
+    gabmid = os.path.join(here, "edge", "grace_bend_after.mid")
+    with open(gabmid, "wb") as f:
+        gabdata = build_grace_bend_after()
+        f.write(gabdata)
+    print(f"wrote {gabmid} ({len(gabdata)} bytes)")
+
     # 同 tick 极短音不是倚音、长音不许被吞（v1.194.0 回归闸门）
     ogmid = os.path.join(here, "onset_grace.mid")
     with open(ogmid, "wb") as f:
@@ -4909,6 +4916,36 @@ def build_grace_bend() -> bytes:
     t1.bend(0, 16383, 20)
     t1.note(0, 62, 0x5A, 20, 40)    # D4 倚音
     t1.note(0, 60, 0x5A, 41, 480)   # C4 主音，弯后 D4
+    for i, pitch in enumerate((64, 65, 67, 69, 71, 72), start=2):
+        t1.note(0, pitch, 0x5A, i * DIV, DIV)
+
+    return (b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV)
+            + t0.render() + t1.render())
+
+
+def build_grace_bend_after() -> bytes:
+    """倚音结束之后才落下的弯音不属于倚音（v1.213.0 回归闸门）。
+
+    与 build_grace_bend() 只差弯音时刻：这里 tick 65 才推满弯音，而 D4 倚音
+    在 tick 20~60 已经放完，C4 主音在 tick 70 才起。旧版拿主音前的窗口
+    [70-30, 70] 猜倚音弯音，把 65 那次算进来，三端谱面写 E4（3），而试听
+    按倚音自己的区间算仍是 D4（2）——同一份文件耳朵与眼睛差一个全音。
+    弯音在 65，主音 70 起，因此主音自己也不弯：这一份同时守住「倚音不借
+    主音窗口」和「主音不倒吃倚音前的弯音」。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Mel"))
+    t1.add(0, bytes([0xC0, 0x00]))
+    t1.bend_range(0, 2, 0)
+    t1.bend(0, 16383, 65)           # 倚音放完（60）之后、主音（70）之前
+    t1.note(0, 62, 0x5A, 20, 40)    # D4 倚音
+    t1.note(0, 60, 0x5A, 70, 480)   # C4 主音，gap = 10 < 1/16 拍
     for i, pitch in enumerate((64, 65, 67, 69, 71, 72), start=2):
         t1.note(0, pitch, 0x5A, i * DIV, DIV)
 

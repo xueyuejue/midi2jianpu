@@ -5322,6 +5322,28 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
         (xml134.match(/<pitch>/g) || []).length === 3,
     'WASM MusicXML 写到第 11 小节且保留 3 颗音', xml134.slice(-160));
 }
+// ---- 135. 倚音的弯音按它自己的发声时刻算（v1.213.0）----
+// edge/grace_bend_after.mid：D4 倚音在 tick 20~60，弯音 tick 65 才落下，
+// C4 主音 tick 70 起。旧版用主音前的窗口猜倚音弯音，三端写 E4 而试听
+// 播 D4。网页这里把文本 / HTML / MusicXML / notes JSON 一起核。
+{
+  const midi135 = readFileSync(path.join(FIXTURES, 'edge', 'grace_bend_after.mid'));
+  const w135 = makeCaller(mod); w135.setMidi(midi135); w135.setLyrics('');
+  const text135 = w135.call('midi2jianpu_parse', 0, 1) || '';
+  const html135 = w135.call('midi2jianpu_html', 0, 1) || '';
+  const xml135 = w135.call('midi2jianpu_musicxml', 0, 1) || '';
+  const notes135 = JSON.parse(w135.call('midi2jianpu_get_notes_json', 0, 1) || '[]');
+  check(text135.includes('(2)') && !text135.includes('(3)'),
+    'WASM 文本谱倚音写未弯的 D（2）', text135.slice(0, 200));
+  check(html135.includes("<span class='grace'>2</span>") &&
+        !html135.includes("<span class='grace'>3</span>"),
+    'WASM HTML 倚音列同样是 D', html135.slice(0, 200));
+  check(xml135.includes('<grace/><pitch><step>D</step>') &&
+        !xml135.includes('<grace/><pitch><step>E</step>'),
+    'WASM MusicXML 倚音也是 D', xml135.slice(0, 200));
+  check(notes135.length > 0 && notes135[0].pitch === 62,
+    'WASM 试听的倚音仍是 D4(62)，与三端谱面同高', JSON.stringify(notes135[0] || null));
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

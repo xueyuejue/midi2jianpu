@@ -1288,7 +1288,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                 const NoteExpression ae0 = expr.noteAt(seg.start, seg.channel);
                 if (ae0.hasGrace()) {
                     // 与文本谱 / HTML / 试听共用同一份修正（v1.185.0）。
-                    int gp = correctedGracePitch(ae0, data, seg.start, seg.channel);
+                    int gp = correctedGracePitch(ae0, data, seg.channel);
                     int gpc = gp % 12; if (gpc < 0) gpc += 12;
                     int goct = xmlOctaveOf(gp, &foldedOctaves);
                     const bool gflat = prefersFlats(keys.at(seg.start));

@@ -1393,7 +1393,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                 if (ne.hasGrace())
                     graceHtml = "<span class='grace'>" +
                                 htmlEscape(pitchToJianpu(
-                                    correctedGracePitch(ne, data, n.startTicks, n.channel),
+                                    correctedGracePitch(ne, data, n.channel),
                                     keys.at(n.startTicks))) +
                                 "</span>";
                 // 不要再排除第一个音：休止符是单独插入的列，本来就不参与歌词分配，
@@ -1491,7 +1491,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                 if (ne.hasGrace())
                     graceHtml = "<span class='grace'>" +
                                 htmlEscape(pitchToJianpu(
-                                    correctedGracePitch(ne, data, n.startTicks, n.channel),
+                                    correctedGracePitch(ne, data, n.channel),
                                     keys.at(n.startTicks))) +
                                 "</span>";
 

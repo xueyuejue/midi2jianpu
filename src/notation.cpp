@@ -1953,7 +1953,7 @@ static std::string formatTrack(
         std::string head;
         if (ne.hasGrace())
             head = "(" + pitchToJianpu(
-                             correctedGracePitch(ne, data, n.startTicks, n.channel),
+                             correctedGracePitch(ne, data, n.channel),
                              keys.at(n.startTicks)) + ")";
         bool toneWritten = false;
         for (size_t k = idx; k < grpEnd; k++) {
@@ -2369,10 +2369,13 @@ int foldBendPitch(int pitch, double off, bool* folded) {
 }
 
 int correctedGracePitch(const NoteExpression& ne, const MidiData& data,
-                        long mainTick, int channel) {
+                        int channel) {
     if (!ne.hasGrace()) return ne.gracePitch;
-    const double off = pitchBendOffset(data, mainTick - data.division / 16,
-                                       mainTick, channel);
+    // 倚音自己的发声区间；与主音的 pitchBendOffset(start, start+duration)
+    // 同口径。绝不再用「主音前 division/16」猜——那会把倚音结束后才落下的
+    // 弯音算进倚音，谱面写 E4 而耳朵听到 D4（v1.213.0）。
+    const double off = pitchBendOffset(data, ne.graceTicks, ne.graceTicksEnd,
+                                       channel);
     return foldBendPitch(ne.gracePitch, off);
 }
 
@@ -4598,6 +4601,11 @@ ExpressionMap::ExpressionMap(const MidiData& data) {
                 graceNotes_.insert({prev->startTicks, prev->channel});
                 NoteExpression& dst = notes_[{cur->startTicks, cur->channel}];
                 dst.gracePitch = prev->pitch;
+                dst.graceTicks = prev->startTicks;
+                // 与主音一致用 durationTicks（不是 rawDurationTicks）：
+                // 弯音窗口问的是「这颗音实际占的区间」。
+                dst.graceTicksEnd = prev->startTicks
+                                  + (prev->durationTicks > 0 ? prev->durationTicks : prevRaw);
             }
         }
     }

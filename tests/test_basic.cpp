@@ -12699,6 +12699,58 @@ int main() {
               "无弯音时倚音仍写裸 D，零回归");
     }
 
+    // v1.213.0：倚音的弯音必须取它自己的发声区间。旧版用主音前的
+    // [mainTick-div/16, mainTick] 猜，把倚音结束后才落下的弯音算到倚音头上，
+    // 三端谱面写 E4 而试听播放 D4。
+    std::cout << "\n测试 v1.213.0：倚音自己的弯音窗口\n";
+    {
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.trackNames[1] = "Mel";
+        auto addNote = [&](long tick, int pitch, long dur) {
+            NoteEvent n;
+            n.track = 1; n.channel = 0; n.velocity = 90;
+            n.pitch = pitch; n.startTicks = tick; n.durationTicks = dur;
+            d.notes.push_back(n);
+        };
+        addNote(20, 62, 40);    // D4 倚音，[20,60)
+        addNote(70, 60, 480);   // C4 主音，gap = 10（合法倚音）
+        const int tail[6] = {64, 65, 67, 69, 71, 72};
+        for (int i = 0; i < 6; i++)
+            addNote((long)(i + 2) * 480, tail[i], 480);
+        PitchBendPoint pb;
+        pb.tick = 65; pb.value = 16383; pb.channel = 0; pb.range = 2.0;
+        d.pitchBends.push_back(pb);   // 倚音放完后才推满弯音
+
+        ExpressionMap em(d);
+        const NoteExpression ne = em.noteAt(70, 0);
+        check(ne.hasGrace() && ne.graceTicks == 20 && ne.graceTicksEnd == 60,
+              "倚音记下自己的起止 tick（20~60），不借主音窗口");
+        check(correctedGracePitch(ne, d, 0) == 62,
+              "倚音结束后的弯音不算在倚音上（仍是 D4/62）");
+
+        const KeyEstimate k = estimateKey(d);
+        const std::string txt = formatJianpu(d, k, false, nullptr);
+        check(txt.find("(2)") != std::string::npos &&
+                  txt.find("(3)") == std::string::npos,
+              "文本谱倚音写裸 D（2），与试听一致");
+        const std::string html = renderHtml(d, k, "t");
+        check(html.find("<span class='grace'>2</span>") != std::string::npos &&
+                  html.find("<span class='grace'>3</span>") == std::string::npos,
+              "HTML 倚音列同样是裸 D");
+        const std::string xml = renderMusicXml(d, k);
+        check(xml.find("<grace/><pitch><step>D</step>") != std::string::npos &&
+                  xml.find("<grace/><pitch><step>E</step>") == std::string::npos,
+              "MusicXML 倚音也是 D，三端不再与试听分叉");
+
+        MidiData during = d;
+        during.pitchBends[0].tick = 30;   // 弯音落在倚音发声期间
+        ExpressionMap em2(during);
+        check(correctedGracePitch(em2.noteAt(70, 0), during, 0) == 64,
+              "弯音落在倚音自己区间内仍算数（E4/64）");
+    }
+
     std::cout << "\n测试 v1.186.0：外部歌词改选旋律轨后和弦检测同步排除人声\n";
     {
         MidiData d;

@@ -7655,6 +7655,32 @@ def main():
     _ht = open(_html, encoding="utf-8").read() if os.path.exists(_html) else ""
     check(rc == 0 and _ht.count("class='measure'") == 11,
           "HTML 也是 11 小节，实际 %d" % _ht.count("class='measure'"), err)
+    group("[186] v1.213.0 倚音的弯音按它自己的发声时刻算")
+    # grace_bend.mid 的弯音落在倚音期间，倚音该是弯后 E4（旧断言在 [163]）。
+    # 这份只把弯音挪到倚音放完之后、主音起音之前：倚音当时并未弯，
+    # 旧版却用主音前的窗口把这次弯音算进倚音，三端写 E 而试听播 D。
+    _gab = os.path.join(FIXTURES, "edge", "grace_bend_after.mid")
+    check(os.path.exists(_gab), "grace_bend_after.mid 素材存在", _gab)
+    with tempfile.TemporaryDirectory() as td:
+        _gt = os.path.join(td, "g.txt")
+        _gh = os.path.join(td, "g.html")
+        _gx = os.path.join(td, "g.xml")
+        rc, _, err = run(exe, _gab, "--key", "C", "--player",
+                         "--output", _gt, "--html", _gh, "--musicxml", _gx)
+        _gtext = open(_gt, encoding="utf-8").read()
+        _ghtml = open(_gh, encoding="utf-8").read()
+        _gxml = open(_gx, encoding="utf-8").read()
+    check(rc == 0, "倚音后弯音素材三端正常导出", err[-200:])
+    check("(2)" in _gtext and "(3)" not in _gtext,
+          "文本谱倚音写未弯的 D（2），不是弯后 E（3）", _gtext[:200])
+    check("<span class='grace'>2</span>" in _ghtml and
+          "<span class='grace'>3</span>" not in _ghtml,
+          "HTML 倚音列同样是 D", _ghtml[:200])
+    check("<grace/><pitch><step>D</step>" in _gxml and
+          "<grace/><pitch><step>E</step>" not in _gxml,
+          "MusicXML 倚音也是 D", _gxml[:200])
+    check('"notes":[[20,40,62,1,90]' in _ghtml,
+          "试听数据仍是 D4(62)，与三端谱面同高", _ghtml[:300])
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={
