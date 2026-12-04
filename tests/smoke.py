@@ -2916,8 +2916,10 @@ def main():
     check(rc2 == 0 and "0 失败" in out2, "MusicXML 时值校验自测通过",
           out2[-200:])
     rc3, out3, _ = run(sys.executable, audit)
-    check(rc3 == 0 and "0 处不一致" in out3,
-          "全部 94 份素材的 MusicXML 时值一致性校验通过", out3[-200:])
+    m3 = re.search(r"核过 ([1-9]\d*) 个音符的 duration/type（跳过 \d+，不一致 0）", out3)
+    check(rc3 == 0 and m3 is not None,
+          "全部 130 份素材的 MusicXML 时值一致性校验通过（核过 %s 个音符）"
+          % (m3.group(1) if m3 else "0"), out3[-200:])
 
     group("[80] v1.59.0 小节中间休止符精确拆段：文本谱拍数守恒")
     # rest_midbar.mid 把 1.75 / 1.25 拍两段非标准间隙夹在小节中间，后面

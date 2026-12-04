@@ -151,8 +151,38 @@ def html_rest_segments(html):
     return segs
 
 
+def xml_rest_segments_ex(xml):
+    """[(拍数, 是否整小节休止, 是否本 part 的尾段), ...]。
+
+    给「反向核对」用：HTML 按设计**不画**尾段休止与整小节休止，这两种段
+    不能算成漏画。必须**按 part 分别**判尾段——两个 part 的尾节时长不同，
+    全局看会误把 P1 的尾段当成中间段（bank_no_program.mid 就踩这条）。
+    没有 <part> 的合成串按单 part 处理，供自测使用。
+    """
+    m = DIV_RE.search(xml)
+    div = int(m.group(1)) if m else 480
+    bodies = re.findall(r"<part\b[^>]*>(.*?)</part>", xml, re.S) or [xml]
+    out = []
+    for body in bodies:
+        segs, cur, whole = [], 0, False
+        for nb in NOTE_RE.findall(body):
+            if "<rest" in nb:
+                du = DUR_RE.search(nb)
+                if du:
+                    cur += int(du.group(1))
+                whole = whole or '<rest measure="yes"' in nb
+            else:
+                if cur:
+                    segs.append((cur / div, whole, False))
+                    cur, whole = 0, False
+        if cur:
+            segs.append((cur / div, whole, True))
+        out.extend(segs)
+    return out
+
+
 def xml_rest_segments(xml):
-    """把 MusicXML 里连续的 <note><rest/> 合并成一段，返回各段真实拍数。"""
+    """各段真实拍数（原接口，跨 part 合并；保留给 find_approx 与既有自测）。"""
     m = DIV_RE.search(xml)
     div = int(m.group(1)) if m else 480
     segs, cur = [], 0
@@ -168,6 +198,16 @@ def xml_rest_segments(xml):
     if cur:
         segs.append(cur / div)
     return segs
+
+
+# 记谱精度边界：30 tick 倚音空隙印不出来，HTML 没有 0 列是设计如此。
+# 登记时写清原因，别按「形状」放行（与 check_bar_beats.OFFGRID_FIXTURES 同口径）。
+PRECISION_FIXTURES = {
+    "grace_hole_dev.mid": "30 tick 倚音空隙小于 1/8 拍，HTML 按记谱精度不画",
+    # 下面两份的休止在 XML 里带 voice/staff，HTML 按设计不画成 0 列：
+    "onset_grace.mid": "同 tick 极短音 + 长音，休止在 voice 2（v1.194 记谱边界）",
+    "staff_switch.mid": "大谱表两节休止分别带 staff=1/2，HTML 不按 0 列画",
+}
 
 
 # 「不足 1/8 拍的部分印不出来」的素材登记 + 上界放行：HTML 休止段允许比
@@ -200,6 +240,32 @@ def find_approx(html_segs, xml_segs, tol=0.0):
     return out
 
 
+def missing_rest_segments(html_segs, xml_segs_ex, fixture=""):
+    """HTML 一段休止都没画、XML 却有「必须画出」的段时报错。
+
+    find_approx() 只从 HTML 侧出发：html_segs 为空时循环零次，返回 []。
+    于是 writer 把 0 列整段吞掉（v1.63 修过的同类回归）时，三道守卫同时
+    放行——HTML 小节数没变，文本谱/MusicXML 的休止也没变。v1.219 补这条
+    反向核对，只堵「全丢」这个最严重的口子；部分丢失仍由 find_approx
+    按既有分段口径处理，避免把合法的跨小节分段差异误判成漏画。
+
+    「必须画出」= 非本 part 尾段 + 非整小节休止 + 不小于 1/8 拍 + 不在
+    登记过的边界表里。130 份素材实测 17 份 HTML 无休止段：15 份是尾段 /
+    整小节 / 小于 1/8 拍，另 2 份的休止在 voice 2 或带 staff，按登记理由
+    放行，补判据零误报。
+    """
+    if html_segs:
+        return []
+    must = [b for b, whole, tail in xml_segs_ex
+            if not tail and not whole and b >= FLOOR_TOL - EPS]
+    if fixture in PRECISION_FIXTURES and must:
+        must = []
+    if not must:
+        return []
+    return ["HTML 没有画出任何休止列，而 MusicXML 有 %d 段必须画出的休止"
+            "（共 %.3f 拍）" % (len(must), sum(must))]
+
+
 def render(exe, mid, td, tag):
     out = {}
     for flag, ext in (("--output", "txt"), ("--html", "html"),
@@ -224,12 +290,16 @@ def audit(exe, verbose=True):
             stem = os.path.splitext(os.path.basename(mid))[0]
             r = render(exe, mid, td, "a")
             hs = html_rest_segments(r["html"].decode("utf-8", "replace"))
-            xs = xml_rest_segments(r["xml"].decode("utf-8", "replace"))
+            xml_text = r["xml"].decode("utf-8", "replace")
+            xs_ex = xml_rest_segments_ex(xml_text)
+            xs = xml_rest_segments(xml_text)
             total_segs += len(hs)
             total_beats += sum(hs)
             for msg in find_approx(hs, xs,
                                    APPROX_FIXTURES.get(
                                        os.path.basename(mid), 0.0)):
+                errors.append("%s: %s" % (stem, msg))
+            for msg in missing_rest_segments(hs, xs_ex, os.path.basename(mid)):
                 errors.append("%s: %s" % (stem, msg))
     if verbose:
         print("fixtures %d / HTML 休止段 %d / 总拍数 %.3f"
@@ -472,10 +542,43 @@ def self_test():
     ck(not find_approx([2.0], [5.0, 1.0]), "跨小节分段差异（差 3 拍）豁免")
     ck(not find_approx([4.0, 4.0], [8.0]), "整小节切开（差 4 拍）豁免")
     ck(find_approx([2.0], [2.5]), "2.5 拍画成 2 拍（差 0.5）必须报错")
-    ck(not find_approx([], [1.75]), "HTML 没有休止列时不报错")
+    # find_approx 是单向的：HTML 段全丢时它返回空表，这件事由下面新增的
+    # missing_rest_segments 反向核对守，不能在这里把零样本写成「通过」。
+    ck(not find_approx([], [1.75]), "find_approx 只从 HTML 段出发，空表返回空表")
     ck(not find_approx([3.625], [3.708]),
        "差不到 1/8 拍是记谱精度下限（1780 tick 的晚进声部），不报")
     ck(find_approx([3.5], [3.708]), "差 0.208 拍超过 1/8 拍，仍要报")
+
+    # ---- v1.219：休止列全丢不能再算通过 ----
+    xex = [(1.75, False, False), (0.5, False, True)]
+    ck(xml_rest_segments_ex(
+        "<divisions>480</divisions>"
+        "<note><rest/><duration>840</duration></note>"
+        "<note><pitch><step>C</step></pitch><duration>480</duration></note>"
+        "<note><rest/><duration>240</duration></note>") == xex,
+       "XML 休止段要标出整小节与尾段")
+    ck(xml_rest_segments_ex(
+        "<divisions>480</divisions>"
+        '<note><rest measure="yes"/><duration>1920</duration></note>'
+        "<note><pitch><step>C</step></pitch><duration>480</duration></note>")
+       == [(4.0, True, False)],
+       "measure=yes 的段必须标成整小节休止")
+    ck(bool(missing_rest_segments([], xex)),
+       "HTML 零段但 XML 有非尾休止段必须报错")
+    ck(not missing_rest_segments([], [(4.0, False, True)]),
+       "只有尾段休止时 HTML 不画是合法的")
+    ck(not missing_rest_segments([], [(4.0, True, False)]),
+       "只有整小节休止时 HTML 不画是合法的")
+    ck(not missing_rest_segments([], [(0.04, False, False)]),
+       "小于 1/8 拍的精度边界段不要求 HTML 画出")
+    ck(not missing_rest_segments([], xex, "grace_hole_dev.mid"),
+       "登记过的倚音精度边界素材放行")
+    ck(not missing_rest_segments([], xex, "staff_switch.mid"),
+       "登记过的带 staff 大谱表素材放行")
+    ck(not missing_rest_segments([1.75], xex),
+       "HTML 有段时仍走 find_approx，反向核对不重复判定")
+    ck(bool(missing_rest_segments(html_rest_segments(""), xex)),
+       "真实零列输入经过 html_rest_segments 后必须被反向核对抓到")
 
     ck(norm_html("midi2jianpu v1.60.0") == "midi2jianpu vX.Y.Z",
        "页脚版本号归一化")

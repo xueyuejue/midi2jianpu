@@ -48,7 +48,7 @@ jobs:
         # 这条通道自己先自测，避免「诊断工具坏了却没人知道」。
         run: python3 tests/smoke.py --self-test
 
-      - name: MusicXML 时值一致性（18 项自测 + 130 份素材）
+      - name: MusicXML 时值一致性（27 项自测 + 130 份素材）
         # 逐个 <note> 核对 <duration> 与 <type>/<dot/>；休止符间隙必须拆成
         # 标准时值之和，<rest measure="yes"/> 全小节休止按惯例豁免。
         run: |
@@ -88,7 +88,7 @@ jobs:
           python3 tests/check_html_dots.py --self-test
           python3 tests/check_html_dots.py
 
-      - name: HTML 休止符精确性（79 项自测 + 130 份素材）
+      - name: HTML 休止符精确性（89 项自测 + 130 份素材）
         # 文本谱 / MusicXML 已精确拆段，HTML 也必须拆成标准时值之和；
         # 精确档不碎片化、拆不干净保留旧兜底。--regress 在本地做结构回归。
         run: |

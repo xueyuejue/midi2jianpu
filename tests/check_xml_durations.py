@@ -53,23 +53,59 @@ def default_exe():
     return os.path.join(ROOT, "build", "midi2jianpu")
 
 
-def note_mismatches(xml):
-    """返回 [(duration, 实际拍数, type, 是否附点, 名义拍数)]。"""
-    m = re.search(r"<divisions>(\d+)</divisions>", xml)
-    div = int(m.group(1)) if m else 480
+# xs:decimal 词法：两端 XML 空白折叠、可选正负号、整数部分或 ".5"、小数部分；
+# 必须正好读到末尾。v1.217 的 C++ --verify 已按这个口径读，独立 Python 守卫
+# 不能还用 (\d+)——合法写法会被整颗跳过，错误时长因此静默放行（#25/#27）。
+DEC_RE = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$")
+
+
+def read_xs_decimal(text):
+    """读非负担：xs:decimal 还允许负号，但 duration/divisions 要的是非负量。"""
+    if text is None:
+        return None
+    s = text.strip(" \t\r\n")
+    if s.startswith("-") or not DEC_RE.match(s):
+        return None                         # -480 / 480abc / 4+3 / 1e3 都作废
+    return float(s)
+
+
+def new_stats():
+    """真核过多少颗音符；结论句只按这个数说话。"""
+    return {"checked": 0, "skipped": 0}
+
+
+def note_mismatches(xml, stats=None):
+    """返回 [(duration, 实际拍数, type, 是否附点, 名义拍数)]。stats 记实测量。"""
+    stats = new_stats() if stats is None else stats
+    stats.setdefault("checked", 0)
+    stats.setdefault("skipped", 0)
+    m = re.search(r"<divisions>([^<]*)</divisions>", xml)
+    div = read_xs_decimal(m.group(1)) if m else 480.0
     out = []
-    for body in NOTE_RE.findall(xml):
-        dm = re.search(r"<duration>(\d+)</duration>", body)
+    bodies = NOTE_RE.findall(xml)
+    if div is None or div <= 0:
+        # 读不出可用的 divisions 就没有时值基准，不能拿默认 480 去核
+        stats["skipped"] += len(bodies)
+        return out
+    for body in bodies:
+        dm = re.search(r"<duration>([^<]*)</duration>", body)
         if not dm:
-            continue                       # grace note 不占时长
+            stats["skipped"] += 1           # grace note 不占时长
+            continue
         if '<rest measure="yes"' in body:
-            continue                       # 全小节休止是标准写法
+            stats["skipped"] += 1           # 全小节休止是标准写法
+            continue
         tm = re.search(r"<type>([^<]+)</type>", body)
         if not tm:
+            stats["skipped"] += 1
             continue
-        dur = int(dm.group(1))
+        dur = read_xs_decimal(dm.group(1))
+        if dur is None or tm.group(1).strip() not in TYPE_BEATS:
+            stats["skipped"] += 1           # 读不出来就没结论，不当 0 也不猜 1 拍
+            continue
+        stats["checked"] += 1
         beats = dur / div
-        want = TYPE_BEATS.get(tm.group(1), 1.0)
+        want = TYPE_BEATS[tm.group(1).strip()]
         if "<dot/>" in body:
             want *= 1.5
         if "<time-modification>" in body:
@@ -117,12 +153,13 @@ def render_all(exe, mid, td, tag):
             rd(xml))
 
 
-def audit_fixtures(exe):
+def audit_fixtures(exe, stats=None):
     bad = []
+    stats = new_stats() if stats is None else stats
     with tempfile.TemporaryDirectory() as td:
         for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
             xml = render(exe, p, td, "check")
-            for row in note_mismatches(xml):
+            for row in note_mismatches(xml, stats):
                 bad.append((os.path.basename(p), row))
     return bad
 
@@ -236,6 +273,37 @@ def self_test():
        "<beam> 也会被剥掉，连梁不参与零回归比对")
     ok(note_mismatches(doc(note(240, "eighth"), div=480)) == [],
        "显式 divisions=480")
+
+    # ---- v1.219：按 schema 词法读数值；零样本不算通过 ----
+    ok(read_xs_decimal("480") == 480.0 and read_xs_decimal("+480") == 480.0
+       and read_xs_decimal(" 480 ") == 480.0
+       and read_xs_decimal("480.0") == 480.0
+       and read_xs_decimal(".5") == 0.5,
+       "xs:decimal 合法写法都要读出来")
+    ok(read_xs_decimal("480abc") is None and read_xs_decimal("-480") is None
+       and read_xs_decimal("4+3") is None and read_xs_decimal("1e3") is None
+       and read_xs_decimal("") is None,
+       "非法写法一律作废")
+    ok(len(note_mismatches(doc(note(960, "quarter")))) == 1,
+       "普通数字写法的错值必须报")
+    for label, text in [("正号", "+960"), ("两端空白", " 960 "),
+                        ("小数", "960.0")]:
+        xml = doc('<note><pitch><step>C</step></pitch>'
+                  '<duration>%s</duration><voice>1</voice>'
+                  '<type>quarter</type></note>' % text)
+        ok(len(note_mismatches(xml)) == 1,
+           r"%s写法的错值必须报（旧版 (\d+) 整颗跳过）" % label)
+    st = new_stats()
+    note_mismatches(doc(note(480, "quarter")), st)
+    ok(st == {"checked": 1, "skipped": 0}, "实测量要记到每颗核过的音符：%r" % st)
+    st = new_stats()
+    note_mismatches(doc('<note><pitch><step>C</step></pitch>'
+                        '<duration>999</duration><voice>1</voice></note>'), st)
+    ok(st["checked"] == 0 and st["skipped"] == 1,
+       "没有 <type> 的音符是没核到，不是通过：%r" % st)
+    st = new_stats()
+    note_mismatches(doc(note(480, "quarter"), div=0), st)
+    ok(st["checked"] == 0, "divisions 读不出来时不能拿默认值硬核：%r" % st)
     print("check_xml_durations self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL]", f)
@@ -263,14 +331,22 @@ def main():
     if not os.path.exists(exe):
         print("找不到 CLI：", exe)
         return 2
-    bad = audit_fixtures(exe)
+    stats = new_stats()
+    bad = audit_fixtures(exe, stats)
     if bad:
         print("MusicXML 时值不一致：%d 处" % len(bad))
         for name, row in bad[:20]:
-            print("  %s duration=%d beats=%s type=%s dot=%s nominal=%s" %
+            print("  %s duration=%s beats=%s type=%s dot=%s nominal=%s" %
                   (name, row[0], row[1], row[2], row[3], row[4]))
         return 1
-    print("MusicXML 时值一致性：全部 fixture 0 处不一致")
+    if stats["checked"] == 0:
+        # 一颗都没核到时「0 处不一致」是空结论：writer 把 <type> 全丢、
+        # 或者 divisions 读不出来，旧版照样报通过（v1.219 修）。
+        print("MusicXML 时值一致性：本次未核到任何音符时长（跳过 %d），不做判断"
+              % stats["skipped"])
+        return 1
+    print("MusicXML 时值一致性：核过 %d 个音符的 duration/type（跳过 %d，"
+          "不一致 0）" % (stats["checked"], stats["skipped"]))
     return 0
 
 
