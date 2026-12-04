@@ -19,7 +19,8 @@ score-partwise 是一张矩形谱：各 <part> 的 <measure> 按「在自己 par
   1. 同一份 XML 里所有 part 的 <measure number> 序列完全相同；
   2. 每个 part 的尾节（最后一条有音的小节之后）必须是整小节休止：含
      `<rest measure="yes"/>`、且不含任何 <pitch>/<unpitched>；
-  3. 小节号逐个 +1（弱起从 0 起算也一样）。
+  3. 首小节号只能是 1（无弱起）或 0 且带 implicit="yes"（弱起）；其余小节
+     号逐个 +1（弱起从 0 起算也一样）。只有两个数都读得出来才算「比过一对」。
 
 `--regress OLD` 做的是**定向证明**：把新版每个 part 多出来的尾节删掉，剩下的
 必须与旧版逐字节相同。于是「本轮只补了尾节」这件事不靠人眼，靠 diff。
@@ -46,6 +47,14 @@ import regress_skip  # noqa: E402
 # <part> 之间不嵌套；<measure> 之间也不嵌套，非贪婪匹配到自己的收尾即可。
 PART_RE = re.compile(r'<part id="([^"]+)">(.*?)</part>', re.S)
 MEAS_RE = re.compile(r'[ \t]*<measure number="([^"]+)"[^>]*>.*?</measure>\n?', re.S)
+# implicit 是 XML 属性，不是子元素；按属性的词法读，兼容单双引号与等号空白。
+IMPLICIT_RE = re.compile(r'\bimplicit\s*=\s*[\'"]yes[\'"]')
+
+
+def new_stats():
+    """审计里**真核到**的量。结论句只报这些数，不报没核过的断言。"""
+    return {"part_pairs": 0, "tail_measures": 0,
+            "first_bars": 0, "bar_pairs": 0}
 
 
 def default_exe():
@@ -97,9 +106,11 @@ def tail_len(measures):
     return n
 
 
-def audit_xml(xml, label):
-    """一份 XML 的矩形谱问题列表（空 = 合格）。"""
+def audit_xml(xml, label, stats=None):
+    """一份 XML 的矩形谱问题列表（空 = 合格）。stats 是 new_stats() 的实测计数。"""
     errs = []
+    if stats is None:
+        stats = new_stats()
     ps = parts(xml)
     if not ps:
         return ["%s: 没有任何 <part>" % label]
@@ -117,6 +128,8 @@ def audit_xml(xml, label):
     base_pid = ps[0][0]
     base = seqs[base_pid]
     for pid, _ in ps:
+        if pid != base_pid:
+            stats["part_pairs"] += 1  # 与基准 part 比过一次，不管结果如何
         if seqs[pid] != base:
             errs.append("%s: part %s 的小节序列与 %s 不同（%d 节 vs %d 节）"
                         % (label, pid, base_pid, len(seqs[pid]), len(base)))
@@ -127,16 +140,35 @@ def audit_xml(xml, label):
         # measure="yes"）会让导入器按拍号去凑，谱面多出一串休止符。
         k = tail_len(ms)
         for num, body in ms[len(ms) - k:]:
+            stats["tail_measures"] += 1  # 真核过这一节的整小节休止写法
             if '<rest measure="yes"/>' not in body:
                 errs.append("%s: part %s 尾节 %s 不是整小节休止（缺 "
                             '<rest measure="yes"/>）' % (label, pid, num))
-        # 3) 小节号逐个 +1
+
+        # 3) 首节号：只有两种合法写法。C++ 侧 --verify 的 v1.215 判据同款，
+        # 两个独立实现必须同口径。缺 implicit 时导入器会把 0 号印成正式小节。
+        if ms:
+            stats["first_bars"] += 1
+            num, body = ms[0]
+            tag = body[:body.index('>') + 1] if '>' in body else body
+            if num not in ("0", "1"):
+                errs.append('%s: part %s 首小节号是 "%s"，只能是 1（无弱起）'
+                            '或 0（弱起）' % (label, pid, num))
+            elif num == "0" and not IMPLICIT_RE.search(tag):
+                errs.append('%s: part %s 首小节号是 0 却没写 implicit="yes"：'
+                            '导入器会把它当成正式的第 0 小节印出来'
+                            % (label, pid))
+
+        # 4) 其余小节号逐个 +1。首元素不在这个循环里，所以必须单独核（上面）。
+        # 两个数都读不出来就不算「比过一对」——把「没看懂」记成「核过」是
+        # 把空话说成结论（v1.215 同款硬约定）。
         nums = seqs[pid]
         for a, b in zip(nums, nums[1:]):
             try:
                 ia, ib = int(a), int(b)
             except ValueError:
                 continue
+            stats["bar_pairs"] += 1
             if ib != ia + 1:
                 errs.append("%s: part %s 小节号跳变 %s -> %s"
                             % (label, pid, a, b))
@@ -163,21 +195,28 @@ def strip_extra(new_xml, old_xml):
 
 def audit(exe):
     errs = []
-    for mid in fixtures():
+    stats = new_stats()
+    mids = fixtures()
+    for mid in mids:
         name = os.path.basename(mid)
         with tempfile.TemporaryDirectory() as td:
             xml = render(exe, mid, os.path.join(td, "o.xml"))
         if xml is None:
             errs.append("%s: 导出 MusicXML 失败" % name)
             continue
-        errs.extend(audit_xml(xml, name))
+        errs.extend(audit_xml(xml, name, stats))
     if errs:
         print("MusicXML 矩形谱审计：%d 处问题" % len(errs))
         for e in errs:
             print("  [FAIL]", e)
         return errs
-    print("MusicXML 矩形谱审计通过：%d 份素材各 part 等长、尾节均为整小节休止、"
-          "小节号连续" % len(fixtures()))
+    # 只报实测数，不写「均连续」这种在 0 个比较对时也成立的空结论：
+    # 130 份素材里有 49 份每 part 只有一节，一对相邻号都没比过。
+    print("MusicXML 矩形谱审计通过：%d 份素材；part 等长核过 %d 组，"
+          "尾节整小节休止核过 %d 节，首小节号核过 %d 个 part，"
+          "相邻小节号核过 %d 对"
+          % (len(mids), stats["part_pairs"], stats["tail_measures"],
+             stats["first_bars"], stats["bar_pairs"]))
     return []
 
 
@@ -328,6 +367,65 @@ def self_test():
     # 多改了一个音符时不能靠「删尾节」蒙混过去
     tampered = new.replace("<octave>4</octave>", "<octave>5</octave>", 1)
     ck(strip_extra(tampered, old) != old, "改动音符后不能伪装成尾节补齐")
+
+    # ---- v1.218.0：首小节号判据 + 「核过多少」的实测计数 ----
+    first5 = ('<score-partwise>\n' + _part("P1", [_meas("5", _tone())])
+              + '</score-partwise>\n')
+    ck(any("首小节号" in e for e in audit_xml(first5, "f5")),
+       "首号 5（单节）必须报错")
+
+    first2 = ('<score-partwise>\n'
+              + _part("P1", [_meas("2", _tone()), _meas("3", _tone())])
+              + '</score-partwise>\n')
+    ck(any("首小节号" in e for e in audit_xml(first2, "f2")),
+       "首号 2 后接 3（相邻连续）也必须报错")
+
+    first0 = ('<score-partwise>\n'
+              + _part("P1", [_meas("0", _tone()), _meas("1", _tone())])
+              + '</score-partwise>\n')
+    ck(any("implicit" in e for e in audit_xml(first0, "f0")),
+       "首号 0 缺 implicit 必须报错")
+
+    firstabc = ('<score-partwise>\n'
+                + _part("P1", [_meas("abc", _tone()), _meas("1", _tone())])
+                + '</score-partwise>\n')
+    ck(any("首小节号" in e for e in audit_xml(firstabc, "fa")),
+       "首号非数字必须报错")
+
+    first1 = ('<score-partwise>\n' + _part("P1", [_meas("1", _tone())])
+              + '</score-partwise>\n')
+    st = new_stats()
+    ck(audit_xml(first1, "f1", st) == []
+       and st["first_bars"] == 1 and st["bar_pairs"] == 0,
+       "单 part 单节应实测 1 个首号 / 0 对相邻：%r" % st)
+
+    st = new_stats()
+    ck(audit_xml(rect, "rect2", st) == []
+       and st["part_pairs"] == 1 and st["first_bars"] == 2
+       and st["bar_pairs"] == 2 and st["tail_measures"] == 0,
+       "两 part 两节应实测 1 组 / 2 个 / 2 对 / 0 节：%r" % st)
+
+    # 读不出来的相邻号不算「比过一对」——首元素也仍由上一批用例单独核过。
+    badnum = ('<score-partwise>\n'
+              + _part("P1", ['    <measure number="1">%s</measure>\n' % _tone(),
+                             '    <measure number="oops">%s</measure>\n' % _tone()])
+              + '</score-partwise>\n')
+    st = new_stats()
+    audit_xml(badnum, "bn", st)
+    ck(st["bar_pairs"] == 0 and st["first_bars"] == 1,
+       "读不出来的相邻号不能记成核过一对：%r" % st)
+
+    # implicit 按 XML 属性词法读：单引号与等号空白都合法。
+    loose = ('<score-partwise>\n'
+             + _part("P1", ['    <measure number="0" implicit = \'yes\'>%s</measure>\n'
+                            % _tone(), _meas("1", _tone())])
+             + '</score-partwise>\n')
+    ck(audit_xml(loose, "loose") == [],
+       "implicit 单引号与空白应合法：%r" % audit_xml(loose, "loose"))
+
+    st = new_stats()
+    ck(audit_xml(padded, "padded2", st) == [] and st["tail_measures"] == 1,
+       "尾节整小节休止应实测核过 1 节：%r" % st)
 
     print("check_xml_parts self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
