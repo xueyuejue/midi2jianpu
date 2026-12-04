@@ -65,7 +65,7 @@ jobs:
           python3 tests/check_xml_beams.py --self-test
           python3 tests/check_xml_beams.py
 
-      - name: 大谱表方向记号谱表归属（32 项自测 + 130 份素材）
+      - name: 大谱表方向记号谱表归属（43 项自测 + 130 份素材）
         # <direction> 的 <staff> 必须落在同小节同声部实际有音符的那行谱；
         # 旧实现按全曲多数侧算，声部换谱表时力度记号会印到空白谱行。
         # 覆盖硬约束：大谱表素材、换谱表素材、staff=2 与带 <offset> 的

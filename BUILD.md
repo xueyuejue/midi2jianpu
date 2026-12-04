@@ -74,7 +74,7 @@ python tests/check_xml_durations.py --self-test   # 27 项 MusicXML 时值自测
 python tests/check_xml_durations.py               # 全部 130 份素材逐个 note 校验
 python tests/check_xml_beams.py --self-test       # 39 项 MusicXML 连梁自测
 python tests/check_xml_beams.py                   # 全部 130 份素材 <beam> 结构审计
-python tests/check_xml_staff.py --self-test      # 32 项大谱表方向记号自测
+python tests/check_xml_staff.py --self-test      # 43 项大谱表方向记号自测
 python tests/check_xml_staff.py                  # 全部 130 份素材方向记号谱表归属
 python tests/check_bar_beats.py --self-test        # 29 项文本谱拍数自测（不编译也能跑）
 python tests/check_bar_beats.py                    # 全部 130 份素材拍数守恒

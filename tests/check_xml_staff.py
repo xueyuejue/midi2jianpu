@@ -41,10 +41,33 @@ FIX = os.path.join(ROOT, "tests", "fixtures")
 MEASURE_RE = re.compile(r"<measure\b[^>]*>(.*?)</measure>", re.S)
 NOTE_RE = re.compile(r"<note>(.*?)</note>", re.S)
 DIRECTION_RE = re.compile(r"<direction\b[^>]*>(.*?)</direction>", re.S)
-STAFF_RE = re.compile(r"<staff>(\d+)</staff>")
-VOICE_RE = re.compile(r"<voice>(\d+)</voice>")
-OFFSET_RE = re.compile(r"<offset>(\d+)</offset>")
-STAVES_RE = re.compile(r"<staves>(\d+)</staves>")
+# 数值标签按 schema 词法读：<staff>/<staves> 是 xs:positiveInteger /
+# xs:nonNegativeInteger，两端空白与可选 '+' 都合法；<voice> 是 xs:string，
+# 内容要原样保留（'+2' 与 '2' 是两个不同的声部名）。
+STAFF_RE = re.compile(r"<staff>(.*?)</staff>", re.S)
+VOICE_RE = re.compile(r"<voice>(.*?)</voice>", re.S)
+OFFSET_RE = re.compile(r"<offset>(.*?)</offset>", re.S)
+STAVES_RE = re.compile(r"<staves>(.*?)</staves>", re.S)
+INT_LEX_RE = re.compile(r"^[+]?[0-9]+$")
+
+
+def read_xsd_int(text):
+    """按 xs:integer 词法读非负整数，返回规范十进制串或 None。"""
+    if text is None:
+        return None
+    s = text.strip(" \t\r\n")
+    if not INT_LEX_RE.match(s):
+        return None
+    return str(int(s))
+
+
+def staff_value(inner):
+    """返回 (规范值或 None, 原始文本或 None)；原始 None 表示没写标签。"""
+    m = STAFF_RE.search(inner)
+    if not m:
+        return None, None
+    return read_xsd_int(m.group(1)), m.group(1)
+
 
 # MusicXML 4.0 <direction> 的固定子元素顺序。
 DIRECTION_ORDER = ("direction-type", "offset", "voice", "staff", "sound")
@@ -82,13 +105,16 @@ def measure_stats(body):
     voices = {}
     allst = set()
     for n in NOTE_RE.findall(body):
-        sm = STAFF_RE.search(n)
-        if not sm:
+        st, raw = staff_value(n)
+        if raw is None:
             continue
         vm = VOICE_RE.search(n)
         v = vm.group(1) if vm else "1"
-        voices.setdefault(v, set()).add(sm.group(1))
-        allst.add(sm.group(1))
+        # 读不出来的 staff 不能被当成「没写」：用哨兵占住位置，
+        # 让方向记号指向它时也判错，而不是无声放过。
+        key = st if st is not None else "<读不出:%s>" % raw.strip()
+        voices.setdefault(v, set()).add(key)
+        allst.add(key)
     return voices, allst
 
 
@@ -109,8 +135,8 @@ def direction_violations(xml):
             if any(pos[i] > pos[i + 1] for i in range(len(pos) - 1)):
                 out.append("第 %d 小节 <direction> 子元素顺序错: %s"
                            % (mi, " -> ".join(seq)))
-            sm = STAFF_RE.search(inner)
-            if not sm:
+            st, raw = staff_value(inner)
+            if raw is None:
                 continue          # 速度 / 段落名等全局记号不带 <staff>
             if "<wedge" in inner:
                 # 渐强渐弱楔形是一条跨小节（可能跨谱表）的 hairpin：起止必须
@@ -118,12 +144,16 @@ def direction_violations(xml):
                 # 行谱，逐小节归属检查在此不适用，改由 wedge_same_staff 保证
                 # 「起止同 staff」。
                 continue
+            if st is None:
+                out.append("第 %d 小节 <direction> 的 <staff>%s</staff> "
+                           "读不出可用的正整数" % (mi, raw.strip()))
+                continue
             vm = VOICE_RE.search(inner)
             allowed = voices.get(vm.group(1), allst) if vm else allst
-            if sm.group(1) not in allowed:
+            if st not in allowed:
                 detail = ",".join(sorted(allowed)) if allowed else "无音符"
                 out.append("第 %d 小节 <direction> 标 staff=%s，但该声部该小节"
-                           "只有 %s" % (mi, sm.group(1), detail))
+                           "只有 %s" % (mi, raw.strip(), detail))
     return out
 
 
@@ -131,41 +161,48 @@ PART_RE = re.compile(r"<part\b[^>]*>(.*?)</part>", re.S)
 
 
 def wedge_pairs(xml):
-    """逐 part 抽取楔形起止的 (start_staff, stop_staff, number) 列表。
+    """逐 part 抽取楔形起止的 (起点, 终点, number) 列表。
 
     楔形是跨小节（可能跨谱表）的一条 hairpin：crescendo / diminuendo 是
     起点，type="stop" 是终点，二者用同一个 number 配对；配对口径与
-    MusicXML 导出层一致（按 part 内的 number 匹配）。
+    MusicXML 导出层一致（按 part 内的 number 匹配）。每个端点是
+    (规范 staff 值或 None, 原始文本或 None)，None 原始文本表示没写标签。
     """
     out = []
     for part in PART_RE.finditer(xml):
         body = part.group(1)
-        starts = {}            # number -> start staff
+        starts = {}            # number -> 起点的 (value, raw)
         for d in DIRECTION_RE.finditer(body):
             inner = d.group(1)
             wm = re.search(r"<wedge type=\"(\w+)\" number=\"(\d+)\"", inner)
             if not wm:
                 continue
             num = wm.group(2)
-            sm = STAFF_RE.search(inner)
-            staff = sm.group(1) if sm else None
+            item = staff_value(inner)
             if wm.group(1) == "stop":
-                out.append((starts.get(num), staff, num))
+                out.append((starts.get(num), item, num))
             else:
-                starts[num] = staff
+                starts[num] = item
     return out
 
 
 def wedge_same_staff(xml):
     """一条楔形起止必须落同一谱表（v1.70.0 不变量）。"""
     out = []
-    for start_staff, stop_staff, num in wedge_pairs(xml):
-        if start_staff is None or stop_staff is None:
+    for start, stop, num in wedge_pairs(xml):
+        for label, item in (("起", start), ("止", stop)):
+            if item is not None and item[0] is None and item[1] is not None:
+                out.append("楔形 number=%s %s点 <staff>%s</staff> "
+                           "读不出可用的正整数" % (num, label, item[1].strip()))
+        if start is None or stop is None:
             continue
-        if start_staff != stop_staff:
+        sv, ev = start[0], stop[0]
+        if sv is None or ev is None:
+            continue
+        if sv != ev:
             out.append("楔形 number=%s 起 staff=%s、止 staff=%s："
                        "跨谱表断裂（起止必须落同一谱表）"
-                       % (num, start_staff, stop_staff))
+                       % (num, sv, ev))
     return out
 
 
@@ -192,18 +229,19 @@ def coverage_stats(exe):
             xml = run_xml(exe, mid, td, "audit")
             if xml is None:
                 continue
-            if int((STAVES_RE.search(xml).group(1)
-                    if STAVES_RE.search(xml) else "1")) >= 2:
+            sm = STAVES_RE.search(xml)
+            staves = read_xsd_int(sm.group(1)) if sm else "1"
+            if staves is not None and int(staves) >= 2:
                 stats["grand_files"] += 1
             if has_switch(xml):
                 stats["switch_files"] += 1
             for d in DIRECTION_RE.finditer(xml):
                 inner = d.group(1)
-                sm = STAFF_RE.search(inner)
-                if not sm:
+                st, raw = staff_value(inner)
+                if raw is None:
                     continue
                 stats["directions"] += 1
-                if sm.group(1) == "2":
+                if st == "2":
                     stats["staff2_dirs"] += 1
                 if OFFSET_RE.search(inner):
                     stats["offset_dirs"] += 1
@@ -454,6 +492,62 @@ def self_test():
     ok(wedge_same_staff('<direction><direction-type><wedge type="crescendo" '
                         'number="1"/></direction-type></direction>') == [],
        "楔形缺 <staff> 不误报（start/stop 缺一不判）")
+
+    # 30~39 v1.220：<staff>/<staves>/<voice> 按 schema 词法读。
+    ok(read_xsd_int("1") == "1" and read_xsd_int("+1") == "1"
+       and read_xsd_int(" 1 ") == "1" and read_xsd_int("01") == "1",
+       "xs:integer 的正号 / 两端空白 / 前导零都规范到 1")
+    ok(read_xsd_int("-1") is None and read_xsd_int("1.0") is None
+       and read_xsd_int("+") is None,
+       "负号 / 小数 / 空数位读不出来")
+
+    def raw_dir(staff, voice="1", note_staff="2", note_voice="1"):
+        return ('<measure number="1"><attributes><divisions>480</divisions>'
+                '<staves>2</staves></attributes>'
+                '<note><pitch><step>C</step><octave>4</octave></pitch>'
+                '<duration>480</duration><voice>%s</voice><type>quarter</type>'
+                '<staff>%s</staff></note>'
+                '<direction placement="above"><direction-type>'
+                '<dynamics><p/></dynamics></direction-type>'
+                '<voice>%s</voice><staff>%s</staff></direction></measure>'
+                % (note_voice, note_staff, voice, staff))
+
+    ok(any("只有 2" in x for x in direction_violations(raw_dir("+1"))),
+       "staff=+1 指向只有下行谱的小节仍要报")
+    ok(any("只有 2" in x for x in direction_violations(raw_dir(" 1 "))),
+       "staff=' 1 ' 指向只有下行谱的小节仍要报")
+    ok(direction_violations(raw_dir("+2", note_staff="+2")) == [],
+       "记号与音符同为 staff=+2 时不误报")
+    ok(any("只有 2" in x for x in direction_violations(
+           raw_dir("+1", voice="+2", note_voice="+2"))),
+       "voice=+2 按原样匹配后仍抓出错谱表")
+    ok(any("读不出" in x for x in direction_violations(raw_dir("abc"))),
+       "坏 staff 报读不出，不当成没写")
+
+    def raw_wedge(st1, st2):
+        def one(staff, num, typ):
+            return ('<measure number="%d"><attributes><divisions>480</divisions>'
+                    '<staves>2</staves></attributes>'
+                    '<note><pitch><step>C</step><octave>4</octave></pitch>'
+                    '<duration>480</duration><voice>1</voice><type>quarter</type>'
+                    '<staff>1</staff></note>'
+                    '<direction placement="above"><direction-type>'
+                    '<wedge type="%s" number="1"/></direction-type>'
+                    '<staff>%s</staff></direction></measure>'
+                    % (num, typ, staff))
+        return ('<?xml version="1.0" encoding="UTF-8"?>'
+                '<score-partwise version="4.0"><part id="P1">'
+                + one(st1, 1, "crescendo") + one(st2, 2, "stop")
+                + '</part></score-partwise>')
+
+    ok(any("跨谱表断裂" in x for x in wedge_same_staff(raw_wedge("1", "+2"))),
+       "楔形止点 staff=+2 的跨谱表断裂被抓")
+    ok(any("跨谱表断裂" in x for x in wedge_same_staff(raw_wedge("+1", "2"))),
+       "楔形起点 staff=+1 的跨谱表断裂被抓")
+    ok(wedge_same_staff(raw_wedge("+1", "+1")) == [],
+       "楔形起止同为 staff=+1 不误报")
+    ok(any("读不出" in x for x in wedge_same_staff(raw_wedge("1", "abc"))),
+       "楔形坏 staff 报读不出，不当成缺标签")
 
     print("check_xml_staff self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
