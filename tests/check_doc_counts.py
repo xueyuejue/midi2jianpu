@@ -58,6 +58,11 @@ P_TOP_LINE = re.compile(r"- \[x\] (\d+) 项单元测试 \+ (\d+) 组端到端冒
 P_README_CI_UNIT = re.compile(r"CMake 编译 \+ (\d+) 项单测")
 P_README_WASM_BADGE = re.compile(r"(\d+) 组 WASM 产物一致性检查")
 P_README_WASM_TEST = re.compile(r"以及 (\d+) 组 WASM 冒烟")
+# BUILD.md 也有两处 WASM 组数：冒烟段开头「共 N 组，其中第 34 组…」与流水线
+# 表「`wasm_smoke.mjs` N 组」。v1.216.0 之前这两处从未被核，一直写着 94 组
+# 而实际已是 135 组——四处写同一个数，只核两处等于没核。
+P_BUILD_WASM_TOTAL = re.compile(r"共 (\d+) 组，其中第")
+P_BUILD_WASM_JOB = re.compile(r"`wasm_smoke\.mjs` (\d+) 组")
 P_CI_FIXTURES = re.compile(r"^\s*- name: .*?(\d+) 份素材", re.M)
 P_CI_UNIT = re.compile(r"^\s*- name: .*?单元测试（(\d+) 项）", re.M)
 P_CI_SMOKE = re.compile(r"^\s*- name: .*?CLI 端到端冒烟（(\d+) 组）", re.M)
@@ -227,8 +232,23 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=Non
         errors.append("README 两处 WASM 组数不一致：测试总览 %d、CI 说明 %d"
                       % (int(m_wasm_badge.group(1)), int(m_wasm_test.group(1))))
     else:
-        checked.append("README 两处 WASM 组数一致（%d，未核到产物）"
-                       % int(m_wasm_badge.group(1)))
+        wasm_n = int(m_wasm_badge.group(1))
+        checked.append("README 两处 WASM 组数一致（%d，未核到产物）" % wasm_n)
+        # v1.216.0：BUILD.md 也写着同一个数（两处），此前从没被核过——
+        # 它一直停在 94 组，实际早已 135 组。同一事实写四处只核两处，
+        # 剩下两处必定漂（#21 的原话）。
+        if build_text is not None:
+            for label, pat in (("BUILD.md 冒烟段", P_BUILD_WASM_TOTAL),
+                               ("BUILD.md 流水线表", P_BUILD_WASM_JOB)):
+                mm = pat.search(build_text)
+                if not mm:
+                    errors.append("%s 里找不到 WASM 组数（锚点 %r 失效）"
+                                  % (label, pat.pattern))
+                elif int(mm.group(1)) != wasm_n:
+                    errors.append("%s 说 %d 组 WASM 冒烟，README 写 %d 组"
+                                  % (label, int(mm.group(1)), wasm_n))
+                else:
+                    checked.append("%s %d 组 = README" % (label, wasm_n))
 
     # ② CLI 冒烟组数：静态可数，直接核。
     if top_smoke is not None:
@@ -486,15 +506,38 @@ def self_test():
     # 5f. BUILD.md 的同类数字（v1.214.0）：素材份数、单测输出样例、自测项数
     e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None,
                     "python tests/check_bar_beats.py   # 全部 118 份素材\n"
-                    "成功时输出 `共 1832 项，失败 0 项 -> 全部通过`。\n")
+                    "成功时输出 `共 1832 项，失败 0 项 -> 全部通过`。\n"
+                    "共 7 组，其中第 34 组直接比对 version.hpp。\n"
+                    "| `wasm` | `wasm_smoke.mjs` 7 组（含产物版本号）|\n")
     ck(any("BUILD.md 有 1 处「全部 118 份素材」" in x for x in e),
        "BUILD.md 素材份数停在旧值时报出来: %r" % (e,))
     ck(any("BUILD.md 输出样例 说 1832 项" in x for x in e),
        "BUILD.md 的单测输出样例也逐处核: %r" % (e,))
     e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None,
                     "python tests/check_bar_beats.py   # 全部 128 份素材\n"
-                    "成功时输出 `共 90 项，失败 0 项 -> 全部通过`。\n")
+                    "成功时输出 `共 90 项，失败 0 项 -> 全部通过`。\n"
+                    "共 7 组，其中第 34 组直接比对 version.hpp。\n"
+                    "| `wasm` | `wasm_smoke.mjs` 7 组（含产物版本号）|\n")
     ck(not e, "BUILD.md 数字对上时不报错: %r" % (e,))
+
+    # 5g. BUILD.md 的 WASM 组数（v1.216.0）：这两处从没被核过，一直写着 94 组，
+    #     而实际早已 135 组。四处写同一个数、只核两处，剩下两处必定漂。
+    def build(wasm=7, wasm_job=None, fix=128, unit=90):
+        return ("python tests/check_bar_beats.py   # 全部 %d 份素材\n"
+                "成功时输出 `共 %d 项，失败 0 项 -> 全部通过`。\n"
+                "共 %d 组，其中第 34 组直接比对 version.hpp。\n"
+                "| `wasm` | `wasm_smoke.mjs` %d 组（含产物版本号）|\n"
+                % (fix, unit, wasm, wasm if wasm_job is None else wasm_job))
+
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None, build())
+    ck(not e, "BUILD.md 两处 WASM 组数对上时不报错: %r" % (e,))
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None, build(94))
+    ck(any("BUILD.md 冒烟段 说 94 组" in x for x in e),
+       "BUILD.md 的 WASM 组数停在 94 时报出来: %r" % (e,))
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None,
+                    build(7, wasm_job=94))
+    ck(any("BUILD.md 流水线表 说 94 组" in x for x in e),
+       "流水线表的 WASM 组数单独漂了也报: %r" % (e,))
 
     # 6. 锚点被改掉：不许静默通过
     e, c, s = audit("README 改得面目全非\n", "", 7, 90, 128)

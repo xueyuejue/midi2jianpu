@@ -7736,6 +7736,27 @@ def main():
     check("对小节号连续" in out,
           "弱起素材照样报出真比过的对数", out.strip()[-200:])
 
+    group("[188] v1.216.0 自检报告最后两句空话：<octave> 与跨谱表判据")
+    # ① 「<octave> 在 0~9 内」原来是固定文案：全休止谱一个 <octave> 都没有，
+    #    报告照样说「在范围内」。现在必须报出真核过的个数。
+    r, out, err = run(exe, os.path.join(FIXTURES, "sample.mid"), "--verify")
+    check(r == 0 and "处在 0~9 内" in out,
+          "报告要报出真核过的 <octave> 个数", (out + err)[-260:])
+    check("<octave> 在 0~9 内" not in out,
+          "不再有无条件的「在 0~9 内」", out[-260:])
+    m = re.search(r"<octave> (\d+) 处在 0~9 内", out)
+    check(m is not None and int(m.group(1)) > 0,
+          "<octave> 的实核个数要是正数", out[-260:])
+    # ② 「同一 <voice> 不跨两行谱」此前用 twoStaffParts（声明了几条两行谱表）
+    #    当依据，那是前提不是核过的量。现在必须报出真核过的音符数。
+    check(re.search(r"核过 \d+ 个带声部号的音符", out) is not None,
+          "跨谱表判据要报出真核过的音符数", out[-260:])
+    # ③ 大谱表素材两样都要有：<octave> 计数 + 两行谱表条数。
+    rg, og, eg = run(exe, os.path.join(FIXTURES, "grand_staff.mid"), "--verify")
+    check(rg == 0 and re.search(r"核过 \d+ 个带声部号的音符、1 条两行谱表", og)
+          is not None,
+          "大谱表素材要同时报音符数与两行谱表条数", (og + eg)[-260:])
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

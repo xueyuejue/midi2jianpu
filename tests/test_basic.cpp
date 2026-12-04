@@ -11361,6 +11361,102 @@ int main() {
                       std::to_string(real.measures) + " 小节 / " +
                       std::to_string(real.xmlFirstBars) + " 节 / " +
                       std::to_string(real.xmlBarPairs) + " 对");
+
+            // ---- v1.216.0 ----
+            // ① <octave> 的类型是 xs:integer，词法 `(\+|-)?[0-9]+`、whiteSpace
+            //    collapse，所以 +4 / " 4 " / 04 / -0 四者官方 XSD 都判合法
+            //    （.probe/v1216 用 lxml + musicxml.xsd 实测）。旧版逐字符判
+            //    '0'..'9'，把前两个报成「XSD 会拒收整份文件」。
+            {
+                const std::string x = renderMusicXml(mv, estimateKey(mv));
+                const std::string four = "<octave>4</octave>";
+                const size_t at = x.find(four);
+                check(at != std::string::npos,
+                      "基准 XML 里应当有 <octave>4</octave>");
+                auto swapped = [&](const char* to) {
+                    std::string t = x;
+                    if (at != std::string::npos) t.replace(at, four.size(), to);
+                    return t;
+                };
+                const char* kGood[] = {"<octave>+4</octave>", "<octave> 4 </octave>",
+                                       "<octave>04</octave>", "<octave>-0</octave>",
+                                       "<octave>\t4\r\n</octave>"};
+                for (const char* g : kGood) {
+                    const VerifyReport rg = verifyOutputs("", "", swapped(g));
+                    check(rg.ok(), std::string("XSD 合法的 <octave> 写法不许误报：") + g +
+                                       (rg.issues.empty() ? std::string()
+                                                          : (" -> " + rg.issues.front().what)));
+                }
+                const char* kBad[] = {"<octave>10</octave>", "<octave>4.0</octave>",
+                                      "<octave></octave>", "<octave>+</octave>",
+                                      "<octave>-1</octave>", "<octave>1e1</octave>"};
+                for (const char* b : kBad) {
+                    check(!verifyOutputs("", "", swapped(b)).ok(),
+                          std::string("越界或非整数的 <octave> 必须报：") + b);
+                }
+                // 真核过几个就说几个：这个数就是「在 0~9 内」那句话的依据。
+                const VerifyReport rc0 = verifyOutputs("", "", x);
+                int expect = 0;
+                for (size_t p = 0; (p = x.find("<octave>", p)) != std::string::npos;
+                     p += 8)
+                    ++expect;
+                check(rc0.ok() && rc0.octaveChecked == expect && expect > 0,
+                      "核过的 <octave> 个数与出现次数一致，实际 " +
+                          std::to_string(rc0.octaveChecked) + " / 应为 " +
+                          std::to_string(expect));
+                // 每颗音都带 <voice>，跨谱表判据才真有对象可核。
+                check(rc0.voiceStaffChecked == 4,
+                      "4 个音都核过跨谱表判据，实际 " +
+                          std::to_string(rc0.voiceStaffChecked));
+            }
+
+            // ② 全休止 + 声明两行谱：一个 <octave> 都没有、一个带 <voice>
+            //    的音符也没有。这两句必须改口说「未核」，不许印「在 0~9 内」
+            //    与「同一 <voice> 不跨两行谱」——那正是 v1.210.0 定的口径：
+            //    前提（声明了两行谱）不等于实测量（真核过几个音符）。
+            {
+                const std::string restXml =
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    "<score-partwise version=\"3.1\">\n  <part-list>\n"
+                    "    <score-part id=\"P1\"><part-name>x</part-name></score-part>\n"
+                    "  </part-list>\n  <part id=\"P1\">\n"
+                    "    <measure number=\"1\"><attributes><divisions>4</divisions>"
+                    "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                    "<staves>2</staves></attributes>\n"
+                    "      <note><rest measure=\"yes\"/><duration>16</duration></note>\n"
+                    "    </measure>\n"
+                    "    <measure number=\"2\">\n"
+                    "      <note><rest measure=\"yes\"/><duration>16</duration></note>\n"
+                    "    </measure>\n"
+                    "  </part>\n</score-partwise>\n";
+                const VerifyReport rr = verifyOutputs("", "", restXml);
+                const std::string rep = formatVerifyReport(rr, "rest.mid");
+                check(rr.ok() && rr.octaveChecked == 0 && rr.voiceStaffChecked == 0,
+                      "全休止谱的两个实测量都该是 0，实际 octave=" +
+                          std::to_string(rr.octaveChecked) + " voice=" +
+                          std::to_string(rr.voiceStaffChecked));
+                check(rep.find("在 0~9 内") == std::string::npos &&
+                          rep.find("本次未核音高范围") != std::string::npos,
+                      "一个 <octave> 都没核过时不许说「在 0~9 内」：" + rep);
+                check(rep.find("同一 <voice> 不跨两行谱") == std::string::npos &&
+                          rep.find("跨谱表判据本次未核") != std::string::npos,
+                      "没有带声部号的音符时不许说「不跨两行谱」：" + rep);
+                // 反向：同一份谱补上一颗带 voice 的音，两句都要恢复成「核过」。
+                std::string withNote = restXml;
+                const size_t rp = withNote.find("<note><rest measure=\"yes\"/>"
+                                                "<duration>16</duration></note>");
+                if (rp != std::string::npos)
+                    withNote.replace(rp, 62,
+                                     "<note><pitch><step>C</step><octave>4</octave>"
+                                     "</pitch><duration>16</duration><voice>1</voice>"
+                                     "<staff>1</staff></note>");
+                const VerifyReport rn = verifyOutputs("", "", withNote);
+                const std::string repn = formatVerifyReport(rn, "one.mid");
+                check(rn.ok() && rn.octaveChecked == 1 && rn.voiceStaffChecked == 1 &&
+                          repn.find("<octave> 1 处在 0~9 内") != std::string::npos &&
+                          repn.find("核过 1 个带声部号的音符") != std::string::npos,
+                      "补上一颗音后两句都要说核过 1 处：" + repn);
+            }
         }
 
     }

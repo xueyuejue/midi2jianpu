@@ -162,6 +162,17 @@ bool parseDigits(const std::string& s, long& out) {
 //
 // MuseScore 这两种都容忍，所以只看「我这儿能打开」发现不了；严格按 schema
 // 校验的导入器（Finale / Sibelius / 各类转换服务）会拒收整份文件。
+//
+// v1.216.0：判据自己也得按 schema 的词法来读。<octave> 的类型是
+// `<xs:restriction base="xs:integer">`，而 xs:integer 的词法是
+// `(\+|-)?[0-9]+` 且 whiteSpace facet 是 collapse —— 所以 `+4`、` 4 `、
+// `04`、`-0` 四个都合法（lxml + 官方 XSD 实测通过，见 .probe/v1216）。
+// 旧版逐字符判 '0'..'9'，见到 '+' 或空格立刻 bad，把合规文件报成
+// 「XSD 会拒收整份文件」——比漏报更容易把人带偏，因为用户改的正是这几处。
+static bool xmlSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
 void auditConformance(const std::string& xml, VerifyReport& r) {
     std::vector<VerifyIssue>& issues = r.issues;
     int badOctave = 0;
@@ -171,17 +182,23 @@ void auditConformance(const std::string& xml, VerifyReport& r) {
         const size_t v = p + litLen("<octave>");
         const size_t e = xml.find("</octave>", v);
         if (e == kNpos) break;
+        // 先按 whiteSpace=collapse 去掉两端空白，再吃可选符号——两步骤都是
+        // xs:integer 词法的一部分，不是「宽容」，是照标准读。
         size_t i = v;
+        while (i < e && xmlSpace(xml[i])) ++i;
+        size_t j = e;
+        while (j > i && xmlSpace(xml[j - 1])) --j;
         bool neg = false, any = false, bad = false;
+        if (i < j && (xml[i] == '+' || xml[i] == '-')) { neg = (xml[i] == '-'); ++i; }
         long n = 0;
-        if (i < e && xml[i] == '-') { neg = true; ++i; }
-        for (; i < e; ++i) {
+        for (; i < j; ++i) {
             const char c = xml[i];
             if (c < '0' || c > '9' || n > 1000) { bad = true; break; }
             n = n * 10 + (c - '0');
             any = true;
         }
         if (neg) n = -n;
+        ++r.octaveChecked;   // 每遇到一个 <octave> 就是真核过一次
         if (bad || !any || n < 0 || n > 9) {
             ++badOctave;
             if (sample.empty()) sample = xml.substr(v, e - v);
@@ -228,6 +245,7 @@ void auditConformance(const std::string& xml, VerifyReport& r) {
                 if (ne == kNpos || ne > ms.bodyEnd) break;
                 const long voice = tagLong(xml, "<voice>", "</voice>", np, ne);
                 if (voice > 0) {
+                    ++r.voiceStaffChecked;   // 真核过一个带声部号的音符
                     const long st0 = tagLong(xml, "<staff>", "</staff>", np, ne);
                     const long st = st0 > 0 ? st0 : 1;
                     bool clash = false;
@@ -737,14 +755,35 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
             out += "、全谱无空小节（每节都有实音）";
         // 这条是 v1.204 新收进来的：<octave> 的取值区间与 <lyric> 的内容模型
         // 都由 XSD 定死，越界就是「整份文件非法」，不是排版好不好看的问题。
-        out += "，<octave> 在 0~9 内、";
+        //
+        // v1.216.0：「在 0~9 内」原本是固定文案，一个 <octave> 都没核过也照印
+        // （全休止谱一个 <pitch> 都没有）。现在按真核过的个数说话。
+        out += "，";
+        out += r.octaveChecked > 0
+             ? "<octave> " + num(r.octaveChecked) + " 处在 0~9 内"
+             : "谱中没有 <octave>（未见音高），本次未核音高范围";
+        out += "、";
         out += r.lyricChecked > 0
              ? "<lyric> 写法合法（" + num(r.lyricChecked) + " 处）"
              : "谱中无歌词";
         out += "、";
-        out += r.twoStaffParts > 0
-             ? "同一 <voice> 不跨两行谱"
-             : "单行谱表（无跨谱表声部）";
+        // v1.216.0：这里原来只看 twoStaffParts（声明了 <staves>2</staves> 的
+        // part 数），那是**前提**不是核过的量——一条声明了两行谱却全是休止的
+        // 谱表，一个带 <voice> 的音符都没有，判据一处都没走过，报告照样说
+        // 「同一 <voice> 不跨两行谱」。与 v1.210.0 修「尾节均为整小节休止」
+        // 是同一个形状。
+        if (r.voiceStaffChecked > 0) {
+            out += "同一 <voice> 不跨两行谱（核过 "
+                 + num(r.voiceStaffChecked) + " 个带声部号的音符";
+            if (r.twoStaffParts > 0)
+                out += "、" + num(r.twoStaffParts) + " 条两行谱表";
+            out += "）";
+        } else if (r.twoStaffParts > 0) {
+            out += "有 " + num(r.twoStaffParts) + " 条两行谱表，但没有带 <voice> 的音符，"
+                   "跨谱表判据本次未核";
+        } else {
+            out += "单行谱表（无跨谱表声部）";
+        }
         out += "、";
         out += r.dirVoiceChecked > 0
              ? "方向记号的声部号有对应音符（" + num(r.dirVoiceChecked) + " 处）"

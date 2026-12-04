@@ -45,7 +45,7 @@ struct VerifyReport {
     int htmlBarPairs = 0;      // HTML 侧比过的相邻小节号对数
     int xmlFirstBars = 0;      // 核过首小节号的 part 数（每个 part 一个）
 
-    // 下面四个是「核到了多少」的实测量，结论句只说这些数，不说没数的
+    // 下面这些是「核到了多少」的实测量，结论句只说这些数，不说没数的
     // 结论（v1.210.0：旧结论句对 168 个 part 里的 159 个宣称「尾节均为
     // 整小节休止」，而那些 part 的末节全是实音，一个小节都没核到）。
     int emptyMeasures = 0;     // 无实音、按整小节休止核过的小节数
@@ -53,6 +53,14 @@ struct VerifyReport {
     int lyricChecked = 0;      // 核过内容模型的 <lyric> 个数
     int dirVoiceChecked = 0;   // 核过「声部号有对应音符」的 <direction> 个数
     int twoStaffParts = 0;     // 声明了 <staves>2 的 part 数（跨谱表判据的前提）
+
+    // v1.216.0：这两个也是「前提 ≠ 实测量」的两处遗留。原报告印
+    // 「<octave> 在 0~9 内」是一句固定文案，一份全休止谱（一个 <pitch>
+    // 都没有、自然一个 <octave> 都没有）照样说「在范围内」；「同一 <voice>
+    // 不跨两行谱」用的是 twoStaffParts ——那只是「有几条 part 声明了两行谱」，
+    // 一条声明了 <staves>2</staves> 却全是休止的谱表，一处都没核过。
+    int octaveChecked = 0;     // 真按 xs:integer 词法核过范围的 <octave> 个数
+    int voiceStaffChecked = 0; // 真核过「同一小节里 (voice, staff) 不冲突」的音符数
 
     bool ok() const { return issues.empty(); }
 };
