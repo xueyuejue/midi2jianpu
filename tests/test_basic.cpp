@@ -11457,6 +11457,158 @@ int main() {
                           repn.find("核过 1 个带声部号的音符") != std::string::npos,
                       "补上一颗音后两句都要说核过 1 处：" + repn);
             }
+
+            // ---- v1.217.0 ----
+            // tagLong() 服务的元素在 schema 里类型各不相同，词法都比「一串数字」
+            // 宽：<duration>/<divisions> 是 positive-divisions -> xs:decimal
+            // （两端空白 + 可选正负号 + 可选小数），<staff> 是 xs:positiveInteger，
+            // <voice>/<beats>/<beat-type> 是 xs:string（beats 允许 "4+3"）。
+            // 旧实现见到 '+'、空白或 '.' 就 break，把合规文件读成「没有这个值」。
+            {
+                // 一小节：拍号 writing 可指定，notes 颗音共用一个 duration 写法。
+                auto barXml = [](const char* beats, int notes, const char* durText,
+                                 const char* voice, const char* staff) {
+                    std::string s =
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                        "<score-partwise version=\"3.1\">\n  <part-list>\n"
+                        "    <score-part id=\"P1\"><part-name>x</part-name></score-part>\n"
+                        "  </part-list>\n  <part id=\"P1\">\n    <measure number=\"1\">\n"
+                        "      <attributes><divisions>480</divisions><time><beats>";
+                    s += beats;
+                    s += "</beats><beat-type>4</beat-type></time><staves>2</staves>"
+                         "</attributes>\n";
+                    for (int i = 0; i < notes; ++i) {
+                        s += "      <note><pitch><step>C</step><octave>4</octave></pitch>"
+                             "<duration>";
+                        s += durText;
+                        s += "</duration><voice>";
+                        s += voice;
+                        s += "</voice><staff>";
+                        s += staff;
+                        s += "</staff></note>\n";
+                    }
+                    s += "    </measure>\n  </part>\n</score-partwise>\n";
+                    return s;
+                };
+
+                // ① 四种 XSD 合法的 duration 写法都必须读成 480，而不是 0。
+                //    "480.5" 是另一类：读得出、但整 tick 记不下，见 ②。
+                const char* kDurations[] = {"+480", " 480 ", "\t480\r\n", "480.0"};
+                for (const char* dt : kDurations) {
+                    const VerifyReport rd = verifyOutputs(
+                        "", "", barXml("4", 4, dt, "1", "1"));
+                    check(rd.ok() && rd.timeChecked == 1 && rd.issues.empty(),
+                          std::string("XSD 合法的 <duration> 写法不许误报：") + dt +
+                              "，timeChecked=" + std::to_string(rd.timeChecked) +
+                              (rd.issues.empty() ? std::string()
+                                                 : (" -> " + rd.issues.front().what)));
+                }
+
+                // ② 非零小数：合规、但半 tick 记不进游标。不许截断后照样「守恒」
+                //    （旧版 480.5 读成 480，用错数据得出「正确」结论），也不许报错。
+                {
+                    const VerifyReport rf = verifyOutputs(
+                        "", "", barXml("4", 4, "480.5", "1", "1"));
+                    const std::string repf = formatVerifyReport(rf, "frac.mid");
+                    check(rf.ok() && rf.timeChecked == 0 && rf.fracMeasures == 1,
+                          "小数时值既不算核过也不报错，实际 timeChecked=" +
+                              std::to_string(rf.timeChecked) + " frac=" +
+                              std::to_string(rf.fracMeasures));
+                    check(repf.find("含非零小数时值") != std::string::npos,
+                          "含小数时值的小节要如实说没核：" + repf);
+                }
+
+                // ②b <divisions> 也是 xs:decimal：.0 照常核；非零小数截成整数
+                //     会把整小节的 tick 基准歪掉，与 <duration> 同口径记未核。
+                {
+                    const std::string tag = "<divisions>480</divisions>";
+                    auto withDiv = [&](const char* rep) {
+                        std::string s = barXml("4", 4, "480", "1", "1");
+                        const size_t at = s.find(tag);
+                        if (at != std::string::npos)
+                            s.replace(at, tag.size(), rep);
+                        return s;
+                    };
+                    const VerifyReport rd0 =
+                        verifyOutputs("", "", withDiv("<divisions>480.0</divisions>"));
+                    check(rd0.ok() && rd0.timeChecked == 1 && rd0.fracMeasures == 0,
+                          "<divisions> 的 .0 写法应照常核，实际 timeChecked=" +
+                              std::to_string(rd0.timeChecked));
+                    const VerifyReport rd5 =
+                        verifyOutputs("", "", withDiv("<divisions>480.5</divisions>"));
+                    check(rd5.ok() && rd5.timeChecked == 0 && rd5.fracMeasures == 1,
+                          "小数 divisions 应记未核，实际 frac=" +
+                              std::to_string(rd5.fracMeasures));
+                }
+
+                // ③ beats 两端空白 / 复合拍号求和。
+                const char* kBeats[] = {" 4 ", "\t4\n", "+4", "2+2"};
+                for (const char* bt : kBeats) {
+                    const VerifyReport rb = verifyOutputs(
+                        "", "", barXml(bt, 4, "480", "1", "1"));
+                    check(rb.ok() && rb.timeChecked == 1,
+                          std::string("XSD 合法的 <beats> 写法要读成 4 拍：") + bt +
+                              "，timeChecked=" + std::to_string(rb.timeChecked));
+                }
+
+                // ④ 复合拍号的正负两个方向：7 拍写 4+3 必须过；4 拍写 4+3 必须报。
+                {
+                    const VerifyReport r7 = verifyOutputs(
+                        "", "", barXml("4+3", 7, "480", "1", "1"));
+                    check(r7.ok() && r7.timeChecked == 1,
+                          "7 颗四分音符 + 拍号 4+3 应判守恒（旧版读成 4/4 误报）");
+                    const VerifyReport r4 = verifyOutputs(
+                        "", "", barXml("4+3", 4, "480", "1", "1"));
+                    check(!r4.ok() && !r4.issues.empty() &&
+                              r4.issues.front().what.find("拍号 7/4 要求 3360") !=
+                                  std::string::npos,
+                          "4 拍内容配 4+3 的拍号必须报差 1440（旧版读成 4 拍放过）");
+                }
+
+                // ⑤ 读不出来的拍号就弃权，不许拿「读到的部分」当结论。
+                {
+                    const VerifyReport rq = verifyOutputs(
+                        "", "", barXml("4+", 4, "480", "1", "1"));
+                    check(rq.ok() && rq.timeChecked == 0,
+                          "尾部空段的拍号读不出来时应弃权（timeChecked=0），实际 " +
+                              std::to_string(rq.timeChecked));
+                }
+
+                // ⑥ 坏掉的 <duration> 说「读不出来」，不许当 0 再说「时值少了一截」。
+                {
+                    const VerifyReport rb = verifyOutputs(
+                        "", "", barXml("4", 4, "19x20", "1", "1"));
+                    check(!rb.ok() && !rb.issues.empty() &&
+                              rb.issues.front().what.find("读不出可用的数字") !=
+                                  std::string::npos,
+                          "坏掉的 <duration> 要报「读不出可用的数字」");
+                    check(rb.issues.empty() ||
+                              rb.issues.front().what.find("时值合计") == std::string::npos,
+                          "坏值不许被当 0 报成「时值合计」");
+                }
+
+                // ⑦ 带正号的声部号/谱表号必须照样进跨谱表判据：旧版 voice=+1
+                //    读成 -1，整条谱的 <voice> 全被丢弃，报告却说「没有带
+                //    <voice> 的音符」；staff=+2 读成 -1 会退回 1，真冲突照不出来。
+                {
+                    const VerifyReport rv = verifyOutputs(
+                        "", "", barXml("4", 2, "960", "+1", "+1"));
+                    check(rv.ok() && rv.voiceStaffChecked == 2,
+                          "带正号的 <voice> 仍要计入核过数，实际 " +
+                              std::to_string(rv.voiceStaffChecked));
+                    // 同一 voice 落在 +1 与 +2 两行谱：必须报跨谱表冲突。
+                    std::string clash = barXml("4", 2, "960", "+1", "+1");
+                    const std::string one = "<staff>+1</staff>";
+                    const size_t last = clash.rfind(one);
+                    check(last != std::string::npos, "构造跨谱表用例失败");
+                    if (last != std::string::npos)
+                        clash.replace(last, one.size(), "<staff>+2</staff>");
+                    const VerifyReport rc2 = verifyOutputs("", "", clash);
+                    check(!rc2.ok() && !rc2.issues.empty() &&
+                              rc2.issues.front().what.find("voice") != std::string::npos,
+                          "voice=+1 出现在 +2 行谱上要报跨谱表冲突（旧版读成 1 放过）");
+                }
+            }
         }
 
     }

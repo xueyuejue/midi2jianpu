@@ -50,6 +50,9 @@ struct VerifyReport {
     // 整小节休止」，而那些 part 的末节全是实音，一个小节都没核到）。
     int emptyMeasures = 0;     // 无实音、按整小节休止核过的小节数
     int timeChecked = 0;       // 真核过「时值合计 == 拍号」的 (part,小节) 次数
+    int fracMeasures = 0;      // 因含非零小数时值、按整 tick 无法核的小节数
+                               // （v1.217.0：不能默默跳过——「核过 N 节」与
+                               // 「有 M 节没核」必须分开说，v1.211 的口径）
     int lyricChecked = 0;      // 核过内容模型的 <lyric> 个数
     int dirVoiceChecked = 0;   // 核过「声部号有对应音符」的 <direction> 个数
     int twoStaffParts = 0;     // 声明了 <staves>2 的 part 数（跨谱表判据的前提）

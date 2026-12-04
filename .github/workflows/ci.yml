@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2108 项）
+      - name: 单元测试（2128 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -199,7 +199,7 @@ jobs:
           python3 tests/check_lyric_sync.py --self-test
           python3 tests/check_lyric_sync.py
 
-      - name: CLI 端到端冒烟（188 组）
+      - name: CLI 端到端冒烟（189 组）
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 

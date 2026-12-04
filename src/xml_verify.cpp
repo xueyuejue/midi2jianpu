@@ -33,25 +33,111 @@ size_t findIn(const std::string& s, const char* lit, size_t from, size_t to) {
     return p;
 }
 
-// <duration>480</duration> 这类「标签包一个非负整数」的取值；没有就返回 -1。
+// XML Schema 的 whiteSpace 折叠：元素内容两端的 space / tab / CR / LF 都算空白。
+bool isXmlSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+// 读一段按 XML Schema 词法写的非负数：折叠两端空白、可选正号、整数部分、
+// 可选小数部分，并且**必须正好读到末尾**。
+//
+// 为什么不逐字符判 '0'..'9'（v1.217.0）：tagLong() 服务的这几个元素在 schema
+// 里类型各不相同，词法都比「一串数字」宽——
+//   <duration> / <divisions> -> positive-divisions -> divisions -> xs:decimal
+//                               两端空白 + 可选正负号 + 可选小数
+//   <staff>                  -> xs:positiveInteger   两端空白 + 可选正号
+//   <voice> / <beats> / <beat-type> -> xs:string     任意字符串（beats 有 "4+3"）
+// 旧实现见到 '+'、空白或 '.' 就 break，合规文件被读成「没有这个值」：时值按 0
+// 计、拍号沿用上一节、声部号整条丢弃。这既误报（+1920 报「时值合计 0」）也漏报
+// （"4+3" 只读到 4、小数被截断还照样「守恒」）。
+// 负数一律作废：调用方要的全是非负的量（时值 / 拍数 / 声部号 / 谱表号），
+// -480 是坏值，不是「很小的值」，不能当 0 混过去。
+// 尾部有杂字符也整值作废："480abc" 不是一个数，读成 480 比读不出来更危险。
+bool readNonNegNumber(const std::string& s, size_t from, size_t to,
+                      bool allowFraction, long* out, bool* nonIntegral) {
+    size_t i = from, e = to;
+    while (i < e && isXmlSpace(s[i])) ++i;
+    while (e > i && isXmlSpace(s[e - 1])) --e;
+    if (i >= e) return false;
+    if (s[i] == '+') ++i;
+    else if (s[i] == '-') return false;
+    long n = 0;
+    bool any = false;
+    for (; i < e && s[i] >= '0' && s[i] <= '9'; ++i) {
+        // 防御：畸形数字不许溢出成负数，溢出会让「差多少」这类报错变成噪音。
+        if (n > 100000000L) return false;
+        n = n * 10 + (s[i] - '0');
+        any = true;
+    }
+    if (n > 100000000L) return false;
+    bool fracNonZero = false;
+    if (allowFraction && i < e && s[i] == '.') {
+        ++i;
+        const size_t fs = i;
+        for (; i < e && s[i] >= '0' && s[i] <= '9'; ++i)
+            if (s[i] != '0') fracNonZero = true;
+        if (i == fs) return false;   // "480." 后面必须有数字
+    }
+    if (i != e || !any) return false;
+    // ".0" 这类小数部分为零的值可以按整数记账；非零小数记不下整 tick，
+    // 只回报「有小数」，由调用方决定这一节还能不能按时值核（见 auditMeasure）。
+    if (fracNonZero && nonIntegral) *nonIntegral = true;
+    if (out) *out = n;
+    return true;
+}
+
+// 三态读取：1 = 读到了，0 = 没有这个标签，-1 = 标签在、但值读不出可用的数字。
+// 缺标签与坏值必须分开：缺 <duration> 是 grace / 休止的正常形态，坏值是文件
+// 真的坏了——把它当 0 混过去，报出来的是「时值合计少了一截」这种误导性结论。
+int tagNumberState(const std::string& s, const char* open, const char* close,
+                   size_t from, size_t to, bool allowFraction,
+                   long* out, bool* nonIntegral) {
+    const size_t a = findIn(s, open, from, to);
+    if (a == kNpos) return 0;
+    const size_t v = a + litLen(open);
+    const size_t b = s.find(close, v);
+    if (b == kNpos || b > to) return 0;
+    long n = 0;
+    if (!readNonNegNumber(s, v, b, allowFraction, &n, nonIntegral)) return -1;
+    if (out) *out = n;
+    return 1;
+}
+
+// <duration>480</duration> 这类「标签包一个数」的取值；没有 / 读不出来返回 -1。
 long tagLong(const std::string& s, const char* open, const char* close,
-             size_t from, size_t to) {
+             size_t from, size_t to, bool allowFraction = false,
+             bool* nonIntegral = nullptr) {
+    long n = 0;
+    return tagNumberState(s, open, close, from, to, allowFraction, &n, nonIntegral) == 1
+               ? n : -1;
+}
+
+// <beats> 是 xs:string，官方允许把复合拍号写在一个元素里（"3+2"、"3+2+2"）。
+// 逐段求和；只允许一个前导空段（"+4" 的写法），其余空段作废（"4+"、"4++3"）。
+long tagAdditiveLong(const std::string& s, const char* open, const char* close,
+                     size_t from, size_t to) {
     const size_t a = findIn(s, open, from, to);
     if (a == kNpos) return -1;
     const size_t v = a + litLen(open);
     const size_t b = s.find(close, v);
     if (b == kNpos || b > to) return -1;
-    long n = 0;
-    bool any = false;
-    for (size_t i = v; i < b; ++i) {
-        const char c = s[i];
-        if (c < '0' || c > '9') break;
-        // 防御：畸形数字不许溢出成负数，溢出会让「差多少」这类报错变成噪音。
-        if (n > 100000000L) return -1;
-        n = n * 10 + (c - '0');
-        any = true;
+    long sum = 0;
+    size_t seg = v;
+    bool first = true;
+    for (size_t i = v;; ++i) {
+        if (i != b && s[i] != '+') continue;
+        const bool empty = (i == seg);
+        if (!(empty && first)) {
+            long part = 0;
+            if (!readNonNegNumber(s, seg, i, false, &part, nullptr)) return -1;
+            sum += part;
+            if (sum > 100000000L) return -1;
+        }
+        if (i == b) break;
+        seg = i + 1;
+        first = false;
     }
-    return any ? n : -1;
+    return sum > 0 ? sum : -1;
 }
 
 struct Measure {
@@ -329,15 +415,34 @@ void auditMeasure(const std::string& xml, const std::string& pid,
     std::vector<VerifyIssue>& issues = r.issues;
     // <attributes> 只在第一小节和「真的有变化」时才写，divisions 与拍号必须
     // 沿用上一小节（MusicXML 的继承语义），不能每小节重置成默认值。
-    const long d = tagLong(xml, "<divisions>", "</divisions>", ms.bodyBegin, ms.bodyEnd);
+    // <divisions> 同样是 xs:decimal：非零小数截成整数会让整小节的 tick 基准
+    // 都不准，所以与 <duration> 一样记进 fractional、这一节不判。
+    bool fractional = false;   // 本小节有非零小数时值或 divisions（整 tick 记不下）
+    const long d = tagLong(xml, "<divisions>", "</divisions>", ms.bodyBegin,
+                           ms.bodyEnd, /*allowFraction=*/true, &fractional);
     if (d > 0) div = d;
-    const long b = tagLong(xml, "<beats>", "</beats>", ms.bodyBegin, ms.bodyEnd);
+    // beats 是 xs:string，复合拍号写成 "3+2"；按加号逐段求和才是它的语义。
+    const long b = tagAdditiveLong(xml, "<beats>", "</beats>", ms.bodyBegin, ms.bodyEnd);
     if (b > 0) beats = b;
     const long bt = tagLong(xml, "<beat-type>", "</beat-type>", ms.bodyBegin, ms.bodyEnd);
     if (bt > 0) beatType = bt;
 
     long long cursor = 0;
     long long lowest = 0;
+    bool badDuration = false;  // 有 <duration> 读不出可用的数字
+    std::string badSample;
+    // 只取 <duration> 的内容、且把换行折成空格——报告是一行话，别被原始 XML 拆断。
+    auto durText = [&](size_t from, size_t to) -> std::string {
+        const size_t a = findIn(xml, "<duration>", from, to);
+        if (a == kNpos) return "?";
+        const size_t v = a + litLen("<duration>");
+        const size_t b = xml.find("</duration>", v);
+        if (b == kNpos || b > to) return "?";
+        std::string t = xml.substr(v, std::min<size_t>(b - v, 24));
+        for (char& c : t)
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        return t;
+    };
     size_t i = ms.bodyBegin;
     while (i < ms.bodyEnd) {
         const size_t nNote = findIn(xml, "<note", i, ms.bodyEnd);
@@ -352,15 +457,21 @@ void auditMeasure(const std::string& xml, const std::string& pid,
         if (k == nBack) {
             const size_t e = xml.find("</backup>", k);
             const size_t end = (e == kNpos || e > ms.bodyEnd) ? ms.bodyEnd : e;
-            const long len = tagLong(xml, "<duration>", "</duration>", k, end);
-            cursor -= (len > 0 ? len : 0);
+            long len = 0;
+            const int st = tagNumberState(xml, "<duration>", "</duration>", k, end,
+                                          /*allowFraction=*/true, &len, &fractional);
+            if (st < 0) { badDuration = true; if (badSample.empty()) badSample = durText(k, end); }
+            cursor -= (st == 1 ? len : 0);
             if (cursor < lowest) lowest = cursor;
             i = (end == ms.bodyEnd) ? ms.bodyEnd : end + 9;   // strlen("</backup>")
         } else if (k == nFwd) {
             const size_t e = xml.find("</forward>", k);
             const size_t end = (e == kNpos || e > ms.bodyEnd) ? ms.bodyEnd : e;
-            const long len = tagLong(xml, "<duration>", "</duration>", k, end);
-            if (len > 0) cursor += len;
+            long len = 0;
+            const int st = tagNumberState(xml, "<duration>", "</duration>", k, end,
+                                          /*allowFraction=*/true, &len, &fractional);
+            if (st < 0) { badDuration = true; if (badSample.empty()) badSample = durText(k, end); }
+            if (st == 1) cursor += len;
             i = (end == ms.bodyEnd) ? ms.bodyEnd : end + 10;  // strlen("</forward>")
         } else {
             const size_t e = xml.find("</note>", k);
@@ -369,8 +480,11 @@ void auditMeasure(const std::string& xml, const std::string& pid,
             // <duration>，按 MusicXML 语义也不占时值。
             const bool chord = findIn(xml, "<chord/>", k, end) != kNpos;
             if (!chord) {
-                const long len = tagLong(xml, "<duration>", "</duration>", k, end);
-                if (len > 0) cursor += len;
+                long len = 0;
+                const int st = tagNumberState(xml, "<duration>", "</duration>", k, end,
+                                              /*allowFraction=*/true, &len, &fractional);
+                if (st < 0) { badDuration = true; if (badSample.empty()) badSample = durText(k, end); }
+                if (st == 1) cursor += len;
             }
             i = (end == ms.bodyEnd) ? ms.bodyEnd : end + 7;    // strlen("</note>")
         }
@@ -382,10 +496,27 @@ void auditMeasure(const std::string& xml, const std::string& pid,
             "<backup> 把游标退到了小节线之前（最低 " + num(lowest)
             + " tick）：多退一次会让下一条声部从负时间开始排");
 
+    // 读不出数的 <duration> 不当 0：当 0 会把「这里坏了一个数」说成
+    // 「本小节时值合计少了一截」，指错方向比不报更糟。
+    if (badDuration) {
+        add(issues, where,
+            "<duration> 读不出可用的数字（" + badSample + "）：时值要靠它累加，"
+            "这里坏了整小节的拍数就无从核对，先修这一处再看后面的结论");
+        return;
+    }
+
     // 弱起 / 被 0x58 截短的短小节按设计就短，用 implicit="yes" 声明，
     // 它的时值**不该**等于拍号——这正是 implicit 存在的意义。
     if (ms.implicit) return;
     if (div <= 0 || beats <= 0 || beatType <= 0) return;   // 没见过拍号，无从判定
+    // 非零小数时值：<duration> 是 positive-divisions → xs:decimal，"480.5" 合规。
+    // 游标是整 tick 的累加器，记不下半个 tick；比下去就是拿截断值当真值——
+    // 旧实现把 480.5 读成 480 后照样「守恒」，等于用错数据得出正确结论。
+    // 这一节如实记一份「按整 tick 无法核」，既不进 timeChecked 也不报错。
+    if (fractional) {
+        ++r.fracMeasures;
+        return;
+    }
     const long long perBeat = 4LL * div;
     if (perBeat % beatType != 0) return;   // 一小节不是整 tick，断言不成立
     const long long want = (long long)beats * (perBeat / beatType);
@@ -705,6 +836,12 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
             out += num(r.timeChecked) + " 小节时值守恒";
         else
             out += "没有可核时值的小节，本次未核时值守恒";
+        // 小数时值不是缺陷（positive-divisions 允许），但也不是「核过」：
+        // 整 tick 的游标记不下半个 tick，这一节只能不判。说了核过多少，
+        // 还得说有多少没核，否则 N 会被读成「全部」。
+        if (r.fracMeasures > 0)
+            out += "（另有 " + num(r.fracMeasures)
+                 + " 小节含非零小数时值，按整 tick 无法核）";
         out += "、";
         // 已核与未核必须分开说：单小节曲子不印首节号，HTML 里一个小节号都
         // 没有，此时只能说「没有可比对的号」，不能说「小节号连续」。

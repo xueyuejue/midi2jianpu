@@ -7757,6 +7757,25 @@ def main():
           is not None,
           "大谱表素材要同时报音符数与两行谱表条数", (og + eg)[-260:])
 
+    group("[189] v1.217.0 数值按 schema 词法读：时值/拍号不被误读")
+    # ① 自家产物全是干净整数，改口径后不许冒出任何「读不出合法数字 /
+    #    小数时值」——那是给手改过的文件准备的分支。
+    r, out, err = run(exe, os.path.join(FIXTURES, "sample.mid"), "--verify")
+    check(r == 0 and "读不出合法数字" not in out and "含非零小数时值" not in out,
+          "干净整数输出不该触发按词法读的新分支", (out + err)[-260:])
+    m = re.search(r"(\d+) 小节时值守恒", out)
+    check(m is not None and int(m.group(1)) > 0,
+          "时值核过的小节数要是正数", out[-260:])
+    # ② 异形拍号（含复合分子）素材照样守恒：<beats> 是 xs:string，"3+2" 要
+    #    逐段求和，旧版读到 3 就停会把 5 拍当 3 拍。
+    rb, ob, eb = run(exe, os.path.join(FIXTURES, "absurd_meter.mid"), "--verify")
+    check(rb == 0 and "时值合计" not in ob,
+          "异形拍号素材的时值仍应守恒", (ob + eb)[-260:])
+    # ③ 弱起素材：implicit 小节按设计不判，其余小节仍要真核过。
+    rp, op, ep = run(exe, os.path.join(FIXTURES, "pickup.mid"), "--verify")
+    check(rp == 0 and re.search(r"([1-9]\d*) 小节时值守恒", op) is not None,
+          "弱起素材的其余小节仍要核过时值", (op + ep)[-260:])
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={
