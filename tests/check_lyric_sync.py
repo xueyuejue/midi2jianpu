@@ -9,6 +9,12 @@
   2. **字数必须相同**。少了是丢词，多了是同一个字被画了两遍。
   3. **命令行说「挂上 K 字」时，K 必须等于谱面上真正印出来的字数**。前两轮
      的缺陷都栽在这一点上：字挂在「不印词的那一列」上，统计照算、页面全空。
+     命令行**不打印**这句话时同样算失败（v1.223.0：此前 `if m and …` 把缺值
+     当通过——这一条会 0 样本空转）。
+
+素材表本身也要有覆盖硬约束（v1.223.0）：每一类自检（chord / merge / voice /
+grace / pitch0）都必须有至少 N 份素材，类别不认识也算失败。否则把 CASES 里的
+`kind` 全改成同一类、或整表清空，各条自检就一起空转，而通过行仍写「0 处不一致」。
 
 历史上撞过的三个坑（都已闭环，表内素材分别守着）：
 
@@ -65,10 +71,16 @@ COL_SPLIT = "<span class='note "
 LYRIC = re.compile(r"class='lyric'>(.*?)</span>")
 XML_TEXT = re.compile(r"<text>(.*?)</text>")
 XML_NOTE = re.compile(r"<note>(.*?)</note>", re.S)
-XML_VOICE = re.compile(r"<voice>(\d+)</voice>")
+# `<voice>` 是 xs:string，不是整数：`+2` 与 `2` 是两个声部名（v1.220.0 在
+# check_xml_staff.py 上踩过同一坑）。这里按字符串原样读，只去两端空白。
+XML_VOICE = re.compile(r"<voice>([^<]*)</voice>")
 PITCH0 = re.compile(r"<step>C</step><octave>0</octave>")
 SLOT = re.compile(r"class='lyric'>")
 PLACED = re.compile(r"共\s*(\d+)\s*字，挂上\s*(\d+)\s*字")
+
+# 每类自检至少要有的素材份数。素材表的 kind 被改错、或整表清空时，
+# 各条「防空转」的自检会一起空转（v1.223.0）。
+KIND_MIN = {"chord": 6, "merge": 2, "voice": 4, "grace": 1, "pitch0": 1}
 
 
 def default_exe():
@@ -110,7 +122,8 @@ def xml_rows(body):
             if not m or not m.group(1).strip():
                 continue
             v = XML_VOICE.search(note)
-            key = v.group(1) if v else "1"
+            key = v.group(1).strip() if v else ""
+            key = key or "1"
             if key not in groups:
                 groups[key] = []
                 order.append(key)
@@ -132,6 +145,25 @@ def slot_count(html_body):
     return len(SLOT.findall(html_body))
 
 
+def coverage_errors(cases):
+    """素材表自身的覆盖：每类自检都不能空转，类别也不许写错（v1.223.0）。"""
+    if not cases:
+        return ["素材表为空：本闸一次都不会跑（不是通过）"]
+    counts = {}
+    for row in cases:
+        counts[row[3]] = counts.get(row[3], 0) + 1
+    out = []
+    for kind, need in KIND_MIN.items():
+        got = counts.get(kind, 0)
+        if got < need:
+            out.append("素材表里 %s 类只有 %d 份，应至少 %d 份——这类自检空转"
+                       % (kind, got, need))
+    unknown = sorted(set(counts) - set(KIND_MIN))
+    if unknown:
+        out.append("素材表里有未知的自检类别 %s：这些行只会走默认分支" % unknown)
+    return out
+
+
 def make_lrc(path):
     """40 个互不相同的汉字，一音一字时不会因重字掩盖错位。"""
     syl = "".join(chr(0x4E00 + i) for i in range(40))
@@ -141,6 +173,7 @@ def make_lrc(path):
 
 def self_test():
     fails = 0
+    total_items = 0
     good_html = ("<div class='track'>"
                  "<span class='note chordcol'><span class='core'><span class='stack'>"
                  "<span class='tone'></span></span></span>"
@@ -156,7 +189,8 @@ def self_test():
                 "</part>")
 
     def expect(name, cond, extra=""):
-        nonlocal fails
+        nonlocal fails, total_items
+        total_items += 1
         if cond:
             print("  [PASS] " + name)
         else:
@@ -232,7 +266,32 @@ def self_test():
     expect("音高 0 在 MusicXML 里折成 C0，别把普通 C 当成它",
            bool(PITCH0.search(pitch0_xml)) and not PITCH0.search(pitch4_xml))
 
-    print("自测 8 项，失败 %d 项" % fails)
+    # `<voice>` 是 xs:string：`+2` 不能当整数 2 去归一，否则两个声部被并成一行，
+    # 逐行比对就少了一行（v1.220.0 在 check_xml_staff.py 上踩过同一坑）。
+    plus_xml = ('<part id="P1">'
+                "<note><lyric><text>甲</text></lyric></note>"
+                "<note><voice>+2</voice><lyric><text>乙</text></lyric></note>"
+                "</part>")
+    expect("schema 词法：<voice>+2</voice> 是另一个声部，不并进声部 1",
+           xml_rows(plus_xml) == [("甲",), ("乙",)], "%r" % (xml_rows(plus_xml),))
+
+    pad_xml = ('<part id="P1">'
+               "<note><lyric><text>甲</text></lyric></note>"
+               "<note><voice> 2 </voice><lyric><text>乙</text></lyric></note>"
+               "</part>")
+    expect("schema 词法：<voice> 两端空白照 xs:string 去空白后仍分开",
+           xml_rows(pad_xml) == [("甲",), ("乙",)], "%r" % (xml_rows(pad_xml),))
+
+    # 素材表覆盖：整表清空 / 缺类 / 类别写错，都必须报「空转」而不是通过。
+    expect("素材表为空报未核", coverage_errors([]) != [])
+    expect("素材表缺 merge 类报空转",
+           any("merge" in e for e in coverage_errors(
+               [("a.mid", [], "", "chord")])))
+    expect("素材表里有未知类别要报出来",
+           any("未知" in e for e in coverage_errors(
+               [("a.mid", [], "", "chord")] * 6 + [("b.mid", [], "", "voise")])))
+
+    print("自测 %d 项，失败 %d 项" % (total_items, fails))
     return fails
 
 
@@ -253,6 +312,10 @@ def main():
 
     bad = 0
     checked = 0
+    placed_checked = 0
+    for e in coverage_errors(CASES):
+        print("[FAIL] " + e)
+        bad += 1
     for name, flags, note, kind in CASES:
         mid = os.path.join(FIX, name)
         if not os.path.exists(mid):
@@ -288,10 +351,18 @@ def main():
         # 命令行统计与谱面字数必须对得上：这一条正是前两轮缺陷的藏身处
         out = (r.stdout + r.stderr).decode("utf-8", "replace")
         m = PLACED.search(out)
-        if m and int(m.group(2)) != hn:
+        if not m:
+            # v1.223.0：旧版 `if m and …` 把「命令行不打印挂上字数」当通过，
+            # 这一条就 0 样本空转了。
+            print("[FAIL] %s：命令行没打印「共 N 字，挂上 M 字」——"
+                  "这一条没有样本可核（%s）" % (tag, note))
+            bad += 1
+        elif int(m.group(2)) != hn:
             print("[FAIL] %s：命令行说「挂上 %s 字」，谱面只有 %d 字（%s）"
                   % (tag, m.group(2), hn, note))
             bad += 1
+        else:
+            placed_checked += 1
 
         if kind == "chord":
             if cl == 0:
@@ -341,7 +412,11 @@ def main():
                 if hn == 0:
                     print("[FAIL] %s：一个字都没挂上（%s）——本闸空转" % (tag, note))
                     bad += 1
-    print("校验 %d 份素材（%d 组），%d 处不一致" % (checked, len(CASES), bad))
+    if checked == 0:
+        print("[FAIL] 一份素材都没出谱：本闸一次比对都没做（不是通过）")
+        bad += 1
+    print("校验 %d 份素材（%d 组），命令行统计核到 %d 组，%d 处不一致"
+          % (checked, len(CASES), placed_checked, bad))
     return 1 if bad else 0
 
 

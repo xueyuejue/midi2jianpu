@@ -104,7 +104,7 @@ jobs:
           python3 tests/check_html_bars.py --self-test
           python3 tests/check_html_bars.py
 
-      - name: 网页提示与渲染同源守护（9 类自测 + 25 组规则）
+      - name: 网页提示与渲染同源守护（16 项自测 + 28 组规则）
         # 改变 wasm 全局开关的 onchange 必须先 set_* 推状态、再 updateFileHints()
         # 刷提示，否则提示读旧值、与随后渲染的谱面自相矛盾。v1.173.0 的移调
         # 下拉（谱面 1=D、提示仍 1=C）与 v1.171.0 的歌词开关都栽在这里。
@@ -187,7 +187,7 @@ jobs:
           python3 tests/check_cli_matrix.py --self-test
           python3 tests/check_cli_matrix.py
 
-      - name: 歌词三端一致（8 项自测 + 14 组素材）
+      - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个
         # <voice> 的 <text> 序列（两边分块方式不同，按行对齐）；② 两边字数
         # 相同；③ 命令行说「挂上 N 字」时 N 必须等于谱面真正印出来的字数。

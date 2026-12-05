@@ -26,8 +26,9 @@ v1.214.0 又补了三类同样会漂、而此前完全没人看的数字：
   * 各守卫脚本的自测项数：README 能力清单写 38、命令清单写 41、ci.yml 步骤名
     写 34，而 check_xml_structure.py 实跑就是 41（三处各写一遍，加一条自测
     要改三处，谁都不会记得）。现在直接跑 `--self-test` 取实际项数来对；
-  * 跑不出项数的脚本（check_html_hints 只说「…全过」）进「未核」并点名，
-    不许当成通过。
+  * 跑不出项数的脚本进「未核」并点名，不许当成通过（v1.223.0 起
+    check_html_hints 也印「自测 16 项」，20 个脚本全部可数；这条通路留着
+    给将来数不出项数的脚本）。
 
 v1.221.0 再收进第三、四个副本：BUILD.md 的 CI 流水线表（「`check_xml_beams.py`
 39 项自测 + 130 份素材」，18 处）与 README「推送后」那句总结（同一批数字又
@@ -114,7 +115,7 @@ def read_selftest_count(script, timeout=300):
 
     这些自测都是纯逻辑（不需要构建产物），所以 CI 里可以直接跑。返回 None 的
     情形有两类，都进「未核」而不是「通过」：脚本起不来，或它的输出里没有可数
-    的项数（如 check_html_hints 只说「…全过」）。
+    的项数（v1.223.0 之前 check_html_hints 只说「…全过」，之后改印项数）。
     """
     path = os.path.join(ROOT, "tests", script)
     if not os.path.exists(path):

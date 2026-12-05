@@ -11,9 +11,19 @@ onchange 必须先把新值 set_* 推到 wasm，再调 updateFileHints() 刷新�
   * v1.171.0：关掉内置歌词后提示仍说「自带 N 个音节、选回自动才会用上」。
   * v1.173.0：改移调后宫音提示停留旧调（谱面「1=D」、提示仍「1=C」）。
 
-本守护把这条顺序钉成静态规则：凡 onchange 里同时含 updateFileHints()
-和某个 set_* 的，set_* 必须出现在 updateFileHints() 之前。并对五个已知
-受影响控件逐一点名（含 v1.174.0 的软踏板强度），防止整段 set 调用被删掉导致规则空转。
+本守护把这条顺序钉成静态规则：凡 onchange 里含 updateFileHints() 和某个
+set_* 的，set_* 必须出现在 updateFileHints() 之前。并对七个已知受影响控件
+逐一点名（含 v1.174.0 的软踏板强度），防止整段 set 调用被删掉导致规则空转。
+
+v1.223.0 修两处「判据主体消失仍印通过」：
+
+  * 旧版对「onchange 里有 set_* 但没有 updateFileHints()」是 `continue` 放行，
+    理由是「该控件不刷提示就不受此规则约束」。但 `convert()` 本身**不**刷提示
+    （实测 docs/index.html 的 convert() 体内没有 updateFileHints()），所以
+    `wasmMod.set_x(1); convert();` 是**更严重**的缺陷：提示栏永远停在上一次
+    的值。七个控件全部退化成这种写法时，0 个被检，照样印「全过」。
+  * check_tempo_hint_format 只在「LRC 已按 tempo map」这句话存在时才判格式，
+    句子被删掉后函数返回空表——判据的主体没了，仍印「全过」。
 
 v1.174.0 补同一类问题的另一半：提示栏里的「歌词：已加载 N 行」与「LRC
 已按 tempo map 对齐」由**歌词框内容**决定，不只有 wasm 全局态。贴歌词、
@@ -134,7 +144,13 @@ def check_tempo_hint_format(src):
     body = function_body(src, "function updateFileHints")
     if body is None:
         return ["缺少 updateFileHints() 函数"]
-    if "LRC 已按 tempo map" in body and "_midi2jianpu_lyric_format" not in body:
+    # v1.223.0：这句话被整段删掉时旧版返回空表（判据主体消失 = 零样本）。提示栏
+    # 不再说明「LRC 已按 tempo map 对齐」，用户就无从知道贴进来的 LRC 被对齐过；
+    # 这条规则也就没有东西可判了——先报事实，由人决定是恢复提示还是删掉规则。
+    if "LRC 已按 tempo map" not in body:
+        return ["updateFileHints 里找不到「LRC 已按 tempo map」这句："
+                "变速提示的格式判定没有主体可判，本规则空转"]
+    if "_midi2jianpu_lyric_format" not in body:
         return ["网页变速提示只看歌词框非空就说 LRC tempo map，"
                 "未经 WASM 判格式（贴 JSON 会说谎）"]
     return []
@@ -231,6 +247,17 @@ def check_builtin_lyric_external_flag(src):
     return []
 
 
+# 单点判据：每条守一件事，逐条点名。项数由这张表算，不手写常量。
+SINGLE_CHECKS = [
+    ("变速提示的 LRC 格式判定", check_tempo_hint_format),
+    ("dropped 兜底文案", check_lyric_dropped_wording),
+    ("转换失败收尾", check_convert_failure),
+    ("状态行调号来源", check_meta_source),
+    ("轨道标签显示乐器名", check_track_label_shows_instrument),
+    ("内置歌词的外部歌词标志", check_builtin_lyric_external_flag),
+]
+
+
 def check(src):
     """返回错误信息列表；空列表表示全部通过。"""
     errs = []
@@ -239,26 +266,55 @@ def check(src):
         if body is None:
             errs.append("缺少控件 %s" % anchor)
             continue
-        if "updateFileHints()" not in body:
-            # 该控件的 onchange 不刷提示，就不受此规则约束（例如将来改成只 convert）。
+        has_set = setter in body
+        has_hint = "updateFileHints()" in body
+        # v1.223.0：三种组合都要有结论，一条都不许默默放过。
+        #   set + hint  → 只核顺序；
+        #   只有 set    → 提示栏永远停在上一次的值（convert() 不刷提示）；
+        #   只有 hint    → 用旧状态（v1.171/v1.173 的原形）；
+        #   都没有      → 这条规则空转了，控件若已不影响提示就该从 RULES 删掉。
+        if has_set and not has_hint:
+            errs.append("%s 推了 %s 却没刷提示（%s 会停在旧值，convert() 不刷提示）"
+                        % (anchor, setter, label))
+            continue
+        if not has_set and not has_hint:
+            errs.append("%s 既不推 %s 也不刷提示（%s 的规则空转了，"
+                        "若该开关已不影响提示就从 RULES 删掉）"
+                        % (anchor, setter, label))
+            continue
+        if not has_set:
+            errs.append("%s 的 onchange 刷了提示却没推 %s（%s 会用旧状态）"
+                        % (anchor, setter, label))
             continue
         i_set = body.find(setter)
         i_hint = body.find("updateFileHints()")
-        if i_set < 0:
-            errs.append("%s 的 onchange 刷了提示却没推 %s（%s 会用旧状态）"
-                        % (anchor, setter, label))
-        elif i_set > i_hint:
+        if i_set > i_hint:
             errs.append("%s 的 onchange 在 updateFileHints() 之后才推 %s（顺序颠倒，%s 用旧状态）"
                         % (anchor, setter, label))
-    return (errs + check_lyric_entries(src) + check_tempo_hint_format(src)
-            + check_lyric_dropped_wording(src) + check_convert_failure(src)
-            + check_render_controls(src) + check_meta_source(src)
-            + check_track_label_shows_instrument(src)
-            + check_builtin_lyric_external_flag(src))
+    for _label, fn in SINGLE_CHECKS:
+        errs += fn(src)
+    return (errs + check_lyric_entries(src) + check_render_controls(src))
 
 
 def self_test():
-    """用内存样本验证检查器本身：正确顺序过，缺失/颠倒都要报。"""
+    """用内存样本验证检查器本身：正确顺序过，缺失/颠倒都要报。
+
+    v1.223.0 起改为逐条 [PASS]/[FAIL] 并印出**实跑项数**（原来用 assert，
+    失败只有 traceback、通过只印一句「十一类样本」，`check_doc_counts.py`
+    数不出项数，只能把本脚本记成「未核」）。
+    """
+    fails = 0
+    total = 0
+
+    def expect(name, cond, extra=""):
+        nonlocal fails, total
+        total += 1
+        if cond:
+            print("  [PASS] " + name)
+        else:
+            print("  [FAIL] " + name + ("  " + extra if extra else ""))
+            fails += 1
+
     def block(anchor, setter):
         return ("  %s = function () {\n"
                 "    wasmMod.%s(1);\n"
@@ -311,14 +367,15 @@ def self_test():
                      "    if (midiBytes) convert();\n"
                      "  };\n" % anchor)
     good = "\n".join(parts)
-    assert check(good) == [], "正确顺序样本应通过：%s" % check(good)
+    expect("正确顺序样本全部通过", check(good) == [], "%s" % check(good))
 
     # 缺 set：歌词、移调两处删掉 set，应各报一条。
     missing = good.replace(
         "    wasmMod._midi2jianpu_set_use_midi_lyrics(1);\n", "") \
                   .replace(
         "    wasmMod._midi2jianpu_set_transpose(1);\n", "")
-    assert len(check(missing)) == 2, "缺 set 应报两条：%s" % check(missing)
+    got = check(missing)
+    expect("缺 set 报两条（各自点名控件）", len(got) == 2, "%s" % got)
 
     # 顺序颠倒：把移调那块的 set 挪到 updateFileHints() 之后，应报一条。
     flipped = good.replace(
@@ -327,7 +384,27 @@ def self_test():
         "    if (midiBytes) { updateFileHints(); convert(); }\n"
         "    wasmMod._midi2jianpu_set_transpose(1);\n")
     got = check(flipped)
-    assert len(got) == 1 and "顺序颠倒" in got[0], "颠倒顺序应报：%s" % got
+    expect("顺序颠倒被报出且点出「顺序颠倒」",
+           len(got) == 1 and "顺序颠倒" in got[0], "%s" % got)
+
+    # v1.223.0：只推 set 不刷提示——旧版 `continue` 放行，实测 7/7 全放过。
+    no_hint = good.replace(
+        "    wasmMod._midi2jianpu_set_use_dynamics(1);\n"
+        "    if (midiBytes) { updateFileHints(); convert(); }\n",
+        "    wasmMod._midi2jianpu_set_use_dynamics(1);\n"
+        "    if (midiBytes) convert();\n")
+    got = check(no_hint)
+    expect("只推 set 不刷提示被报出（提示停在旧值）",
+           len(got) == 1 and "停在旧值" in got[0], "%s" % got)
+
+    # v1.223.0：既不推 set 也不刷提示——规则空转，必须点名而不是静默。
+    idle = good.replace(
+        "    wasmMod._midi2jianpu_set_soft_pedal_scale(1);\n"
+        "    if (midiBytes) { updateFileHints(); convert(); }\n",
+        "    if (midiBytes) convert();\n")
+    got = check(idle)
+    expect("既没 set 也没刷提示被报出（规则空转）",
+           len(got) == 1 and "规则空转" in got[0], "%s" % got)
 
     # 清空按钮漏刷提示：应单独报一条，且点出「文案残留」。
     no_clear = good.replace(
@@ -338,18 +415,27 @@ def self_test():
         "    lyricsArea.value = '';\n"
         "    if (midiBytes) convert();\n")
     got = check(no_clear)
-    assert len(got) == 1 and "残留" in got[0], "清空漏刷应报：%s" % got
+    expect("清空歌词漏刷提示被报出（文案残留）",
+           len(got) == 1 and "残留" in got[0], "%s" % got)
+
+    # 变速提示整句消失：v1.223.0 起必须报「规则空转」，不许静默通过。
+    gone = re.sub(r"[^\n]*LRC 已按 tempo map[^\n]*\n", "", good)
+    got = check(gone)
+    expect("变速提示整句被删时报「规则空转」",
+           len(got) == 1 and "空转" in got[0], "%s" % got)
 
     # 变速提示删掉格式判定：应单独报一条，且点出「贴 JSON 会说谎」。
     no_format = good.replace(
         "  var f = wasmMod._midi2jianpu_lyric_format(lp);\n", "")
     got = check(no_format)
-    assert len(got) == 1 and "说谎" in got[0], "格式漏判应报：%s" % got
+    expect("有 LRC 说法但不过 WASM 判格式被报出（贴 JSON 会说谎）",
+           len(got) == 1 and "说谎" in got[0], "%s" % got)
 
     # 失败分支不收尾：应单独报一条，且点出「错误内容」。
     no_fail = good.replace("    $('score').innerHTML = '';\n", "")
     got = check(no_fail)
-    assert len(got) == 1 and "错误内容" in got[0], "失败态漏收尾应报：%s" % got
+    expect("转换失败没收尾被报出（会拿到错误内容）",
+           len(got) == 1 and "错误内容" in got[0], "%s" % got)
 
     # 弱起下拉漏绑：应单独报一条，且点出「分叉」。
     pickup_block = ("  $('pickup').onchange = function () {\n"
@@ -357,14 +443,16 @@ def self_test():
                     "  };\n")
     assert pickup_block in good
     got = check(good.replace(pickup_block, ""))
-    assert len(got) == 1 and "分叉" in got[0], "弱起漏绑应报：%s" % got
+    expect("弱起下拉漏绑被报出（谱面与产物分叉）",
+           len(got) == 1 and "分叉" in got[0], "%s" % got)
 
     # 状态行回到整段 HTML 抓调号：应单独报一条，且点出「标题」。
     good_meta = ("  var metaDiv = html.match(/<div class=\"meta\">([\\s\\S]*?)<\\/div>/);\n"
                  "  var m = metaDiv && metaDiv[1].match(/1=[^｜<]*/);\n")
     assert good_meta in good
     got = check(good.replace(good_meta, "  var m = html.match(/1=[^｜<]*/);\n"))
-    assert len(got) == 1 and "标题" in got[0], "调号来源错应报：%s" % got
+    expect("调号从整段 HTML 抓被报出（会把标题当调号）",
+           len(got) == 1 and "标题" in got[0], "%s" % got)
 
     # 歌词 dropped 兜底回到「行 + 越界时间戳」：应单独报一条，且点出「不存在」。
     good_drop = ("  hints.push('歌词：已忽略 ' + drp +\n"
@@ -373,17 +461,19 @@ def self_test():
     got = check(good.replace(good_drop,
                              "  hints.push('歌词：已忽略 ' + drp +\n"
                              "    ' 行（时间戳超出谱面可解释范围）');\n"))
-    assert len(got) == 1 and "不存在" in got[0], "dropped 文案错应报：%s" % got
+    expect("dropped 兜底说「行 + 越界时间戳」被报出（指向不存在的时间戳）",
+           len(got) == 1 and "不存在" in got[0], "%s" % got)
 
     # 轨道标签漏掉乐器名：应报一条并点出「吞掉」；退回 else if 再报一条。
     good_label = "  if (t.inst) label += ' · 乐器: ' + t.inst;\n"
     assert good_label in good
     got = check(good.replace(good_label, ""))
-    assert len(got) == 1 and "吞掉" in got[0], "标签漏乐器名应报：%s" % got
+    expect("轨道标签漏乐器名被报出（音色被吞掉）",
+           len(got) == 1 and "吞掉" in got[0], "%s" % got)
     got = check(good.replace(good_label,
                              "  else if (t.inst) label += ' · ' + t.inst;\n"))
-    assert len(got) == 2 and all("吞掉" in e for e in got), \
-        "标签退回 else if 应报两条：%s" % got
+    expect("轨道标签退回 else if 报两条",
+           len(got) == 2 and all("吞掉" in e for e in got), "%s" % got)
 
     # 内置歌词提示漏传「外部歌词在不在用」：应报一条并点出「假的」。
     good_ext = ("  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1,\n"
@@ -391,10 +481,15 @@ def self_test():
     assert good_ext in good
     got = check(good.replace(good_ext,
                              "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1);\n"))
-    assert len(got) == 1 and "假的" in got[0], "漏传外部歌词标志应报：%s" % got
+    expect("漏传外部歌词标志被报出（建议是假的）",
+           len(got) == 1 and "假的" in got[0], "%s" % got)
     got = check(good.replace(good_ext,
                              "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1, 0);\n"))
-    assert len(got) == 1 and "旧状态" in got[0], "第三参数不是现算应报：%s" % got
+    expect("第三参数不是现算被报出（会读旧状态）",
+           len(got) == 1 and "旧状态" in got[0], "%s" % got)
+
+    print("自测 %d 项，失败 %d 项" % (total, fails))
+    return 1 if fails else 0
 
     print("check_html_hints 自测通过（正确/缺 set/颠倒/漏刷/格式漏判/"
           "dropped 文案/失败态/漏绑渲染/调号来源/轨道乐器名/外部歌词标志 十一类样本）")
@@ -411,10 +506,13 @@ def main():
             print("X", e)
         print("check_html_hints：%d 项失败" % len(errs))
         return 1
-    print("check_html_hints：%d 组顺序守护 + %d 组歌词入口守护 + 1 组格式守护"
-          " + 1 组 dropped 文案守护 + 1 组失败态守护 + %d 组渲染控件守护"
-          " + 1 组调号来源守护 + 1 组轨道乐器名守护 + 1 组外部歌词标志守护全过"
-          % (len(RULES), len(LYRIC_RULES), len(RENDER_RULES)))
+    rules = len(RULES)
+    lyrics = len(LYRIC_RULES)
+    renders = len(RENDER_RULES)
+    singles = len(SINGLE_CHECKS)
+    print("网页提示与渲染同源：%d 组规则全过"
+          "（开关 %d / 歌词入口 %d / 渲染控件 %d / 单点 %d）"
+          % (rules + lyrics + renders + singles, rules, lyrics, renders, singles))
     return 0
 
 

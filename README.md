@@ -937,6 +937,8 @@ python tests/check_html_rests.py --self-test           # 89 项 HTML 休止符�
 python tests/check_html_rests.py                      # 全部 130 份素材 HTML 休止符精确性
 python tests/check_html_bars.py --self-test            # 20 项 HTML 列连续性自测
 python tests/check_html_bars.py                       # 全部 130 份素材逐小节列连续性
+python tests/check_html_hints.py --self-test           # 16 项网页提示同源自测
+python tests/check_html_hints.py                      # docs/index.html 的 28 组规则：set_* 先推后刷提示 / 失败收尾 / 渲染绑定 / 调号来源 / 轨道乐器名 / 外部歌词标志
 python tests/check_xml_tempo.py --self-test             # 15 项速度记号自测
 python tests/check_xml_parts.py --self-test             # 20 项 MusicXML 矩形谱自测
 python tests/check_xml_tempo.py                        # 全部 130 份素材：关表情不动速度
@@ -953,7 +955,7 @@ python tests/check_utf8.py --self-test               # 22 项三端 UTF-8 自测
 python tests/check_utf8.py                           # 全部 130 份素材三端严格解码 + MusicXML 严格解析
 python tests/check_cli_matrix.py --self-test         # 36 项 CLI 参数矩阵自测
 python tests/check_cli_matrix.py                     # 全部 130 份素材参数矩阵 / 轨扫描 / 移调八度与调号不变量
-python tests/check_lyric_sync.py --self-test          # 8 项三端歌词守卫自测
+python tests/check_lyric_sync.py --self-test          # 13 项三端歌词守卫自测
 python tests/check_lyric_sync.py                      # 和弦列 / 同音相接 / 同轨复调 / 倚音与合法 pitch 0 的 14 组素材：逐行 HTML 歌词 == MusicXML <text>，且命令行「挂上 N 字」== 谱面字数
 node tests/check_html_copy.mjs                        # 11 项网页复制反馈：成功才说「已复制」，失败与连点都不谎报
 python tests/fuzz_parse.py --self-test                # 48 项 fuzz 突变算子自测（含 player 脚本不变量与敌对矩阵结构）
