@@ -29,6 +29,13 @@ v1.214.0 又补了三类同样会漂、而此前完全没人看的数字：
   * 跑不出项数的脚本（check_html_hints 只说「…全过」）进「未核」并点名，
     不许当成通过。
 
+v1.221.0 再收进第三、四个副本：BUILD.md 的 CI 流水线表（「`check_xml_beams.py`
+39 项自测 + 130 份素材」，18 处）与 README「推送后」那句总结（同一批数字又
+抄了一遍，已经漂成 18/79）。前者按「脚本名 + N 项自测」的句式钉住，并用一条
+负向用例守着「表被改写到一条不剩 = 锚点失效，不是通过」；后者直接删掉逐条
+数字、改为指向命令清单——同一事实抄第四遍，谁也看不住（v1.214.0 已确立
+「不再另存一份」的规矩，这次只是把它执行到底）。
+
 用法：
   python tests/check_doc_counts.py                 # 全量核对（有产物则连同单测数一起核）
   python tests/check_doc_counts.py --self-test     # 纯逻辑自测
@@ -82,6 +89,13 @@ P_README_FIXTURES = re.compile(r"全部 (\d+) 份素材")
 P_README_SELFTEST = re.compile(r"tests/(\w+\.py)[`\s]*--self-test[`\s]*(?:#\s*)?(\d+)\s*项")
 P_CI_STEP_TITLE_SELFTEST = re.compile(r"（(\d+) 项自测")
 P_CI_STEP_SCRIPT = re.compile(r"tests/(\w+\.py)\s+--self-test")
+# BUILD.md 的 CI 流水线表把每个脚本的自测项数又抄了一遍，句式是
+# 「`check_x.py` 27 项自测 + 130 份素材」——脚本名带反引号、没有 `--self-test`，
+# 与 README 命令清单的写法不同，所以 P_README_SELFTEST 一条都匹配不到。
+# v1.221.0 实测：这张表 18 处条目此前零守护，其中 `check_xml_staff.py` 停在 32
+# （实际 43）、`check_xml_tempo.py` 停在 10（实际 15），连着两个版本没人发现
+# ——同一个事实的第三个副本没人看，就一定会漂（#21）。
+P_TABLE_SELFTEST = re.compile(r"`(\w+\.py)`\s*(\d+)\s*项自测")
 # BUILD.md 里给读者看的单测输出样例。
 P_BUILD_UNIT = re.compile(r"共 (\d+) 项，失败 0 项")
 
@@ -125,14 +139,17 @@ def read_selftest_count(script, timeout=300):
 def selftest_anchors(readme_text, ci_text, build_text=None):
     """返回 [(来源, 脚本名, 写的项数), ...]。
 
-    README 两处（能力清单 / 命令清单）+ BUILD.md 命令清单 + ci.yml 每步各一条。
-    ci.yml 只看**步骤名那一行**：注释里也会追述「（34 项自测」这种历史话，
-    宽匹配会把注释数进去。
+    README 两处（能力清单 / 命令清单）+ BUILD.md 命令清单 + BUILD.md 流水线表
+    + ci.yml 每步各一条。ci.yml 只看**步骤名那一行**：注释里也会追述
+    「（34 项自测」这种历史话，宽匹配会把注释数进去。
     """
     out = [("README", m.group(1), int(m.group(2)))
            for m in P_README_SELFTEST.finditer(readme_text)]
     out += [("BUILD.md", m.group(1), int(m.group(2)))
             for m in P_README_SELFTEST.finditer(build_text or "")]
+    # BUILD.md 流水线表是另一种句式（见 P_TABLE_SELFTEST 处的注释）
+    out += [("BUILD.md 流水线表（自测）", m.group(1), int(m.group(2)))
+            for m in P_TABLE_SELFTEST.finditer(build_text or "")]
     for block in re.split(r"\n\s*- name: ", ci_text or "")[1:]:
         title = block.split("\n", 1)[0]
         m_num = P_CI_STEP_TITLE_SELFTEST.search(title)
@@ -332,6 +349,14 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=Non
         if agree:
             checked.append("%d 处自测项数 = 各脚本 --self-test 实跑结果（涉及 %d 个脚本）"
                            % (agree, len(set(s for _, s, _ in anchors) - set(unknowns))))
+        # 流水线表是独立的一份副本，条目为 0 就是「没人核」而不是「都对」(#14)。
+        table_n = sum(1 for a in anchors if a[0] == "BUILD.md 流水线表（自测）")
+        if build_text is not None:
+            if table_n == 0:
+                errors.append("BUILD.md 流水线表里找不到「`<脚本>.py` N 项自测」条目："
+                              "这张表的自测项数就没人核了，锚点失效")
+            else:
+                checked.append("BUILD.md 流水线表 %d 处自测项数纳入核对" % table_n)
         for script, src in sorted(unknowns.items()):
             skipped.append("%s 的项数未核（%s 提到它，但它的 --self-test 输出里"
                            "没有可数的项数）" % (script, src))
@@ -522,12 +547,16 @@ def self_test():
 
     # 5g. BUILD.md 的 WASM 组数（v1.216.0）：这两处从没被核过，一直写着 94 组，
     #     而实际早已 135 组。四处写同一个数、只核两处，剩下两处必定漂。
-    def build(wasm=7, wasm_job=None, fix=128, unit=90):
-        return ("python tests/check_bar_beats.py   # 全部 %d 份素材\n"
+    def build(wasm=7, wasm_job=None, fix=128, unit=90, table=None):
+        text = ("python tests/check_bar_beats.py   # 全部 %d 份素材\n"
                 "成功时输出 `共 %d 项，失败 0 项 -> 全部通过`。\n"
                 "共 %d 组，其中第 34 组直接比对 version.hpp。\n"
                 "| `wasm` | `wasm_smoke.mjs` %d 组（含产物版本号）|\n"
                 % (fix, unit, wasm, wasm if wasm_job is None else wasm_job))
+        if table is not None:
+            text += ("| `cpp` | ctest（%d 项）→ `check_x.py` %d 项自测 + %d 份素材 |\n"
+                     % (unit, table, fix))
+        return text
 
     e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None, build())
     ck(not e, "BUILD.md 两处 WASM 组数对上时不报错: %r" % (e,))
@@ -538,6 +567,21 @@ def self_test():
                     build(7, wasm_job=94))
     ck(any("BUILD.md 流水线表 说 94 组" in x for x in e),
        "流水线表的 WASM 组数单独漂了也报: %r" % (e,))
+
+    # 5h. BUILD.md 流水线表的自测项数（v1.221.0）：同一事实的第三个副本，句式
+    #     带反引号、没有 --self-test，此前 18 处条目一条都没进过锚点。
+    e, c, s = audit(readme_ok, ci_ok, 7, 90, 128, st, build(table=41))
+    ck(not e, "流水线表的自测项数对上时不报错: %r" % (e,))
+    ck(any("BUILD.md 流水线表 1 处自测项数纳入核对" in x for x in c),
+       "流水线表的条目纳入核对并记账: %r" % (c,))
+    e, c, s = audit(readme_ok, ci_ok, 7, 90, 128, st, build(table=32))
+    ck(any("BUILD.md 流水线表（自测） 说 check_x.py 自测 32 项，实跑 41 项" in x
+           for x in e),
+       "流水线表停在旧值时按处报出来: %r" % (e,))
+    # 表被整体改写、一条 `N 项自测` 都不剩时是「没人核」，不许当通过。
+    e, c, s = audit(readme_ok, ci_ok, 7, 90, 128, st, build())
+    ck(any("流水线表里找不到" in x for x in e),
+       "流水线表句式被改写时报锚点失效: %r" % (e,))
 
     # 6. 锚点被改掉：不许静默通过
     e, c, s = audit("README 改得面目全非\n", "", 7, 90, 128)

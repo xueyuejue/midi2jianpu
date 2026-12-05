@@ -19,6 +19,12 @@ txt 与 HTML 一字节不变，只有 MusicXML 变——导进 MuseScore 一律�
 要求两份序列**逐字相同**。只抽速度块，所以力度、楔形、段落名的消失不算
 问题——那正是 `--no-dynamics` 该做的事。
 
+v1.221.0 补上覆盖硬约束：序列相等只在**抽到过**速度块时才有意义。两份输出
+都没有速度块时 `compare()` 返回空表，脚本照样印「通过（0 项问题）」——那不是
+「速度记号没被表情开关影响」，而是「这次一个速度记号都没核到」。现在同时统计
+「速度方向块 N 条 / 含速度块素材 M 份」，0 条、0 份、以及两个多段速度样本
+的塌陷（`midtempo.mid` 至少 4 条、`tempo_ramp.mid` 至少 6 条）都算问题。
+
 用法：
   python tests/check_xml_tempo.py                # 全量审计
   python tests/check_xml_tempo.py --self-test    # 纯逻辑自测
@@ -85,10 +91,28 @@ def render(exe, mid, extra, td, slot):
         return None
 
 
-def audit(exe, verbose=True):
+def coverage_errors(stats):
+    """真实素材必须覆盖到速度块，且两大多段速度样本不能被删空。"""
+    out = []
+    if stats.get("files", 0) <= 0:
+        out.append("没有素材：速度记号守卫本次未核")
+    if stats.get("blocks", 0) <= 0:
+        out.append("没有任何速度方向块：本次未核到速度记号（不是通过）")
+    if stats.get("midtempo_blocks", 0) < 4:
+        out.append("midtempo.mid 速度方向块只有 %d 条，应至少 4 条"
+                   "（120→90→60→120）" % stats.get("midtempo_blocks", 0))
+    if stats.get("ramp_blocks", 0) < 6:
+        out.append("tempo_ramp.mid 速度方向块只有 %d 条，应至少 6 条"
+                   "（rit./accel.）" % stats.get("ramp_blocks", 0))
+    return out
+
+
+def audit(exe, verbose=True, stats=None):
     errors = []
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     blocks = 0
+    with_tempo = 0
+    per = {}
     with tempfile.TemporaryDirectory() as td:
         for mid in files:
             name = os.path.basename(mid)
@@ -97,11 +121,22 @@ def audit(exe, verbose=True):
             if on is None or off is None:
                 errors.append("%s: 渲染失败" % name)
                 continue
-            blocks += len(tempo_blocks(on))
+            n = len(tempo_blocks(on))
+            blocks += n
+            per[name] = n
+            if n:
+                with_tempo += 1
             for kind, detail in compare(on, off):
                 errors.append("%s: %s" % (name, detail))
+    summary = dict(files=len(files), blocks=blocks, with_tempo=with_tempo,
+                   midtempo_blocks=per.get("midtempo.mid", 0),
+                   ramp_blocks=per.get("tempo_ramp.mid", 0))
+    if stats is not None:
+        stats.update(summary)
+    errors.extend(coverage_errors(summary))
     if verbose:
-        print("fixtures %d / 速度方向块 %d 条" % (len(files), blocks))
+        print("fixtures %d / 速度方向块 %d 条 / 含速度块素材 %d 份"
+              % (len(files), blocks, with_tempo))
         for e in errors[:20]:
             print("  [FAIL] " + e)
         print("速度记号不受表情开关影响: %s（%d 项问题）"
@@ -178,6 +213,23 @@ def self_test():
             "        <direction-type><words>副歌</words></direction-type>\n"
             "      </direction>\n")
     ck(tempo_blocks(sect) == [], "纯段落名的方向块不算速度块")
+
+    # 11~15 v1.221：零样本与覆盖硬约束
+    good_stats = dict(files=130, blocks=142, with_tempo=130,
+                      midtempo_blocks=4, ramp_blocks=6)
+    ck(coverage_errors(good_stats) == [], "覆盖齐全时不报错")
+    zero = dict(good_stats, blocks=0, with_tempo=0)
+    ck(any("没有任何速度方向块" in x for x in coverage_errors(zero)),
+       "0 条速度块必须报未核，不能算通过")
+    short = dict(good_stats, midtempo_blocks=3)
+    ck(any("midtempo.mid" in x for x in coverage_errors(short)),
+       "midtempo.mid 少于 4 条速度块被抓")
+    ramp_short = dict(good_stats, ramp_blocks=5)
+    ck(any("tempo_ramp.mid" in x for x in coverage_errors(ramp_short)),
+       "tempo_ramp.mid 少于 6 条速度块被抓")
+    nofiles = dict(good_stats, files=0)
+    ck(any("没有素材" in x for x in coverage_errors(nofiles)),
+       "0 份素材必须报未核")
 
     print("自测 %d 项，失败 %d 项" % (total, fails))
     return fails

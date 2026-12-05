@@ -130,7 +130,7 @@ jobs:
           python3 tests/check_xml_structure.py --self-test
           python3 tests/check_xml_structure.py
 
-      - name: 速度记号不受表情开关影响（10 项自测 + 130 份素材）
+      - name: 速度记号不受表情开关影响（15 项自测 + 130 份素材）
         # 速度是回放速度，不是演奏记号。v1.144.0 之前它整块长在
         # emitDirections 里，而那个 lambda 第一句是 `if (!expr.enabled())
         # return;`——关掉表情，速度跟着一起没了（midtempo.mid 4 → 1），
@@ -203,7 +203,7 @@ jobs:
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 
-      - name: 文档计数与产物一致（31 项自测）
+      - name: 文档计数与产物一致（35 项自测）
         # README 两处「当前总数」+ ci.yml 的步骤名都要跟产物对得上。历史上：
         # v1.192→v1.197 只改了文首徽章，「测试」段停在 1891/167 报了五个版本；
         # ci.yml 的 14 个步骤名同时写着「122 份素材」而实际已是 128 份。
@@ -211,6 +211,9 @@ jobs:
         # 拿不到产物时脚本会明说「未核」而不是假装核过。
         # v1.214.0 起还核 README「贡献」段 14 处「全部 N 份素材」与各守卫的
         # 自测项数（直接跑 --self-test 取实跑项数；数不出项数的进「未核」）。
+        # v1.221.0 再把 BUILD.md CI 流水线表那 18 处「`脚本` N 项自测」收进来：
+        # 句式与 README 命令清单不同、此前一条都没被核过，实测已漂两处
+        # （大谱表 32/43、速度记号 10/15）；表被改写到一条不剩时报锚点失效。
         run: |
           python3 tests/check_doc_counts.py --self-test
           python3 tests/check_doc_counts.py
