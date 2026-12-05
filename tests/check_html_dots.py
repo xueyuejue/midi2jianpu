@@ -12,6 +12,12 @@ DurStyle::dotted 算出来后忘了拼进 class —— CSS 的 `.dotted .num::af
   * 三连音走单独档位，不画点；
   * 和弦列的附点挂在最低音那个 <span class='tone'> 上，只画一次。
 
+v1.222.0 起跨端核对是双向的：XML 有短附点而 HTML 没画（前向）之外，还要查
+「HTML 画了点、MusicXML 却一个 `<dot/>` 都没有」（反向——写出端整块丢附点）。
+反向必须连休止附点一起数，否则只有休止附点的 13 份素材会被判成丢失。同一版
+起带覆盖硬约束：`xml_short_dots` 或 `fixtures_with_dots` 归零、`html_dots.mid`
+缺失都直接报「未核」，不再因为「零样本时一条判据都不触发」而印通过。
+
 用法：
   python tests/check_html_dots.py                  # 校验全部 fixture
   python tests/check_html_dots.py --self-test     # 纯逻辑自测
@@ -164,11 +170,54 @@ def css_has_dotted_rule():
     return ".dotted .num::after" in src
 
 
+def coverage_errors(stats):
+    """本次到底核到了几个附点；0 个就是「没核」，不是「通过」（#24 / #30）。
+
+    v1.222.0 之前 `audit()` 只有一条正向判据 `if xd > 0 and not cols and not
+    tones`：写出端把 `<dot/>` 整块丢掉时 `xd` 全 0，这条永远不触发，HTML 侧的
+    点仍在、`illegal_dotted` 也报不出来 → 「通过（0 项问题）」。
+    `.probe/v1222/probe_guard_zero.py` 剥掉全部 `<dot/>` 后实测旧版就是这个结果。
+    """
+    out = []
+    if stats.get("fixtures", 0) <= 0:
+        out.append("没有素材：HTML 附点守卫本次未核")
+    if stats.get("xml_short_dots", 0) <= 0:
+        out.append("MusicXML 里没有一个短附点音符（<=1.5 拍带 <dot/>）："
+                   "附点写出端整块丢失（不是通过）")
+    if stats.get("fixtures_with_dots", 0) <= 0:
+        out.append("没有任何素材画出附点：HTML 附点通道整块丢失（不是通过）")
+    if not stats.get("has_dots_fixture"):
+        out.append("html_dots.mid 缺失：附点压力样本没进素材库")
+    return out
+
+
+def cross_errors(stem, n_cols, n_tones, xml):
+    """跨端双向核对；返回 (问题列表, XML 短附点数)。
+
+    前向：XML 有短附点音符，HTML 一个点都没画 —— 附点通道整条断了。
+    反向（v1.222.0）：HTML 画了点，MusicXML 侧却一个 `<dot/>` 都没有 ——
+    写出端整块丢附点。反向必须连休止附点一起数：不规则休止被拆成标准时值
+    之和后其中就含附点休止（13 份素材只有休止附点，xd=0 而 xa>0），只数
+    音符会把它们全判成「写出端丢失」。
+    """
+    errs = []
+    xd = short_dot_events(xml)
+    if xd > 0 and not n_cols and not n_tones:
+        errs.append("%s: MusicXML 有 %d 个短附点音符，HTML 却没画点" % (stem, xd))
+    xa = short_dot_events(xml, include_rests=True)
+    if (n_cols or n_tones) and xa == 0:
+        errs.append("%s: HTML 画了 %d 个附点列，MusicXML 却没有一个 <dot/>"
+                    % (stem, n_cols + n_tones))
+    return errs, xd
+
+
 def audit(exe, verbose=True):
     """全量审计：返回 error 列表与统计。"""
     errors = []
     stats = {"fixtures": 0, "dotted_cols": 0, "dotted_tones": 0,
-             "xml_short_dots": 0, "fixtures_with_dots": 0}
+             "xml_short_dots": 0, "fixtures_with_dots": 0,
+             "has_dots_fixture": os.path.exists(
+                 os.path.join(FIX, "html_dots.mid"))}
     mids = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if not css_has_dotted_rule():
         errors.append("html_writer.cpp 里没有 .dotted .num::after 样式")
@@ -181,17 +230,16 @@ def audit(exe, verbose=True):
             stats["fixtures"] += 1
             cols = dotted_columns(html)
             tones = dotted_tones(html)
-            xd = short_dot_events(xml)
             stats["dotted_cols"] += len(cols)
             stats["dotted_tones"] += tones
-            stats["xml_short_dots"] += xd
             if cols or tones:
                 stats["fixtures_with_dots"] += 1
             for c in illegal_dotted(html):
                 errors.append("%s: 不该画附点的列 class='note %s'" % (stem, c))
-            # 有短附点事件却一个点都没画：整条通道又断了
-            if xd > 0 and not cols and not tones:
-                errors.append("%s: MusicXML 有 %d 个短附点音符，HTML 却没画点" % (stem, xd))
+            # 跨端双向核对：XML 有附点而 HTML 没画 / HTML 画了而 XML 无 <dot/>
+            ce, xd = cross_errors(stem, len(cols), tones, xml)
+            errors += ce
+            stats["xml_short_dots"] += xd
             # 专项素材：把各种档位钉死
             if stem == "html_dots":
                 expect = {
@@ -209,6 +257,7 @@ def audit(exe, verbose=True):
                     errors.append("html_dots: 和弦列应只画 3 个点，实际 %d" % tones)
                 if "class='note half dotted'" in html:
                     errors.append("html_dots: 3 拍长音不该画附点")
+    errors += coverage_errors(stats)
     if verbose:
         print("fixtures %d / HTML 附点列 %d / 和弦附点 %d / XML 短附点 %d / 含附点素材 %d"
               % (stats["fixtures"], stats["dotted_cols"], stats["dotted_tones"],
@@ -348,6 +397,39 @@ def self_test():
                         '<type>eighth</type><dot/></note>', include_rests=True) == 1,
        "include_rests=True 时休止附点照样能数")
     ck(css_has_dotted_rule(), "CSS 里 .dotted .num::after 规则存在")
+
+    # v1.222.0：跨端双向核对。反向必须连休止附点一起数，否则只有休止附点的
+    # 素材会被判成「写出端整块丢失」（13 份真实素材就是这个形状）。
+    xml_note_dot = ('<divisions>480</divisions><note><duration>360</duration>'
+                    '<type>eighth</type><dot/></note>')
+    xml_rest_dot = ('<divisions>480</divisions><note><rest/><duration>360</duration>'
+                    '<type>eighth</type><dot/></note>')
+    ok_e, n_ok = cross_errors("x", 1, 0, xml_note_dot)
+    ck(ok_e == [] and n_ok == 1, "两端都有附点时不报错（%r）" % (ok_e,))
+    fwd, _ = cross_errors("x", 0, 0, xml_note_dot)
+    ck(any("HTML 却没画点" in x for x in fwd), "XML 有附点而 HTML 没画被抓到")
+    rev, _ = cross_errors("x", 1, 0, '<divisions>480</divisions>')
+    ck(any("没有一个 <dot/>" in x for x in rev),
+       "HTML 画了点而 XML 无 <dot/> 被抓到（反向，v1.222.0）")
+    rest_only, _ = cross_errors("x", 1, 0, xml_rest_dot)
+    ck(rest_only == [], "只有休止附点的不算「写出端丢失」（%r）" % (rest_only,))
+
+    # 零样本硬约束：write 端整块丢附点 = 未核，不是通过
+    good_stats = dict(fixtures=130, dotted_cols=79, dotted_tones=3,
+                      xml_short_dots=45, fixtures_with_dots=21,
+                      has_dots_fixture=True)
+    ck(coverage_errors(good_stats) == [], "覆盖齐全时不报错")
+    ck(any("<dot/>" in x for x in coverage_errors(dict(good_stats, xml_short_dots=0))),
+       "MusicXML 短附点归零必须报「写出端丢失」")
+    ck(any("HTML 附点通道" in x
+           for x in coverage_errors(dict(good_stats, fixtures_with_dots=0))),
+       "HTML 一个点都没画必须报通道丢失")
+    ck(any("html_dots" in x
+           for x in coverage_errors(dict(good_stats, has_dots_fixture=False))),
+       "附点压力样本被删被抓到")
+    ck(any("没有素材" in x for x in coverage_errors(
+           dict(fixtures=0, xml_short_dots=0, fixtures_with_dots=0,
+                has_dots_fixture=False))), "零素材报未核")
 
     bad = [n for ok, n in cases if not ok]
     print("自测 %d 项，失败 %d 项" % (len(cases), len(bad)))

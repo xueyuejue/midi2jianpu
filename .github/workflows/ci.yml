@@ -81,7 +81,7 @@ jobs:
           python3 tests/check_bar_beats.py --self-test
           python3 tests/check_bar_beats.py
 
-      - name: HTML 附点一致性（35 项自测 + 130 份素材）
+      - name: HTML 附点一致性（44 项自测 + 130 份素材）
         # 文本谱 / MusicXML 的附点必须在 HTML 里也画出来；3 拍 / 6 拍靠
         # 延音线表达不画点。--regress 在本地做结构性零回归，CI 跑全量。
         run: |
@@ -95,7 +95,7 @@ jobs:
           python3 tests/check_html_rests.py --self-test
           python3 tests/check_html_rests.py
 
-      - name: HTML 列连续性（10 项自测 + 130 份素材）
+      - name: HTML 列连续性（20 项自测 + 130 份素材）
         # HTML 的每一列都接在上一列后面：漏一列，这一小节后面所有列的起点
         # 就整体前移，小节线也跟着提前。以 MusicXML 的小节起点为标尺，逐小节
         # 核对「累计列时值 == 下一个音符列的 data-t」。v1.144.0 倚音分支漏补

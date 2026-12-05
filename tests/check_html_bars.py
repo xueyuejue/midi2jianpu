@@ -14,6 +14,13 @@ HTML 曾经在两条路径上漏列：
 每个带 data-t 的音符列都必须落在累计位置上。判据只看「列起点」，不看小节末尾，
 所以文本谱 / HTML 都不补的尾部休止（MusicXML 必须补）不会误报。
 
+v1.222.0 起带覆盖硬约束：判据能成立的前提是「真有列被比过」。HTML 端不再输出
+`<span class='measure'>` 时每段只拿到 0 个小节，zip 一次都不进，`errors` 为空
+——旧版照样印「通过」。现在 `coverage_errors()` 要求核过小节数 > 0、带 data-t
+的列 > 0，且「时值样式认不出」的列必须为 0（认不出就整小节静默放过，等于没核）。
+延音线条数也改成线性换算（`--n:N` 的二分/全音符 = N+1 拍），longbar.mid 的
+`--n:11/7/15` 不再算「认不出」。
+
 用法：
   python tests/check_html_bars.py                # 全量审计
   python tests/check_html_bars.py --self-test    # 纯逻辑自测
@@ -33,7 +40,12 @@ FIX = os.path.join(ROOT, "tests", "fixtures")
 # 与 src/html_writer.cpp 的列样式同源（单位：拍）
 BASE = {"thirtysecond": 0.125, "sixteenth": 0.25, "eighth": 0.5,
         "quarter": 1.0, "half": 2.0, "whole": 4.0}
-EXT = {"half": {1: 2.0, 2: 3.0}, "whole": {3: 4.0, 5: 6.0}}
+# 延音线条数与拍数是线性的：`--n:N` 的二分/全音符就是 N+1 拍（二分 1 条 = 2 拍、
+# 附点二分 2 条 = 3 拍、全音符 3 条 = 4 拍、5 条 = 6 拍、15 条 = 16 拍）。
+# v1.222.0 之前这里只硬编码了 4 个点（half 1/2、whole 3/5），longbar.mid 的
+# `whole --n:11/7/15`（12/8/16 拍）直接认不出来，`bar_errors()` 便在首列
+# `return errs` 把整小节静默放过——本来算得出来的时值被记成了「认不出」。
+EXT_BASE = ("half", "whole")
 NOTE_OPEN = "<span class='note "
 DIV_RE = re.compile(r"<divisions>(\d+)</divisions>")
 
@@ -89,7 +101,8 @@ def col_beats(cls, attrs, frag=""):
     m = re.search(r"--n:(\d+)", attrs)
     n = int(m.group(1)) if m else 0
     if n:
-        return EXT.get(base, {}).get(n)
+        # 延音线条数 -> 拍数：每多一条线加一拍（见 EXT_BASE 的注释）
+        return float(n + 1) if base in EXT_BASE else None
     # 和弦列的附点挂在内部 .tone 上（整列只有最下面那个音画点），
     # 不在列 class 里，得看整段。
     dotted = "dotted" in parts or ("dotted" in frag and "chordcol" in parts)
@@ -133,13 +146,24 @@ def xml_parts(xml):
     return out
 
 
-def bar_errors(cols, bar_start, div, gate):
-    """一小节内列起点与累计位置的偏差；返回问题描述列表。"""
+def bar_errors(cols, bar_start, div, gate, stats=None):
+    """一小节内列起点与累计位置的偏差；返回问题描述列表。
+
+    stats 若给出则累计实测量：`checked`（认得出的列）/ `anchored`（带 data-t
+    真比过的列）/ `unclassified`（时值样式认不出、整小节放过的列）。改判据
+    输出时必须先能回答「这次核到了多少」——见 coverage_errors()。
+    """
     errs = []
     t = bar_start
     for tick, beats in cols:
         if beats is None:
+            if stats is not None:
+                stats["unclassified"] = stats.get("unclassified", 0) + 1
             return errs                     # 认不出这一列，整小节放过
+        if stats is not None:
+            stats["checked"] = stats.get("checked", 0) + 1
+            if tick is not None:
+                stats["anchored"] = stats.get("anchored", 0) + 1
         if tick is not None and abs(tick - t) >= gate:
             errs.append("列起点 %d != 累计 %d" % (tick, t))
             return errs
@@ -147,11 +171,34 @@ def bar_errors(cols, bar_start, div, gate):
     return errs
 
 
+def coverage_errors(stats):
+    """本次到底核到了多少小节；0 个就是「没核」，不是「通过」（#24 / #30）。
+
+    v1.222.0 之前 `audit()` 只把 `skipped` / `tripped` 印出来：HTML 端不再
+    输出 `<span class='measure'>` 时每段都拿到 0 个小节，zip 一次都不进，
+    `errors` 为空 → 「通过（0 项问题）」。`.probe/v1222/probe_guard_zero.py`
+    把小节标记改名后实测旧版就是这个结果。
+    """
+    out = []
+    if stats.get("fixtures", 0) <= 0:
+        out.append("没有素材：HTML 列连续性守卫本次未核")
+    if stats.get("measured", 0) <= 0:
+        out.append("没有一个小节进入列比较：小节标记或列结构整块丢失（不是通过）")
+    if stats.get("anchored", 0) <= 0:
+        out.append("没有任何带 data-t 的列被核到：判据等于没比（不是通过）")
+    if stats.get("unclassified", 0) > 0:
+        out.append("有 %d 列时值样式认不出：整小节被静默放过，判据覆盖不全"
+                   % stats["unclassified"])
+    return out
+
+
 def audit(exe, verbose=True):
     errors = []
     skipped = 0
     tripped = 0
+    stats = dict(fixtures=0, measured=0, checked=0, anchored=0, unclassified=0)
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
+    stats["fixtures"] = len(files)
     with tempfile.TemporaryDirectory() as td:
         for mid in files:
             name = os.path.basename(mid)
@@ -188,12 +235,18 @@ def audit(exe, verbose=True):
                         tripped += 1
                         continue
                     gate = max(1, div // 2)     # 与 restGateTicks 同源
-                    for msg in bar_errors(cols, start, div, gate):
+                    before = stats["checked"]
+                    for msg in bar_errors(cols, start, div, gate, stats):
                         errors.append("%s: 第 %d 段第 %d 小节 %s"
                                       % (name, pi, bi, msg))
+                    if stats["checked"] > before:
+                        stats["measured"] += 1
+    errors += coverage_errors(stats)
     if verbose:
-        print("fixtures %d / 跳过复调 %d / 跳过三连音与碎休止小节 %d"
-              % (len(files), skipped, tripped))
+        print("fixtures %d / 核过小节 %d / 带 data-t 列 %d / 认不出列 %d / "
+              "跳过复调 %d / 跳过三连音与碎休止小节 %d"
+              % (stats["fixtures"], stats["measured"], stats["anchored"],
+                 stats["unclassified"], skipped, tripped))
         for e in errors[:20]:
             print("  [FAIL] " + e)
         print("HTML 列连续性: %s（%d 项问题）"
@@ -260,6 +313,42 @@ def self_test():
     two = html + html
     ck(len(html_tracks("<div class='track'><h3>x</h3>" + two)[0]) == 2,
        "两个小节切成两段")
+
+    # 8. 延音线条数 -> 拍数是线性的（longbar.mid 的 --n:11/7/15 = 12/8/16 拍）
+    ck(col_beats("whole", " style='--n:15'") == 16.0, "全音符 15 条延长线 = 16 拍")
+    ck(col_beats("whole", " style='--n:7'") == 8.0, "全音符 7 条延长线 = 8 拍")
+    ck(col_beats("quarter", " style='--n:2'") is None,
+       "四分音符不该有延长线，认不出就返回 None")
+
+    # 9. 实测量：认得出的列计入 checked/anchored，认不出计入 unclassified
+    st = dict(checked=0, anchored=0, unclassified=0)
+    bar_errors(columns(html), 0, 480, 240, st)
+    ck(st["checked"] == 2 and st["anchored"] == 1 and st["unclassified"] == 0,
+       "统计口径：两列认得出、其中一列带 data-t（%r）" % (st,))
+    st2 = dict(checked=0, anchored=0, unclassified=0)
+    unknown = ("<span class='notes'>"
+               "<span class='note breve' data-t='0'><span class='num'>1</span></span>"
+               "</span>")
+    bar_errors(columns(unknown), 0, 480, 240, st2)
+    ck(st2["unclassified"] == 1 and st2["checked"] == 0,
+       "认不出的列只进 unclassified，不算核过（%r）" % (st2,))
+
+    # 10. 零样本必须报「没核」，齐全时不报（#24 / #30）
+    empty = dict(fixtures=0, measured=0, anchored=0, unclassified=0)
+    ck(any("没有素材" in x for x in coverage_errors(empty)),
+       "零素材报「本次未核」")
+    no_bar = dict(fixtures=130, measured=0, anchored=0, unclassified=0)
+    ck(any("没有一个小节" in x for x in coverage_errors(no_bar)),
+       "一个小节都没比过时报「不是通过」")
+    no_anchor = dict(fixtures=130, measured=700, anchored=0, unclassified=0)
+    ck(any("data-t" in x for x in coverage_errors(no_anchor)),
+       "没有带 data-t 的列时报「判据等于没比」")
+    full = dict(fixtures=130, measured=700, anchored=1583, unclassified=0)
+    ck(coverage_errors(full) == [], "核过量齐全时不报错（%r）"
+       % (coverage_errors(full),))
+    unk = dict(full, unclassified=3)
+    ck(any("认不出" in x for x in coverage_errors(unk)),
+       "有认不出的列必须报出来（%r）" % (coverage_errors(unk),))
 
     print("自测 %d 项，失败 %d 项" % (total, fails))
     return fails

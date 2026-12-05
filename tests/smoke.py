@@ -3001,8 +3001,12 @@ def main():
     check(rc2 == 0 and "失败 0 项" in out2, "HTML 附点校验自测通过",
           out2[-200:])
     rc3, out3, _ = run(sys.executable, audit2)
-    check(rc3 == 0 and "0 项问题" in out3,
-          "全部 94 份素材的 HTML 附点一致性通过", out3[-200:])
+    m3 = re.search(r"XML 短附点 ([1-9]\d*)", out3)
+    c3 = re.search(r"含附点素材 ([1-9]\d*)", out3)
+    check(rc3 == 0 and m3 is not None and c3 is not None,
+          "全部 130 份素材的 HTML 附点一致性通过（XML 短附点 %s / 含附点素材 %s）"
+          % (m3.group(1) if m3 else "0", c3.group(1) if c3 else "0"),
+          out3[-200:])
 
     group("[82] v1.61.0 HTML 休止符精确拆列：三端拍数一致")
     # 文本谱 v1.59.0 与 MusicXML v1.58.0 都已把不规则间隙精确拆段，
