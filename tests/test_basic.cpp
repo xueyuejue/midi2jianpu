@@ -13617,6 +13617,97 @@ int main() {
         check(snapped, "离拍 10 tick 的音头吸回整拍，不出现逐拍漂移");
     }
 
+    std::cout << "\n测试 v1.225.0：文本谱自检的近似豁免必须同向，三连音小节不给豁免\n";
+    {
+        // 共用一份 MIDI：第 1 小节里有一处 216 tick 的空档（短于半拍印不出
+        // 休止符）与 24 tick 的时值余量，列级模型算出的期望偏差是 +240 tick
+        // ——「writer 会少印 240 tick」。第 2 小节整节一个音，偏差恒 0。
+        MidiData od;
+        od.division = 480;
+        od.timeSig = TimeSignature{4, 2, true};
+        auto addN = [&](long s, long d, int p) {
+            NoteEvent n;
+            n.startTicks = s; n.durationTicks = d; n.pitch = p;
+            n.track = 0; n.channel = 0;
+            od.notes.push_back(n);
+        };
+        addN(0, 240, 60);      // 0 .. 240
+        addN(456, 1464, 62);   // 空档 216 tick(< 半拍) = 必然的洞
+        addN(1920, 1920, 64);  // 第 2 小节整节
+
+        // ① 同向：谱面印 3.75 拍（少 0.25 = 120 tick），方向与期望偏差一致
+        //    → 按设计进「近似记谱」桶，不是缺陷。
+        const std::string under =
+            "1=C 大调    4/4    声部：X\n"
+            "[X] (3 音符)\n"
+            "0 - - 1_.  |\n"
+            "2 - - -  |\n";
+        const TextVerifyReport rUnder = verifyTextScore(under, od, false);
+        check(rUnder.ok() && rUnder.issues.empty() && rUnder.approxGrid.size() == 1,
+              "印少的量与期望偏差同向时进近似桶，实际 issues=" +
+                  std::to_string(rUnder.issues.size()) + " approxGrid=" +
+                  std::to_string(rUnder.approxGrid.size()));
+
+        // ② 反号：谱面印 4.25 拍（多 0.25），量级同样落在 allowance 之内，
+        //    但方向反了 —— 模型说少印、谱面却多印，是分叉不是记谱极限。
+        //    v1.225.0 之前对 devByBar 取绝对值，这里会印「这是记谱精度本身
+        //    的极限，不是缺陷」并 rc=0（.probe/v1225 实测）。
+        const std::string over =
+            "1=C 大调    4/4    声部：X\n"
+            "[X] (3 音符)\n"
+            "0 - - - 1=  |\n"
+            "2 - - -  |\n";
+        const TextVerifyReport rOver = verifyTextScore(over, od, false);
+        check(!rOver.ok() && rOver.issues.size() == 1 && rOver.approxGrid.empty(),
+              "印多了（4/4 印成 4.25 拍）必须报缺陷，实际 issues=" +
+                  std::to_string(rOver.issues.size()) + " approxGrid=" +
+                  std::to_string(rOver.approxGrid.size()));
+        const std::string overRep = formatTextVerifyReport(rOver, "over.mid");
+        check(overRep.find("只能近似记谱") == std::string::npos &&
+                  overRep.find("记谱精度本身的极限") == std::string::npos,
+              "印多了不能印成「记谱极限」，实际: " + overRep);
+
+        // ③ 三连音小节不给近似豁免：6 颗四分三连音（320 tick，整 4 拍）被
+        //    写成「两组三连音 + 一个四分音符」。主口径算 3 拍、2/3 口径算 5
+        //    拍，都不等于 4；期望偏差 +960 tick 比 deficit 480 还大，方向和
+        //    量级都够，唯一能拦住它的就是 PrintedBar::triplet。
+        MidiData td;
+        td.division = 480;
+        td.timeSig = TimeSignature{4, 2, true};
+        auto addT = [&](long s, long d, int p) {
+            NoteEvent n;
+            n.startTicks = s; n.durationTicks = d; n.pitch = p;
+            n.track = 0; n.channel = 0;
+            td.notes.push_back(n);
+        };
+        for (int i = 0; i < 6; i++) addT(i * 320L, 320, 60 + i);
+        addT(1920, 1920, 72);
+        const std::string trip =
+            "1=C 大调    4/4    声部：X\n"
+            "[X] (7 音符)\n"
+            "3(1 1 1 ) 3(1 1 1 ) 1  |\n"
+            "2 - - -  |\n";
+        const TextVerifyReport rTrip = verifyTextScore(trip, td, false);
+        check(!rTrip.ok() && rTrip.issues.size() == 1 && rTrip.approxGrid.empty(),
+              "三连音小节印错必须报缺陷（v1.158.0 的规矩在 v1.159.0 丢过读者），"
+              "实际 issues=" + std::to_string(rTrip.issues.size()) +
+                  " approxGrid=" + std::to_string(rTrip.approxGrid.size()));
+
+        // ④ 三连音判据读的是**去掉 [..] 标记之后**的内容：段落名里的 `3(`
+        //    不是三连音，不能被当成「不给豁免」的理由。同一份谱面加上
+        //    `[第3(段)]` 后仍应进近似桶（与 ① 同一结论）。
+        const std::string marked =
+            "1=C 大调    4/4    声部：X\n"
+            "[X] (3 音符)\n"
+            "[第3(段)] 0 - - 1_.  |\n"
+            "2 - - -  |\n";
+        const TextVerifyReport rMark = verifyTextScore(marked, od, false);
+        check(rMark.ok() && rMark.approxGrid.size() == 1,
+              "标记里的 `3(` 不算三连音，实际 issues=" +
+                  std::to_string(rMark.issues.size()) + " approxGrid=" +
+                  std::to_string(rMark.approxGrid.size()));
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

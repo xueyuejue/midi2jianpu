@@ -279,9 +279,11 @@ struct PrintedBar {
     double beatsAlt = 0.0;
     bool ok = false;      // 认得出这一节的每一个 token
     bool okAlt = false;   // 同上，按 2/3 拍的三连音单位
-    // 这一小节里出现过 3(...)。三连音的音头本来就落在 1/3 拍网格上，
+    // 这一小节里出现过 `3(`。三连音的音头本来就落在 1/3 拍网格上，
     // 「音头不在 1/8 拍网格」这条近似理由对它不成立——有它就别放行，否则
     // 三连音少拍这类真缺陷会被记成「记谱极限」而静默通过。
+    // 读者在 verifyTextScore 的「近似记谱」分桶处（!pb.triplet）；v1.159.0
+    // 升级判据时丢过一次，v1.225.0 接回——这个字段没有读者就等于这条规矩不存在。
     bool triplet = false;
     std::string text;     // 原文（给报告用）
 };
@@ -340,8 +342,12 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
                                                 2.0 / 3.0);
             pb.ok = parsed && any;
             pb.okAlt = parsedAlt && anyAlt;
-            pb.triplet = seg.find("3(") != std::string::npos;
-            pb.text = clip(stripMarks(seg), 60);
+            // 三连音判据读「去掉 [..] 标记之后」的谱面内容——和弦名、段落名
+            // 落在方括号里，里面的 `3(` 不是三连音（与 segmentBeats 同源，
+            // v1.225.0）。原来读原始 seg，`[第3(段)]` 会把整小节误判成三连音。
+            const std::string plain = stripMarks(seg);
+            pb.triplet = plain.find("3(") != std::string::npos;
+            pb.text = clip(plain, 60);
             // 去掉首尾空白，报告里好看一点
             size_t a = 0, b = pb.text.size();
             while (a < b && (unsigned char)pb.text[a] <= ' ') a++;
@@ -776,16 +782,26 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             is.text = pb.text;
             // 这一小节的差是不是「记谱本身的极限」。上面的列级模拟已经把
             // writer 的逐列打印决策完整复刻了一遍，得到这一小节**应有的**
-            // 偏差（实际拍数 - 印出拍数，可正可负）。谱面实际差必须与期望
-            // 偏差一致——不是「不超过上界」而是「分毫不差」：writer 的决策
-            // 树有任何一处与模型分叉（多印、少印、洞补错了小节），这里都会
-            // 现形。反过来，1/8 拍网格上的音乐（量化过的编曲）一段不差、
-            // 一列不吸附，期望偏差恒为 0——真缺陷在这类文件上零容忍。
-            const long allowance = std::labs(devByBar[barNo]);
+            // 偏差（实际拍数 - 印出拍数，可正可负）。判据是「谱面实际差与
+            // 期望偏差**同向且量级不超**」：方向对上了，才说明谱面少的正是
+            // 模型早就说明会少的那一截；方向反了就是「模型说少印、谱面却多
+            // 印」，那是 writer 与模型分叉，不是记谱极限。
+            //
+            // 旧版对期望偏差取绝对值（v1.225.0 修）：4/4 小节印成 4.25 拍
+            // 时 deficit = -0.25 拍，只要 allowance = +0.5 拍就被记成近似
+            // 记谱放行，与 text_verify.hpp「印多了（超过拍号）永远算缺陷」
+            // 正好相反——同一份 MIDI 下「少印 0.25 拍」报 FAIL、「多印
+            // 0.25 拍」却通过（.probe/v1225 实测）。
+            const long dev = devByBar[barNo];
             const double deficit = meterBeats - pb.beats;
+            const bool sameDir = dev != 0 && ((dev > 0) == (deficit > 0));
+            // 三连音小节不给近似豁免。这条规矩 v1.158.0 就立了（`3(...)` 的
+            // 音头本来就落在 1/3 拍网格上，「音头不在 1/8 拍网格」这条理由
+            // 对它不成立），但 v1.159.0 把判据升级成列级模拟时只留下
+            // PrintedBar::triplet 的赋值，读者丢了（v1.225.0 接回）。
             if (allowApprox) r.approx.push_back(is);
-            else if (allowance > 0 && std::fabs(deficit) * (double)division
-                                          <= (double)allowance + kTol)
+            else if (!pb.triplet && sameDir && std::fabs(deficit) * (double)division
+                                          <= (double)std::labs(dev) + kTol)
                 r.approxGrid.push_back(is);
             else r.issues.push_back(is);
         }
