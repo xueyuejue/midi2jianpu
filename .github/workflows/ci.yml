@@ -117,7 +117,7 @@ jobs:
           python3 tests/check_html_hints.py --self-test
           python3 tests/check_html_hints.py
 
-      - name: 三端结构一致性（14 项自测 + 130 份素材）
+      - name: 三端结构一致性（19 项自测 + 130 份素材）
         # 文本谱↔HTML 轨数与逐轨小节数、三端名义拍号、文本谱↔MusicXML
         # 按对齐下标逐轨小节数与逐小节拍号（首/末小节豁免）。比逐音符时值
         # 求和更稳健：和弦并发/多谱表<backup>/三连音编码都会让时值累加失真。
@@ -170,7 +170,7 @@ jobs:
           python3 tests/check_xml_player_pitch.py --self-test
           python3 tests/check_xml_player_pitch.py
 
-      - name: 三端 UTF-8 完整性（22 项自测 + 130 份素材）
+      - name: 三端 UTF-8 完整性（28 项自测 + 130 份素材）
         # MIDI 里的段落名 / 轨名 / 歌词是裸字节，任何一处按字节截断都会留下
         # 孤立续字节：文本谱变乱码、HTML 出替换字符、MusicXML 被解析器整份
         # 拒绝（MuseScore 直接打不开）。这里逐份严格解码三端产物。
@@ -178,7 +178,7 @@ jobs:
           python3 tests/check_utf8.py --self-test
           python3 tests/check_utf8.py
 
-      - name: CLI 参数矩阵 × 全素材（36 项自测 + 130 份素材）
+      - name: CLI 参数矩阵 × 全素材（44 项自测 + 130 份素材）
         # fuzz 侧重「畸形输入下的健壮性」、只在随机开关下抽查；这里逐份素材
         # 覆盖一组开关（--no-quantize / --no-dynamics / --no-key-changes /
         # --bar-numbers / --transpose），断言 rc ∈ {0,1,2,3,4}、rc==0 的 MusicXML 可解析、

@@ -519,6 +519,25 @@ def parse_seeds(s):
     return out
 
 
+def coverage_errors(done, hostile_done, xss_seed_present):
+    """汇总前先回答「这一轮到底跑了什么」（v1.224.0）。
+
+    `targeted_xss()` 只在 `html_meta_inject` 种子存在时才跑。旧版缺这颗种子
+    只打印一行 `[warn]`、`xss_fails` 保持空表，`ok = not crashes and not
+    invariants and not xss_fails` 照样成立 → 退出码 0 并印「输出不变量全部
+    守住」。于是「定向 XSS 一条都没跑」被当成通过——与 #31 的「跳过通道吃满
+    全量」同一形状。0 次突变 / 0 次敌对矩阵同理。
+    """
+    out = []
+    if done <= 0:
+        out.append("一次突变都没跑（--count 0 不是通过）")
+    if hostile_done <= 0:
+        out.append("敌对参数矩阵一次都没跑：选项校验路径本次未核")
+    if not xss_seed_present:
+        out.append("没有 html_meta_inject 种子：定向 XSS 复跑 0 样本（不是通过）")
+    return out
+
+
 # ---------------- 自测（不依赖 exe） ----------------
 SAMPLE = (b"MThd\x00\x00\x00\x06\x00\x00\x01\x00\x01\xe0"
           b"MTrk\x00\x00\x00\x1e"
@@ -625,6 +644,17 @@ def self_test():
     st(any(h.count("--bars") == 2 for h in HOSTILE_ARGS),
        "敌对矩阵含重复带值选项组合")
 
+    # v1.224.0：覆盖判据自己也要能被证伪——三条「0 个样本」各自点名。
+    st(coverage_errors(600, 3600, True) == [],
+       "跑满 600 次 + 3600 次敌对 + 定向 XSS 时不报未核")
+    st(any("一次突变都没跑" in x for x in coverage_errors(0, 3600, True)),
+       "0 次突变必须报未核")
+    st(any("敌对参数矩阵一次都没跑" in x for x in coverage_errors(600, 0, True)),
+       "0 次敌对矩阵必须报未核")
+    st(any("0 样本" in x for x in coverage_errors(600, 3600, False)),
+       "缺 html_meta_inject 种子必须报未核（旧版只打 warn）")
+    st(len(coverage_errors(0, 0, False)) == 3, "三条缺口一次性全报")
+
     total = len(items)
     print(f"自测：共 {total} 项，失败 {len(fails)} 项")
     for name in fails:
@@ -723,10 +753,11 @@ def main():
 
     # 定向 XSS 用例
     xss_fails = []
-    if "build_html_meta_inject" in seeds:
+    xss_seed_present = "build_html_meta_inject" in seeds
+    if xss_seed_present:
         xss_fails = targeted_xss(exe, seeds["build_html_meta_inject"], out_dir)
-    else:
-        print("  [warn] 没有 html_meta_inject 种子，跳过定向 XSS 复跑")
+
+    cov = coverage_errors(done, hostile_done, xss_seed_present)
 
     # ---- 汇总 ----
     print("\n===== 模糊测试汇总 =====")
@@ -737,12 +768,18 @@ def main():
     print(f"敌对矩阵运行 : {hostile_done}")
     print(f"崩溃/卡死  : {len(crashes)}")
     print(f"不变量破坏 : {len(invariants)}")
-    print(f"XSS 定向   : {len(xss_fails)} 项失败")
+    print(f"XSS 定向   : {len(xss_fails)} 项失败"
+          f"{'' if xss_seed_present else '（种子缺失，未核）'}")
 
-    ok = not crashes and not invariants and not xss_fails
+    ok = not crashes and not invariants and not xss_fails and not cov
     if ok:
         print("结果：解析层零崩溃、零卡死、输出不变量全部守住。")
         return 0
+
+    if cov:
+        print("\n--- 覆盖缺口（未核 ≠ 通过）---")
+        for c in cov:
+            print(f"  [UNCOVERED] {c}")
 
     print("\n--- 异常明细（最多 20 条）---")
     for c in crashes[:20]:

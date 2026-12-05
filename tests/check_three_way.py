@@ -208,7 +208,33 @@ def count_rule(ct, cx):
     return None if cx >= ct else "text %d > xml %d" % (ct, cx)
 
 
-def compare_fixture(exe, mid):
+def bump(stats, key, n=1):
+    if stats is not None:
+        stats[key] = stats.get(key, 0) + n
+
+
+def coverage_errors(stats):
+    """通过前先回答「这次核到了几个样本」。
+
+    v1.224.0：本脚本的逐小节拍号比较有一处结构性的「0 个样本」——循环
+    `for j in range(m): if j in (0, m-1): continue` 在 m<=2 的轨上把每一个
+    小节都跳掉（实测 130 份素材里有 107 条轨如此），而它从不统计比过几处。
+    同理，文本谱轨数与 XML part 数不等的素材（14 份）尾部那几条轨从不参与
+    比对——这是「XML 把多声部收进一个 part」的既定表达差异，不算缺陷，
+    但必须作为实测数印出来，不能隐含在「全部 fixture 0 处不一致」里。
+    """
+    out = []
+    if stats.get("fixtures", 0) <= 0:
+        out.append("没有素材：三端结构守卫本次未核")
+    if stats.get("html_tracks", 0) <= 0:
+        out.append("文本谱↔HTML 一条轨都没比过：本次未核")
+    if stats.get("meter_cmp", 0) <= 0:
+        out.append("逐小节名义拍号一处都没比过（候选 %d 处）：本次未核"
+                   % stats.get("meter_candidates", 0))
+    return out
+
+
+def compare_fixture(exe, mid, stats=None):
     """返回该 fixture 的违规列表 [(描述, 细节), ...]。"""
     with tempfile.TemporaryDirectory() as td:
         t = os.path.join(td, "t.txt")
@@ -241,6 +267,7 @@ def compare_fixture(exe, mid):
     # 2) 文本谱 vs HTML：逐轨小节数
     n_th = min(len(tt), len(ht))
     for i in range(n_th):
+        bump(stats, "html_tracks")
         ct, ch = len(tt[i]["meters"]), ht[i]
         if ct != ch:
             bad.append(("第%d轨文本谱 vs HTML 小节数不一致" % (i + 1),
@@ -251,13 +278,20 @@ def compare_fixture(exe, mid):
         if val is None:
             bad.append(("全局拍号缺失", "%s %s" % (name, label)))
     vals = [v for v in (tnm, xnm, hnm) if v is not None]
+    bump(stats, "nominal_sets")
     if len(set(round(v, 6) for v in vals)) > 1:
         bad.append(("全局名义拍号不一致",
                     "%s 文本=%s / XML=%s / HTML=%s" % (name, tnm, xnm, hnm)))
 
     # 4) 文本谱 vs MusicXML：按对齐下标逐轨小节数 + 逐小节名义拍号
+    #    轨数不等时尾部那些轨没有 XML 对应物（XML 把多声部收进同一个 part），
+    #    它们从不参与本条比对——计入 tail_uncompared 印出来，不藏在「0 处不一致」里。
+    if len(tt) > len(xp):
+        bump(stats, "tail_uncompared", len(tt) - len(xp))
+        bump(stats, "unequal_fixtures")
     n_tx = min(len(tt), len(xp))
     for i in range(n_tx):
+        bump(stats, "xml_tracks")
         ct, cx = len(tt[i]["meters"]), len(xp[i])
         why = count_rule(ct, cx)
         if why:
@@ -266,21 +300,26 @@ def compare_fixture(exe, mid):
         atm = tt[i]["meters"]
         axm = xp[i]
         m = min(len(atm), len(axm))
+        bump(stats, "meter_candidates", m)
+        if m <= 2:
+            bump(stats, "meter_short")
         for j in range(m):
             if j == 0 or j == m - 1:
                 continue  # 弱起（首小节）/ 末小节豁免
             if atm[j] is None or axm[j] is None:
                 continue
+            bump(stats, "meter_cmp")
             if abs(atm[j] - axm[j]) > 1e-6:
                 bad.append(("第%d轨第%d小节名义拍号不一致" % (i + 1, j + 1),
                             "%s 文本=%s / XML=%s" % (name, atm[j], axm[j])))
     return bad
 
 
-def audit_fixtures(exe):
+def audit_fixtures(exe, stats=None):
     bad = []
     for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
-        bad.extend(compare_fixture(exe, p))
+        bump(stats, "fixtures")
+        bad.extend(compare_fixture(exe, p, stats))
     return bad
 
 
@@ -351,6 +390,21 @@ def self_test():
     ck(count_rule(3, 4) is None, "XML 多出尾节合法（各 part 补齐到全曲末节）")
     ck(count_rule(4, 3) is not None, "XML 比文本谱少必须报错")
 
+    # v1.224.0：覆盖约束——0 份素材 / 0 条轨 / 0 处逐小节比较，都不是通过。
+    full = {"fixtures": 130, "html_tracks": 946, "nominal_sets": 130,
+            "meter_cmp": 477, "meter_candidates": 750, "meter_short": 107}
+    ck(coverage_errors(full) == [],
+       "覆盖齐全时不报未核: %r" % (coverage_errors(full),))
+    for key, needle in (("fixtures", "没有素材"),
+                        ("html_tracks", "一条轨都没比过"),
+                        ("meter_cmp", "逐小节名义拍号一处都没比过")):
+        bad = dict(full)
+        bad[key] = 0
+        ck(any(needle in e for e in coverage_errors(bad)),
+           "%s=0 必须报未核: %r" % (key, coverage_errors(bad)))
+    ck(len(coverage_errors({})) == 3,
+       "空统计必须报满三条未核: %r" % (coverage_errors({}),))
+
     print("check_three_way self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL]", f)
@@ -416,13 +470,23 @@ def main():
     if not os.path.exists(exe):
         print("找不到 CLI：", exe)
         return 2
-    bad = audit_fixtures(exe)
-    if bad:
-        print("三端结构不一致：%d 处" % len(bad))
+    st = {}
+    bad = audit_fixtures(exe, st)
+    cov = coverage_errors(st)
+    if bad or cov:
+        print("三端结构不一致：%d 处" % (len(bad) + len(cov)))
         for d, detail in bad[:40]:
             print("  %s: %s" % (d, detail))
+        for e in cov:
+            print("  [FAIL]", e)
         return 1
-    print("三端结构一致：全部 fixture 0 处不一致（文本谱↔HTML 轨数/小节数；三端名义拍号）")
+    print("三端结构一致：%d 份素材 / 文本谱↔HTML %d 条轨小节数逐条相等 / "
+          "三端名义拍号 %d 组全等 / 逐小节名义拍号比较 %d 处"
+          "（候选 %d，首末小节豁免；%d 条轨 ≤2 小节无从比；"
+          "%d 份素材轨数与 XML part 数不等、尾部 %d 条轨不参与比对）"
+          % (st["fixtures"], st["html_tracks"], st["nominal_sets"],
+             st["meter_cmp"], st["meter_candidates"], st["meter_short"],
+             st["unequal_fixtures"], st["tail_uncompared"]))
     return 0
 
 

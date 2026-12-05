@@ -14,6 +14,16 @@ XML 1.0 禁止 C0（留着整份谱面解析不了）、HTML 遇到它们是解�
 把 ESC 当 ANSI 命令执行（改颜色、清屏、改窗口标题）。所以三端产物与
 `--list-tracks` 的终端输出里都不许出现裸 C0 / DEL——这是注入面，不是洁癖。
 
+v1.224.0 补三处「核了 0 个也算通过」的口子（与 v1.221~v1.223 同一族）：
+  * 某端产物是 **0 字节** 时，严格解码 / U+FFFD / 控制字符三条都成立，只有
+    MusicXML 被 `ET.parse` 挡了一下——空 HTML 与空文本谱一路放行。导出 rc=0
+    却什么都没写，本该是最刺眼的缺陷，却是这道闸门里唯一没人看的一格。
+  * 段落名长度判据只在 HTML 真有 `<span class='section'>` 时才跑。写出端整块
+    丢段落名，判据就没了主体（全部 130 份素材里其实只有 23 个段落名）。
+  * `--list-tracks` 输出为空时 `control_chars(b"")` 得空列表，等于没核。
+所以通过行改为印实测量（素材 / 产物份数 / 字节 / 段落名 / list-tracks 份数），
+并加 `coverage_errors()` 把「0 个样本」判成未核而不是通过。
+
 用法：
     python tests/check_utf8.py [--exe PATH]
         对全部 fixture 生成三端输出，逐个严格 UTF-8 解码 + XML 严格解析，
@@ -85,7 +95,33 @@ def describe_ctrl(codes):
     return "、".join("0x%02x" % b for b in codes)
 
 
-def check_one(exe, mid, td):
+def bump(stats, key, n=1):
+    """覆盖量累加；stats 为 None 时静默（自测与既有调用方不必传）。"""
+    if stats is not None:
+        stats[key] = stats.get(key, 0) + n
+
+
+def coverage_errors(stats):
+    """通过前先回答「这次到底核到了几个样本」。
+
+    这四条各自对应一处「0 个样本也成立」的判据（v1.224.0）：素材表空、
+    三端产物一个都没读到、段落名一个都没有、`--list-tracks` 一份可用输出
+    都没有。0 个样本不是通过，是未核（#30 / #31 / #32）。
+    """
+    out = []
+    if stats.get("fixtures", 0) <= 0:
+        out.append("没有素材：三端 UTF-8 闸门本次未核")
+    if stats.get("artifacts", 0) <= 0:
+        out.append("没有核到任何一份产物（0 字节不算核过）")
+    if stats.get("sections", 0) <= 0:
+        out.append("三端产物里一个段落名都没有：段落名长度判据本次未核到样本"
+                   "（不是通过——写出端整块丢段落名时这条判据会空转）")
+    if stats.get("list_tracks", 0) <= 0:
+        out.append("--list-tracks 没有一份可用输出：终端注入面本次未核")
+    return out
+
+
+def check_one(exe, mid, td, stats=None):
     """返回该素材的问题列表；空列表表示三端都是合法 UTF-8。"""
     name = os.path.basename(mid)
     errs = []
@@ -106,6 +142,19 @@ def check_one(exe, mid, td):
 
     for path, tag in ((txt, "文本谱"), (html, "HTML"), (xml, "MusicXML")):
         blob = open(path, "rb").read()
+        # v1.224.0：0 字节产物在下面三条判据里全部「合法」。导出 rc=0 却什么都
+        # 没写，本身就是缺陷，必须单独说，否则它连一份样本都算不上。
+        if not blob:
+            errs.append("%s: %s 产物是 0 字节（导出 rc=0 但什么都没写）"
+                        % (name, tag))
+            continue
+        bump(stats, "artifacts")
+        bump(stats, "bytes", len(blob))
+        if stats is not None:
+            # 最小产物字节数也印出来：只看总字节会被「一份巨大 HTML 掩盖一堆
+            # 极小产物」骗过，最小值和份数一起才说明覆盖面。
+            prev = stats.get("min_bytes")
+            stats["min_bytes"] = len(blob) if prev is None else min(prev, len(blob))
         why = invalid_utf8(blob)
         if why:
             errs.append("%s: %s 不是合法 UTF-8 —— %s" % (name, tag, why))
@@ -124,6 +173,8 @@ def check_one(exe, mid, td):
     if r.returncode != 0:
         errs.append("%s: --list-tracks 失败 rc=%d" % (name, r.returncode))
     else:
+        if r.stdout:
+            bump(stats, "list_tracks")
         bad = control_chars(r.stdout)
         if bad:
             errs.append("%s: --list-tracks 输出里有裸控制字符 %s"
@@ -133,23 +184,27 @@ def check_one(exe, mid, td):
     # 必须真的能被 XML 解析器读完。
     try:
         ET.parse(xml)
+        bump(stats, "xml_parsed")
     except ET.ParseError as e:
         errs.append("%s: MusicXML 无法解析 —— %s" % (name, e))
 
     hb = open(html, "rb").read()
     if not invalid_utf8(hb):
-        for s in section_names(hb.decode("utf-8")):
+        secs = section_names(hb.decode("utf-8"))
+        bump(stats, "sections", len(secs))
+        for s in secs:
             if len(s) > MAX_SECTION_CHARS:
                 errs.append("%s: 段落名 %d 个字符，超过上限 %d（%r）"
                             % (name, len(s), MAX_SECTION_CHARS, s[:20]))
     return errs
 
 
-def audit_fixtures(exe):
+def audit_fixtures(exe, stats=None):
     errs = []
     for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
+        bump(stats, "fixtures")
         with tempfile.TemporaryDirectory() as td:
-            errs.extend(check_one(exe, p, td))
+            errs.extend(check_one(exe, p, td, stats))
     return errs
 
 
@@ -200,6 +255,22 @@ def self_test():
        "UTF-8 多字节序列不会被误判（0x80..0xBF 不是 C0）")
     ck(describe_ctrl([0x01, 0x1B]) == "0x01、0x1b", "错误信息里的写法")
 
+    # v1.224.0：覆盖判据自己也要能被证伪——齐全时不报，缺哪一项就点哪一项。
+    full = {"fixtures": 130, "artifacts": 390, "sections": 23, "list_tracks": 130}
+    ck(coverage_errors(full) == [], "覆盖齐全时不报未核: %r" % (coverage_errors(full),))
+    for key, needle in (("fixtures", "没有素材"),
+                        ("artifacts", "0 字节不算核过"),
+                        ("sections", "段落名"),
+                        ("list_tracks", "--list-tracks")):
+        bad = dict(full)
+        bad[key] = 0
+        ck(any(needle in e for e in coverage_errors(bad)),
+           "%s=0 必须报未核: %r" % (key, coverage_errors(bad)))
+
+    # 空产物：0 字节在三条判据里全都「合法」，所以必须由产物层单独拦；
+    # 空统计则必须把四条覆盖约束一次性全报出来。
+    ck(len(coverage_errors({})) == 4,
+       "空统计必须报满四条未核: %r" % (coverage_errors({}),))
 
     # v1.80.0：源头就是旧编码时，裸字节同样绝不能流到三端。
     # 这条闸门只看产物，所以它同时守住「工具切坏」与「文件本来就不是 UTF-8」。
@@ -226,14 +297,20 @@ def main():
     if not os.path.exists(exe):
         print("找不到 CLI：", exe)
         return 2
-    errs = audit_fixtures(exe)
-    if errs:
-        print("三端 UTF-8 校验失败：%d 处" % len(errs))
+    st = {}
+    errs = audit_fixtures(exe, st)
+    cov = coverage_errors(st)
+    if errs or cov:
+        print("三端 UTF-8 校验失败：%d 处" % (len(errs) + len(cov)))
         for e in errs[:20]:
             print("  [FAIL]", e)
+        for e in cov:
+            print("  [FAIL]", e)
         return 1
-    print("三端 UTF-8 校验：全部 fixture 的文本谱 / HTML / MusicXML 均合法，"
-          "MusicXML 全部可解析")
+    print("三端 UTF-8 校验：%d 份素材 / %d 份产物（%d 字节，最小 %d 字节）全部合法，"
+          "MusicXML %d 份严格可解析，段落名 %d 个、--list-tracks %d 份输出零裸控制字符"
+          % (st["fixtures"], st["artifacts"], st["bytes"], st["min_bytes"],
+             st["xml_parsed"], st["sections"], st["list_tracks"]))
     return 0
 
 

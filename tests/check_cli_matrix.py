@@ -263,7 +263,38 @@ def run(exe, args, timeout=120):
         return None
 
 
-def check_cli_contracts(exe):
+def bump(stats, key, n=1):
+    if stats is not None:
+        stats[key] = stats.get(key, 0) + n
+
+
+def coverage_errors(stats):
+    """通过前先回答「这次核到了多少样本」。
+
+    v1.224.0：这份审计有五条各自合理的「放过」通道，合起来能把全部素材
+    吃干净而仍印「均通过」——素材表为空、参数矩阵每一次都 rc!=0（只要求
+    rc 在合法集合内）、`--list-tracks` 读不出轨数（轨扫描整段跳过）、
+    基础 `--musicxml` 渲染失败（移调不变量整段跳过）、以及一次比较都没做。
+    所以每条通道都要有实测计数，0 个样本一律报未核。
+    """
+    out = []
+    if stats.get("fixtures", 0) <= 0:
+        out.append("没有素材：CLI 参数矩阵本次未核")
+    if stats.get("flag_ok", 0) <= 0:
+        out.append("参数矩阵没有一次 rc=0 的运行：产物层判据（XML 良构 / HTML 编码 /"
+                   " script 开关）本次未核")
+    if stats.get("xml_parsed", 0) <= 0:
+        out.append("没有解析过任何一份 MusicXML：良构性判据本次未核")
+    if stats.get("track_probes", 0) <= 0:
+        out.append("轨扫描一条探针都没跑（--list-tracks 读不出轨数）：本次未核")
+    if stats.get("transpose_pairs", 0) <= 0:
+        out.append("移调不变量一次都没比对（基础渲染没成功）：本次未核")
+    if stats.get("byte_eq", 0) <= 0:
+        out.append("--transpose 0 的逐字节一致性一次都没比过：本次未核")
+    return out
+
+
+def check_cli_contracts(exe, stats=None):
     """逐条跑 CLI_CONTRACTS，锁死全部数值参数边界与矛盾组合的退出码。
 
     v1.96 只有 --transpose 一张边界契约；v1.97 推广成表驱动，把
@@ -292,6 +323,7 @@ def check_cli_contracts(exe):
                 fh.write(lrc_text)
             real = [slots.get(x, x) for x in args]
             wants = {want} if isinstance(want, int) else set(want)
+            bump(stats, "contracts")
             r = run(exe, [f] + real)
             if r is None:
                 errs.append("%s（%s）: 超时" % (desc, " ".join(real)))
@@ -302,7 +334,7 @@ def check_cli_contracts(exe):
     return errs
 
 
-def check_one(exe, mid, td):
+def check_one(exe, mid, td, stats=None):
     """对单个素材做参数矩阵 / 轨扫描 / 移调不变量，返回问题列表。"""
     name = os.path.basename(mid)
     errs = []
@@ -314,6 +346,7 @@ def check_one(exe, mid, td):
     # ---- ① 参数矩阵：一次调用同时产出 txt+html+xml，逐项校验 ----
     for flags in FLAGSETS:
         tag = " ".join(flags)
+        bump(stats, "flag_runs")
         r = run(exe, [mid] + flags +
                 ["--output", txt_p, "--html", html_p, "--musicxml", xml_p])
         if r is None:
@@ -323,9 +356,15 @@ def check_one(exe, mid, td):
             errs.append("%s [%s]: 非法退出码 %d" % (name, tag, r.returncode))
             continue
         if r.returncode != 0:
+            # rc 在合法集合内却不是 0：对一份合规素材，这本身就是「产物没生成」，
+            # 若只是 continue，产物层的三条判据会静默跳过而整轮仍印通过。
+            errs.append("%s [%s]: 合规素材却返回 rc=%d（产物未生成，判据无从核起）"
+                        % (name, tag, r.returncode))
             continue
+        bump(stats, "flag_ok")
         try:
             ET.parse(xml_p)
+            bump(stats, "xml_parsed")
         except ET.ParseError as e:
             errs.append("%s [%s]: MusicXML 非良构 —— %s" % (name, tag, e))
         blob = open(html_p, "rb").read()
@@ -334,18 +373,28 @@ def check_one(exe, mid, td):
         except UnicodeDecodeError as e:
             errs.append("%s [%s]: HTML 非 UTF-8 —— %s" % (name, tag, e))
             html = None
-        if html is not None and "<script" in html and "--player" not in flags:
-            errs.append("%s [%s]: 未开 --player 却出现 <script>" % (name, tag))
-        if "--player" in flags and (html is None or "<script" not in html):
-            errs.append("%s [%s]: 开了 --player 却缺少 <script>" % (name, tag))
+        if html is not None:
+            bump(stats, "html_checked")
+            if "<script" in html and "--player" not in flags:
+                errs.append("%s [%s]: 未开 --player 却出现 <script>" % (name, tag))
+        if "--player" in flags:
+            bump(stats, "player_runs")
+            if html is None or "<script" not in html:
+                errs.append("%s [%s]: 开了 --player 却缺少 <script>" % (name, tag))
 
     # ---- ④ 轨扫描：全部在轨 + 一个越界轨；多轨素材再加一个远越界 ----
     n = track_count(exe, mid)
-    if n is not None:
+    if n is None:
+        # `--list-tracks` 的措辞一变，TRACKS_RE 就匹配不到，整段轨扫描会
+        # 一条探针都不跑而仍印「轨扫描…均通过」（v1.224.0）。
+        errs.append("%s: --list-tracks 里读不出轨数（轨扫描整段无法进行，不是通过）"
+                    % name)
+    else:
         probes = list(range(n)) + [n]
         if n >= 2:
             probes.append(n + 7)
         for t in probes:
+            bump(stats, "track_probes")
             r = run(exe, [mid, "--track", str(t), "--musicxml", xml_p])
             if r is None:
                 errs.append("%s --track %d: 超时" % (name, t))
@@ -355,6 +404,7 @@ def check_one(exe, mid, td):
                             % (name, t, r.returncode))
                 continue
             if r.returncode == 0:
+                bump(stats, "track_xml")
                 try:
                     ET.parse(xml_p)
                 except ET.ParseError as e:
@@ -363,7 +413,13 @@ def check_one(exe, mid, td):
     # ---- ⑤ 移调不变量 ----
     base = os.path.join(td, "base.xml")
     r = run(exe, [mid, "--musicxml", base])
-    if r is not None and r.returncode == 0:
+    if r is None:
+        errs.append("%s: 基础 --musicxml 渲染超时（移调不变量整段无法进行）" % name)
+    elif r.returncode != 0:
+        errs.append("%s: 基础 --musicxml 渲染 rc=%d（移调不变量整段无法进行）"
+                    % (name, r.returncode))
+    else:
+        bump(stats, "transpose_base")
         base_notes = notes_from_xml(base)
         base_fifths = fifths_from_xml(base)
 
@@ -371,8 +427,12 @@ def check_one(exe, mid, td):
         z = os.path.join(td, "z.xml")
         rz = run(exe, [mid, "--transpose", "0", "--musicxml", z])
         if rz is not None and rz.returncode == 0:
+            bump(stats, "byte_eq")
             if open(base, "rb").read() != open(z, "rb").read():
                 errs.append("%s --transpose 0: 与默认输出不逐字节一致" % name)
+        else:
+            errs.append("%s --transpose 0: 没有产出可比对的 MusicXML（本次未核）"
+                        % name)
 
         # --transpose 12 / 24：八度 +1 / +2，音名/升降与调号不变
         for k in (1, 2):
@@ -381,6 +441,7 @@ def check_one(exe, mid, td):
             if ru is None or ru.returncode != 0:
                 errs.append("%s --transpose %d: 退出码异常" % (name, 12 * k))
                 continue
+            bump(stats, "transpose_pairs")
             if name in FOLDED_OCTAVE_FIXTURES:
                 diff = compare_pitch_classes(base_notes, notes_from_xml(up))
             else:
@@ -393,11 +454,12 @@ def check_one(exe, mid, td):
     return errs
 
 
-def audit_fixtures(exe):
+def audit_fixtures(exe, stats=None):
     errs = []
     for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
+        bump(stats, "fixtures")
         with tempfile.TemporaryDirectory() as td:
-            errs.extend(check_one(exe, p, td))
+            errs.extend(check_one(exe, p, td, stats))
     return errs
 
 
@@ -496,6 +558,26 @@ def self_test():
            for a, w, d in CLI_CONTRACTS),
        "契约表含开关重复幂等放行用例")
 
+    # v1.224.0：五条「放过」通道各自的覆盖约束都要能证伪。
+    # 齐全的统计：130 份素材 × 6 组开关 = 780 次全 rc=0，轨扫描与移调都有样本。
+    full = {"fixtures": 130, "flag_runs": 780, "flag_ok": 780,
+            "xml_parsed": 780, "html_checked": 780, "player_runs": 130,
+            "track_probes": 458, "transpose_pairs": 260, "byte_eq": 130}
+    ck(coverage_errors(full) == [],
+       "五条通道都有样本时不报未核: %r" % (coverage_errors(full),))
+    for key, needle in (("fixtures", "没有素材"),
+                        ("flag_ok", "参数矩阵没有一次 rc=0"),
+                        ("xml_parsed", "没有解析过任何一份 MusicXML"),
+                        ("track_probes", "轨扫描一条探针都没跑"),
+                        ("transpose_pairs", "移调不变量一次都没比对"),
+                        ("byte_eq", "--transpose 0 的逐字节一致性")):
+        bad = dict(full)
+        bad[key] = 0
+        ck(any(needle in e for e in coverage_errors(bad)),
+           "%s=0 必须报未核: %r" % (key, coverage_errors(bad)))
+    ck(len(coverage_errors({})) == 6,
+       "空统计必须报满六条未核: %r" % (coverage_errors({}),))
+
     print("check_cli_matrix self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL]", f)
@@ -516,15 +598,26 @@ def main():
     if not os.path.exists(exe):
         print("找不到 CLI：", exe)
         return 2
-    errs = audit_fixtures(exe)
-    terrs = check_cli_contracts(exe)
+    st = {}
+    errs = audit_fixtures(exe, st)
+    terrs = check_cli_contracts(exe, st)
     errs.extend(terrs)
-    if errs:
-        print("CLI 参数矩阵校验失败：%d 处" % len(errs))
+    cov = coverage_errors(st)
+    if errs or cov:
+        print("CLI 参数矩阵校验失败：%d 处" % (len(errs) + len(cov)))
         for e in errs[:30]:
             print("  [FAIL]", e)
+        for e in cov:
+            print("  [FAIL]", e)
         return 1
-    print("CLI 参数矩阵校验：全部 fixture × 参数矩阵 / 轨扫描 / 移调不变量均通过")
+    print("CLI 参数矩阵校验：%d 份素材 × %d 组开关 = %d 次（rc=0 且逐项核过 %d 次，"
+          "MusicXML 良构 %d 份、HTML 编码 %d 份、--player %d 次）/ 轨扫描 %d 探针"
+          "（其中可解析 %d 份）/ 移调不变量 %d 组（--transpose 0 逐字节 %d 次）"
+          "/ 边界契约 %d 条全过"
+          % (st["fixtures"], len(FLAGSETS), st["flag_runs"], st["flag_ok"],
+             st["xml_parsed"], st["html_checked"], st["player_runs"],
+             st["track_probes"], st["track_xml"], st["transpose_pairs"],
+             st["byte_eq"], st["contracts"]))
     return 0
 
 
