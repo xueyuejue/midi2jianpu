@@ -57,6 +57,10 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 
+# 顶层素材规模硬约束（v1.230）：空清单时 0 份 / 0 音 / 0 锚点 / 0 组合
+# 照样印「通过」——通过行上的四个 0 就是四个没有宾语的结论（#33）。
+MIN_FIXTURES = 130
+
 PLAY_RE = re.compile(r"var M2J_PLAY = (\{.*?\});", re.S)
 TICK_RE = re.compile(r"data-t='(\d+)'")
 SCRIPT_RE = re.compile(r"<script>\r?\n(.*?)</script>", re.S)
@@ -471,6 +475,25 @@ def combo_fixtures(mids):
     return set(picked)
 
 
+def coverage_errors(mids, stats):
+    """按真核到的素材 / 音符 / data-t / 组合数判空转（v1.230）。"""
+    errs = []
+    if len(mids) < MIN_FIXTURES:
+        errs.append("素材清单只有 %d 份（至少 %d 份），本次未核"
+                    % (len(mids), MIN_FIXTURES))
+    if stats["files"] < MIN_FIXTURES:
+        errs.append("只有 %d 份页面被核到（至少 %d 份），本次未核"
+                    % (stats["files"], MIN_FIXTURES))
+    if stats["notes"] == 0:
+        errs.append("PLAY 里一颗音符都没核到，本次未核")
+    if stats["data_t"] == 0:
+        errs.append("页面里一个 data-t 高亮锚点都没核到，本次未核")
+    if stats["combos"] < 3 * stats["files"]:
+        errs.append("组合矩阵只核过 %d 组（每份至少 3 组核心组合），本次未核"
+                    % stats["combos"])
+    return errs
+
+
 def audit(exe):
     bad = []
     stats = dict(files=0, notes=0, data_t=0, runtime=0, combos=0)
@@ -535,13 +558,14 @@ def main():
     if "--exe" in sys.argv:
         exe = sys.argv[sys.argv.index("--exe") + 1]
     bad, stats = audit(exe)
-    if bad:
-        print("试听播放器校验发现 %d 处问题：" % len(bad))
-        for b in bad[:30]:
+    coverage = coverage_errors(fixtures(), stats)
+    if bad or coverage:
+        print("试听播放器校验发现 %d 处问题：" % (len(bad) + len(coverage)))
+        for b in (bad + coverage)[:30]:
             print("  -", b)
         return 1
     rt = "已跑" if stats["runtime"] > 0 else "跳过（无 node）"
-    print("试听播放器校验通过：%d 份素材 / %d 个音 / %d 个 data-t 高亮锚点 / "
+    print("试听播放器校验通过：核过 %d 份素材 / %d 个音 / %d 个 data-t 高亮锚点 / "
           "%d 组组合参数（逐字节不变 + 音符集合守恒两类契约），运行时检查%s"
           % (stats["files"], stats["notes"], stats["data_t"],
              stats["combos"], rt))
@@ -740,6 +764,18 @@ def self_test():
     ok(any("PLAY JSON" in x for x in combo_errors(combo_page(tbase), combo_page(tshift),
                                                  "tpb", expect_same_play=True)),
        "移调页在逐字节口径下必须报错（确认不走错分支）")
+
+    # v1.230：四个实测量任一为 0 都不能印「通过」。
+    full = dict(files=MIN_FIXTURES, notes=1848, data_t=1614, combos=3 * MIN_FIXTURES,
+                runtime=2)
+    ok(coverage_errors(["x.mid"] * MIN_FIXTURES, full) == [],
+       "四个实测量都够时不报未核")
+    ok(len(coverage_errors([], full)) >= 1, "空素材清单报未核")
+    for key in ("notes", "data_t", "combos"):
+        zero = dict(full)
+        zero[key] = 0
+        ok(any(key in x or "未核" in x for x in coverage_errors(
+            ["x.mid"] * MIN_FIXTURES, zero)), "%s 为 0 报未核" % key)
 
     print("check_html_player self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:

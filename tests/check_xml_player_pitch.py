@@ -50,6 +50,10 @@ STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 # 整八度折回属设计（见文件头注释）。只认名字，不认形状。
 OCTAVE_FOLD_ALLOWED = {"bend_octave.mid", "pitch0.mid"}
 
+# 顶层素材的规模硬约束（edge/ 另算）。空清单时「0 份一致 / 0 份未核」
+# 两边都为空，比较本身成立却什么都没核——v1.230 起直接报未核（#33）。
+MIN_FIXTURES = 130
+
 NOTE_RE = re.compile(r"<note(?:\s[^>]*)?>(.*?)</note>", re.S)
 PITCH_RE = re.compile(r"<pitch>(.*?)</pitch>", re.S)
 STEP_RE = re.compile(r"<step>([A-G])</step>")
@@ -136,11 +140,32 @@ def is_octave_fold(notated, sounding):
             and pitch_classes(notated) == pitch_classes(sounding))
 
 
-def audit_pair(name, xml_text, html_text):
+def new_stats():
+    """真核过多少颗音：通过行与空转判据都按这个数说话。"""
+    return {"xml_notes": 0, "sounding_notes": 0}
+
+
+def coverage_errors(files, checked, skipped, stats=None):
+    """零样本 / 清单缩水时报未核，不许用「0 份一致」冒充通过。"""
+    errs = []
+    if len(files) < MIN_FIXTURES:
+        errs.append("素材清单只有 %d 份（至少 %d 份），本次未核"
+                    % (len(files), MIN_FIXTURES))
+    if not checked:
+        errs.append("没有核过任何素材（未核 %d 份），本次未核" % len(skipped))
+    if stats is not None and stats.get("xml_notes", 0) == 0:
+        errs.append("MusicXML 里一颗可换算的音都没有，本次未核音高")
+    return errs
+
+
+def audit_pair(name, xml_text, html_text, stats=None):
     """比对一份文件的谱面与试听，返回错误列表（空 = 一致）。"""
     errs = []
     notated, xe = xml_pitches(xml_text)
     sounding, he = play_pitches(html_text)
+    if stats is not None:
+        stats["xml_notes"] += sum(notated.values())
+        stats["sounding_notes"] += sum(sounding.values()) if sounding else 0
     errs.extend("%s: %s" % (name, e) for e in xe)
     errs.extend("%s: %s" % (name, e) for e in he)
     if sounding is None:
@@ -187,9 +212,10 @@ def render(exe, mid, tmp, tag):
     return xml_text, html_text, 0
 
 
-def audit(exe):
-    """返回 (errors, checked, skipped)。"""
+def audit(exe, stats=None):
+    """返回 (errors, checked, skipped)；stats 记两侧真核到的音数。"""
     errors, checked, skipped = [], [], []
+    stats = new_stats() if stats is None else stats
     tmp = tempfile.mkdtemp(prefix="m2j-pitch-")
     files = fixtures()
     for i, path in enumerate(files):
@@ -202,7 +228,7 @@ def audit(exe):
         if rc != 0:
             errors.append("%s: 导出失败（rc=%r）" % (name, rc))
             continue
-        errors.extend(audit_pair(name, xml_text, html_text))
+        errors.extend(audit_pair(name, xml_text, html_text, stats))
         checked.append(name)
     return errors, checked, skipped
 
@@ -313,6 +339,19 @@ def self_test():
     missing = OCTAVE_FOLD_ALLOWED - names
     ck(not missing, "放行表里的素材名都真实存在（缺: %r）" % (missing,))
 
+    # ⑩ v1.230：零样本不能算通过。空清单 / 空核过 / 两侧一个音都没有。
+    st = new_stats()
+    ck(len(coverage_errors([], [], [], st)) == 3,
+       "空清单 / 零核过 / 零音高都报未核: %r" % (coverage_errors([], [], [], st),))
+    ck(coverage_errors(["x.mid"] * MIN_FIXTURES, ["x.mid"], [], st),
+       "谱面一颗音都没有时报未核")
+    st["xml_notes"] = 1
+    st["sounding_notes"] = 1
+    ck(coverage_errors(["x.mid"] * MIN_FIXTURES, ["x.mid"], [], st) == [],
+       "有样本且清单足量时 coverage 不误报")
+    ck(coverage_errors(["x.mid"] * (MIN_FIXTURES - 1), ["x.mid"], [], st),
+       "素材清单缩水到阈值以下报未核")
+
     print("自测 %d 项，失败 %d 项" % (total, fails))
     return fails
 
@@ -327,17 +366,23 @@ def main():
     if not os.path.exists(exe):
         print("找不到可执行文件：%s（先构建，或用 --exe 指定）" % exe)
         return 2
-    errors, checked, skipped = audit(exe)
+    stats = new_stats()
+    errors, checked, skipped = audit(exe, stats)
+    coverage = coverage_errors(fixtures(), checked, skipped, stats)
     for line in skipped:
+        print("[未核] " + line)
+    for line in coverage:
         print("[未核] " + line)
     for line in errors:
         print("[FAIL] " + line)
-    if errors:
-        print("跨端音高不一致：%d 处（核过 %d 份素材，未核 %d 份）"
-              % (len(errors), len(checked), len(skipped)))
+    if errors or coverage:
+        print("跨端音高不一致 / 未核：%d 处（核过 %d 份素材 / %d 个谱面音，"
+              "未核 %d 份）" % (len(errors) + len(coverage), len(checked),
+                              stats["xml_notes"], len(skipped)))
         return 1
-    print("跨端音高一致：核过 %d 份素材（谱面 <pitch> 多重集 == 试听 PLAY 音高多重集），"
-          "未核 %d 份" % (len(checked), len(skipped)))
+    print("跨端音高一致：核过 %d 份素材 / %d 个谱面音（<pitch> 多重集 == 试听 "
+          "PLAY 音高多重集），未核 %d 份" % (len(checked), stats["xml_notes"],
+                                        len(skipped)))
     return 0
 
 

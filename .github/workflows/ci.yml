@@ -88,7 +88,7 @@ jobs:
           python3 tests/check_html_dots.py --self-test
           python3 tests/check_html_dots.py
 
-      - name: HTML 休止符精确性（89 项自测 + 130 份素材）
+      - name: HTML 休止符精确性（93 项自测 + 130 份素材）
         # 文本谱 / MusicXML 已精确拆段，HTML 也必须拆成标准时值之和；
         # 精确档不碎片化、拆不干净保留旧兜底。--regress 在本地做结构回归。
         run: |
@@ -140,7 +140,7 @@ jobs:
           python3 tests/check_xml_tempo.py --self-test
           python3 tests/check_xml_tempo.py
 
-      - name: MusicXML 各 part 等长（20 项自测 + 130 份素材）
+      - name: MusicXML 各 part 等长（26 项自测 + 130 份素材）
         # score-partwise 是矩形谱：各 <part> 的 <measure> 按「在自己 part 里的
         # 第几个」对齐，小节数必须相同。渲染循环按片段推进，某条轨提前没音了
         # 它的 part 就停在那儿（sample.mid 的 Pad 3 小节 / Vocal 4 小节），
@@ -149,7 +149,7 @@ jobs:
           python3 tests/check_xml_parts.py --self-test
           python3 tests/check_xml_parts.py
 
-      - name: HTML 试听播放器（42 项自测 + 130 份素材 + 组合矩阵）
+      - name: HTML 试听播放器（47 项自测 + 130 份素材 + 组合矩阵）
         # --player 必须只加播放数据与高亮锚点，不改谱面本身；不带开关时
         # 输出里不得残留 script / data-t / playerbar 任何痕迹。
         # v1.98.0 起叠加 --bars 1~8 / --no-dynamics / --no-midi-lyrics：
@@ -159,7 +159,7 @@ jobs:
           python3 tests/check_html_player.py --self-test
           python3 tests/check_html_player.py
 
-      - name: 跨端音高一致性（22 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 跨端音高一致性（26 项自测 + 130 份素材 + edge/ 3 份）
         # 谱面（MusicXML <pitch>）与试听（网页 PLAY 的 notes[i][2]）是两条
         # 独立代码路径，各自都对、合起来却可能对不上：v1.213.0 的倚音缺陷就是
         # 谱面写弯后 E4、试听播 D4，当时没有任何常驻守护在看这件事。这里比
@@ -258,7 +258,9 @@ jobs:
       - name: WASM 导出清单一致性
         # 校验 build_wasm.cmd / CMakeLists.txt / wasm_bindings.cpp / 网页 / 冒烟
         # 五处导出符号没有漂移，不编译、不加载 wasm。
-        run: python3 tests/check_wasm_exports.py
+        run: |
+          python3 tests/check_wasm_exports.py --self-test
+          python3 tests/check_wasm_exports.py
 
       - name: 网页复制反馈（11 项断言）
         # 「复制简谱文本」的反馈必须说真话：execCommand 返回 false 或抛异常时

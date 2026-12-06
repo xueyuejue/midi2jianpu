@@ -44,6 +44,10 @@ FIX = os.path.join(ROOT, "tests", "fixtures")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regress_skip  # noqa: E402
 
+# 顶层素材规模硬约束（v1.230）：0 份素材时下面四个实测量自然也全是 0，
+# 旧版照样印「审计通过：0 份素材；…核过 0 组」（#33）。
+MIN_FIXTURES = 130
+
 # <part> 之间不嵌套；<measure> 之间也不嵌套，非贪婪匹配到自己的收尾即可。
 PART_RE = re.compile(r'<part id="([^"]+)">(.*?)</part>', re.S)
 MEAS_RE = re.compile(r'[ \t]*<measure number="([^"]+)"[^>]*>.*?</measure>\n?', re.S)
@@ -55,6 +59,21 @@ def new_stats():
     """审计里**真核到**的量。结论句只报这些数，不报没核过的断言。"""
     return {"part_pairs": 0, "tail_measures": 0,
             "first_bars": 0, "bar_pairs": 0}
+
+
+def coverage_errors(mids, stats):
+    """四个实测量任一为 0 都报未核，不许给「0 对也连续」发通过证。"""
+    errs = []
+    if len(mids) < MIN_FIXTURES:
+        errs.append("素材清单只有 %d 份（至少 %d 份），本次未核"
+                    % (len(mids), MIN_FIXTURES))
+    for key, label in (("part_pairs", "多 part 等长"),
+                       ("tail_measures", "尾节整小节休止"),
+                       ("first_bars", "首小节号"),
+                       ("bar_pairs", "相邻小节号")):
+        if stats[key] == 0:
+            errs.append("没有核到任何%s，本次未核" % label)
+    return errs
 
 
 def default_exe():
@@ -205,6 +224,7 @@ def audit(exe):
             errs.append("%s: 导出 MusicXML 失败" % name)
             continue
         errs.extend(audit_xml(xml, name, stats))
+    errs.extend(coverage_errors(mids, stats))
     if errs:
         print("MusicXML 矩形谱审计：%d 处问题" % len(errs))
         for e in errs:
@@ -426,6 +446,18 @@ def self_test():
     st = new_stats()
     ck(audit_xml(padded, "padded2", st) == [] and st["tail_measures"] == 1,
        "尾节整小节休止应实测核过 1 节：%r" % st)
+
+    # v1.230：四个实测量与素材清单都要有硬约束。
+    full = {"part_pairs": 41, "tail_measures": 20, "first_bars": 171,
+            "bar_pairs": 600}
+    ck(coverage_errors(["x.mid"] * MIN_FIXTURES, full) == [],
+       "四个实测量都够时不报未核")
+    ck(len(coverage_errors([], full)) == 1, "空素材清单报未核")
+    for key in full:
+        zero = dict(full)
+        zero[key] = 0
+        ck(len(coverage_errors(["x.mid"] * MIN_FIXTURES, zero)) == 1,
+           "%s 为 0 报未核" % key)
 
     print("check_xml_parts self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:

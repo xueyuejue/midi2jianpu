@@ -37,6 +37,22 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 
+# 顶层素材规模硬约束（v1.230）：空清单 / 全无休止列时循环 0 次，
+# 旧版「fixtures 0 / 休止段 0 / 全量审计通过」是没有宾语的结论（#33）。
+MIN_FIXTURES = 130
+
+
+def coverage_errors(files, segs=None):
+    """清单缩水或一段休止都没核到时报未核，segs=None 只核清单。"""
+    errs = []
+    if len(files) < MIN_FIXTURES:
+        errs.append("素材清单只有 %d 份（至少 %d 份），本次未核"
+                    % (len(files), MIN_FIXTURES))
+    if segs is not None and segs == 0:
+        errs.append("HTML 里一段休止都没核到，本次未核")
+    return errs
+
+
 # v1.68.0 起 <direction> 的 <staff> 会按小节 / 拍位换谱表；该维度由
 # check_xml_staff.py 单独守护，这里的跨版本逐字节比对先把它摘掉。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -285,8 +301,9 @@ def audit(exe, verbose=True):
     errors = []
     total_segs = 0
     total_beats = 0.0
+    mids = fixtures()
     with tempfile.TemporaryDirectory() as td:
-        for mid in fixtures():
+        for mid in mids:
             stem = os.path.splitext(os.path.basename(mid))[0]
             r = render(exe, mid, td, "a")
             hs = html_rest_segments(r["html"].decode("utf-8", "replace"))
@@ -301,9 +318,10 @@ def audit(exe, verbose=True):
                 errors.append("%s: %s" % (stem, msg))
             for msg in missing_rest_segments(hs, xs_ex, os.path.basename(mid)):
                 errors.append("%s: %s" % (stem, msg))
+    errors.extend(coverage_errors(mids, total_segs))
     if verbose:
         print("fixtures %d / HTML 休止段 %d / 总拍数 %.3f"
-              % (len(fixtures()), total_segs, total_beats))
+              % (len(mids), total_segs, total_beats))
         for e in errors:
             print("  [FAIL] " + e)
         print("全量审计: %s (%d 项问题)" % ("通过" if not errors else "失败",
@@ -383,6 +401,8 @@ def exact_beats(value):
 
 def structural_regress(old_exe, new_exe):
     errors = []
+    mids = fixtures()
+    errors.extend(coverage_errors(mids))   # 空清单的「零回归」什么都没比
     changed = []
     added_cols = 0
     added_beats = 0.0
@@ -395,7 +415,7 @@ def structural_regress(old_exe, new_exe):
         hline = regress_skip.html_note()
         if hline:
             print(hline)
-        for mid in fixtures():
+        for mid in mids:
             stem = os.path.splitext(os.path.basename(mid))[0]
             if regress_skip.ignore(mid):
                 continue        # 本轮新增素材：旧版没有它，不算回归
@@ -623,6 +643,14 @@ def self_test():
        == "A" + note_col(1) + note_col(2) + "B", "壳外字节原样保留")
     ck(strip_beam_groups("<span class='note'>7</span>")
        == "<span class='note'>7</span>", "没有 bgrp 时原样返回")
+
+    # v1.230：空素材清单 / 0 段休止不再算通过。
+    ck(coverage_errors(["x.mid"] * MIN_FIXTURES, 103) == [],
+       "素材足量且有休止段时不报未核")
+    ck(len(coverage_errors([], 103)) == 1, "空素材清单报未核")
+    ck(len(coverage_errors(["x.mid"] * MIN_FIXTURES, 0)) == 1,
+       "0 段休止报未核")
+    ck(len(coverage_errors([], 0)) == 2, "清单与休止段同时为 0 报两条未核")
     print("自测通过：%d 项" % n)
     return n
 
