@@ -814,6 +814,7 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
     const std::string pfx = label.empty() ? std::string() : (label + ": ");
     std::string out;
     if (r.ok()) {
+        const int unchecked = r.uncheckedSkipped();
         out = pfx + "文本谱核对 " + std::to_string(r.lines) + " 行 / "
             + std::to_string(r.bars) + " 小节";
         if (r.bars == 0) {
@@ -821,6 +822,12 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
             // 弱起/截短口径里）。这时说「守恒」是把没查说成查过——自检的
             // 可信度全靠这句话，宁可直说没核。
             out += "：没有可比对的小节，本次未做拍数核对";
+        } else if (unchecked > 0) {
+            // 有真核过的小节，也有本次没能核对的小节。这时说「每小节拍数
+            // 守恒」与紧跟着的「不能据此说全谱守恒」自相矛盾——同一份报告
+            // 给读者两个相反结论。通过行先把核过与未核的实测量分开说。
+            out += "，" + std::to_string(r.bars) + " 小节拍数守恒，另有 "
+                + std::to_string(unchecked) + " 小节本次未核（成因见提示）";
         } else if (r.approx.empty() && r.approxGrid.empty()) {
             out += "，每小节拍数守恒";
         } else {
@@ -850,7 +857,6 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
             }
             out += "）";
         }
-        const int unchecked = r.uncheckedSkipped();
         if (unchecked > 0) {
             out += "\n" + pfx + "提示：另有 " + std::to_string(unchecked)
                  + " 小节本次未能核对（不是按设计豁免）：";

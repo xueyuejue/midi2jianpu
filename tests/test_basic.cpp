@@ -11893,6 +11893,47 @@ int main() {
                       rep.find("小节里有认不出的写法 5") != std::string::npos,
                   "未核的三类成因逐项报数: " + rep);
         }
+        // 一部分核过、一部分没核到：通过行不能既说「每小节守恒」又在下一行
+        // 说「不能据此说全谱守恒」。同一事实两个相反结论，读者只能信一个。
+        {
+            MidiData d = makeSong(4, fourFour);
+            const TextVerifyReport r = verifyTextScore(
+                score("16", {"1 2 3 4 | 1 2 3 4",
+                             "1?? 2 3 4 | 1?? 2 3 4"}), d, false);
+            check(r.ok() && r.bars > 0 && r.uncheckedSkipped() > 0,
+                  "混合谱有真核过的小节，也有没核到的小节：bars=" +
+                      std::to_string(r.bars) + " unchecked=" +
+                      std::to_string(r.uncheckedSkipped()));
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(rep.find("每小节拍数守恒") == std::string::npos,
+                  "有未核小节时不许说「每小节拍数守恒」: " + rep);
+            check(rep.find(std::to_string(r.bars) + " 小节拍数守恒，另有 " +
+                               std::to_string(r.uncheckedSkipped()) +
+                               " 小节本次未核") != std::string::npos,
+                  "通过行分账报出核过与未核的实测量: " + rep);
+            check(rep.find("本次未能核对（不是按设计豁免）") != std::string::npos,
+                  "未核成因提示保留，下游断言口径不变: " + rep);
+        }
+        // 手工构造的报告：不依赖 score() 的具体解析，直接锁 formatter 口径
+        {
+            TextVerifyReport r;
+            r.lines = 2; r.bars = 6; r.skipUnparsed = 2;
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(rep.find("6 小节拍数守恒，另有 2 小节本次未核") !=
+                      std::string::npos &&
+                      rep.find("每小节拍数守恒") == std::string::npos,
+                  "formatter 按实测量分账，不写死结论: " + rep);
+        }
+        // 正常素材的通过行逐字节不变（零回归保护）
+        {
+            MidiData d = makeSong(2, fourFour);
+            const TextVerifyReport r = verifyTextScore(
+                score("8", {"1 2 3 4", "1 2 3 4"}), d, false);
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(r.uncheckedSkipped() == 0 &&
+                      rep.find("每小节拍数守恒") != std::string::npos,
+                  "全部核过时通过行仍说「每小节拍数守恒」: " + rep);
+        }
         // 两条轨音数撞车：谱行按打印顺序与 RowSpan 直接配对，两行照判。
         // 单靠音数匹配会 hit=2 整行不判，守恒覆盖凭空掉一半（sample.mid
         // 的 Vocal/Piano 都是 15 音符，曾从「8 小节守恒」退化成 2 小节）。
