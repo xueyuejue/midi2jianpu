@@ -244,15 +244,45 @@ def rest_insert_only(old_lines, new_lines):
 
 
 def audit_fixtures(exe):
+    """返回 (不守恒项, 核过素材数, 核过小节数, 渲染出零小节的素材名)。
+
+    v1.229：旧版只回 bad 列表。素材目录为空、或 CLI 把谱渲染成 0 行 /
+    只有页眉没有谱行时，violations() 对 0 小节返回 []，于是「全部 fixture
+    0 处不守恒」照印——#33 那种不带宾语的结论，同时容得下「130 份都核过」
+    与「一份都没核到」。三个实测量必须与 bad 一起返回，报告才说得出核过几个。
+    """
     bad = []
+    files = bars = 0
+    empty = []
     for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
+        name = os.path.basename(p)
         with tempfile.TemporaryDirectory() as td:
             lines = render_lines(exe, p, td, "new")
-        tol = OFFGRID_FIXTURES.get(os.path.basename(p), 0.0)
+        sb = score_bars(lines)
+        if not sb:
+            empty.append(name)
+            continue
+        files += 1
+        bars += len(sb)
+        tol = OFFGRID_FIXTURES.get(name, 0.0)
         for b in violations(lines, tol):
-            bad.append((os.path.basename(p), b["bar"], b["beats"], b["meter"],
+            bad.append((name, b["bar"], b["beats"], b["meter"],
                         b["text"][:46]))
-    return bad
+    return bad, files, bars, empty
+
+
+def coverage_errors(files, bars, empty):
+    """0 样本不是通过：没素材 / 没小节 / 有素材渲染成空谱都单独报。"""
+    errs = []
+    if files == 0:
+        errs.append("素材目录里没有可核的 .mid（0 份，本次未核）")
+    if bars == 0:
+        errs.append("没有核到任何小节（本次未核拍数守恒）")
+    for name in empty[:20]:
+        errs.append("%s 渲染出 0 个小节，本次未核" % name)
+    if len(empty) > 20:
+        errs.append("另有 %d 份素材渲染出 0 个小节，本次未核" % (len(empty) - 20))
+    return errs
 
 
 def structural_regress(old_exe, new_exe):
@@ -356,6 +386,30 @@ def self_test():
     lines4 = lines3 + ["1 2  |", "1 2 3  |"]
     ck(len(violations(lines4)) == 1, "不换拍号处的短小节仍必须被抓到")
 
+    # v1.229：通过行必须绑实测量。0 素材 / 0 小节 / 有素材渲染成空谱
+    # 是三种「没核到」，不能与「核过且 0 处不守恒」共用一句通过。
+    ck(coverage_errors(0, 0, []), "零素材目录必须报未核，不能印通过")
+    ck(coverage_errors(130, 785, []) == [], "有素材有小节时无覆盖错误")
+    ce = coverage_errors(129, 785, ["x.mid"])
+    ck(any("x.mid" in e for e in ce), "渲染成空谱的素材逐名报未核")
+    head_only = ["1=C 4/4", "[X] (8 音符)"]
+    ck(score_bars(head_only) == [] and violations(head_only) == [],
+       "只有页眉的 0 小节谱读不出小节（覆盖判据必须靠实测量拦）")
+    old_fix, old_render = FIX, render_lines
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            open(os.path.join(td, "empty.mid"), "wb").close()
+            globals()["FIX"] = td
+            globals()["render_lines"] = lambda exe, mid, t, tag: []
+            bad_e, files_e, bars_e, empty_e = audit_fixtures("unused")
+            ck(files_e == 0 and bars_e == 0 and empty_e == ["empty.mid"],
+               "空渲染计入未核覆盖，不当成通过")
+            ck(bool(coverage_errors(files_e, bars_e, empty_e)),
+               "空渲染的 coverage_errors 必须报错")
+    finally:
+        globals()["FIX"] = old_fix
+        globals()["render_lines"] = old_render
+
     print("check_bar_beats self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL]", f)
@@ -382,14 +436,20 @@ def main():
     if not os.path.exists(exe):
         print("找不到 CLI：", exe)
         return 2
-    bad = audit_fixtures(exe)
-    if bad:
-        print("文本谱拍数不守恒：%d 处" % len(bad))
-        for name, bar, beats, meter, text in bad[:20]:
-            print("  %s 第%d小节 印出 %s 拍 / 拍号 %s: %s" %
-                  (name, bar, beats, meter, text))
+    bad, files, bars, empty = audit_fixtures(exe)
+    errs = coverage_errors(files, bars, empty)
+    if bad or errs:
+        for e in errs:
+            print("  [FAIL]", e)
+        if bad:
+            print("文本谱拍数不守恒：%d 处（核过 %d 份 / %d 小节）"
+                  % (len(bad), files, bars))
+            for name, bar, beats, meter, text in bad[:20]:
+                print("  %s 第%d小节 印出 %s 拍 / 拍号 %s: %s" %
+                      (name, bar, beats, meter, text))
         return 1
-    print("文本谱拍数守恒：全部 fixture 0 处不守恒")
+    print("文本谱拍数守恒：核过 %d 份素材 / %d 小节，0 处不守恒" %
+          (files, bars))
     return 0
 
 
