@@ -827,17 +827,28 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
 
 std::string formatVerifyReport(const VerifyReport& r, const std::string& label) {
     const std::string pfx = label.empty() ? std::string() : (label + ": ");
+    // 空串按接口约定表示「本次没生成这一端，跳过检查」——跳过不是通过。
+    // 三端全空时旧版仍印「输出自检通过：0 个 part × 0 小节，单条谱表…
+    // 全谱无空小节」，把没核说成核过（#30 / #35）。这里按有没有可核的
+    // 输出说话；ok() 的语义不变（只说「已核的那些没有问题」）。
+    const bool xmlSeen = r.parts > 0;
+    const bool htmlSeen = r.htmlChecked;
+    if (r.ok() && !xmlSeen && !htmlSeen)
+        return pfx + "本次没有可核的 MusicXML / HTML 输出，未做自检（不是自检通过）";
     if (r.ok()) {
-        std::string out = pfx + "输出自检通过：" + num(r.parts) + " 个 part × "
-                        + num(r.measures) + " 小节";
-        if (r.implicitMeasures > 0)
+        std::string out = xmlSeen
+            ? pfx + "输出自检通过：" + num(r.parts) + " 个 part × "
+              + num(r.measures) + " 小节"
+            : pfx + "输出自检通过（本次未生成 MusicXML，未核其结构）";
+        if (xmlSeen && r.implicitMeasures > 0)
             out += "（含 " + num(r.implicitMeasures) + " 个弱起/截短小节）";
         // 每一个分句都只说「这次真核到了什么」。v1.210.0 之前这一行是固定
         // 文案：168 个 part 里 159 个的末节全是实音，尾节判据一节都没核，
         // 照样印「尾节均为整小节休止」；单 part 文件印「各 part 等长」、
         // 无词文件印「<lyric> 写法合法」、无方向记号的文件印「声部号有对应
         // 音符」，都是同一类「把没核说成核过」。
-        out += r.parts > 1
+        out += !xmlSeen ? "，未核谱表对齐"
+             : r.parts > 1
              ? (r.xmlPartAlign > 0
                     ? "，" + num(r.parts) + " 条谱表逐节号对齐（核过 "
                       + num(r.xmlPartAlign) + " 处同位置号）"
@@ -848,7 +859,8 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         if (r.timeChecked > 0)
             out += num(r.timeChecked) + " 小节时值守恒";
         else
-            out += "没有可核时值的小节，本次未核时值守恒";
+            out += !xmlSeen ? "未生成 MusicXML，未核时值守恒"
+                            : "没有可核时值的小节，本次未核时值守恒";
         // 小数时值不是缺陷（positive-divisions 允许），但也不是「核过」：
         // 整 tick 的游标记不下半个 tick，这一节只能不判。说了核过多少，
         // 还得说有多少没核，否则 N 会被读成「全部」。
@@ -910,7 +922,9 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
                         " 条谱轨均为单小节、首节号按设计不印、没有可比对的号"
                         "（已核每条谱轨都铺出了小节）");
             }
-            if (clauses.empty()) clauses.push_back("没有可比对的号");
+            if (clauses.empty())
+                clauses.push_back(!xmlSeen ? "未生成 MusicXML，未核节号"
+                                           : "没有可比对的号");
             for (size_t i = 0; i < clauses.size(); ++i) {
                 if (i) out += "；";
                 out += clauses[i];
@@ -920,6 +934,8 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         // 不是「都合格」。
         if (r.emptyMeasures > 0)
             out += "、无实音小节 " + num(r.emptyMeasures) + " 个均为整小节休止";
+        else if (!xmlSeen)
+            out += "、未生成 MusicXML，未核空小节";
         else if (r.measures == 0)
             out += "、没有小节，本次未核空小节";
         else
@@ -932,11 +948,13 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         out += "，";
         out += r.octaveChecked > 0
              ? "<octave> " + num(r.octaveChecked) + " 处在 0~9 内"
-             : "谱中没有 <octave>（未见音高），本次未核音高范围";
+             : !xmlSeen ? "未生成 MusicXML，未核音高范围"
+                        : "谱中没有 <octave>（未见音高），本次未核音高范围";
         out += "、";
         out += r.lyricChecked > 0
              ? "<lyric> 写法合法（" + num(r.lyricChecked) + " 处）"
-             : "谱中无歌词";
+             : !xmlSeen ? "未生成 MusicXML，未核歌词"
+                        : "谱中无歌词";
         out += "、";
         // v1.216.0：这里原来只看 twoStaffParts（声明了 <staves>2</staves> 的
         // part 数），那是**前提**不是核过的量——一条声明了两行谱却全是休止的
@@ -952,13 +970,16 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         } else if (r.twoStaffParts > 0) {
             out += "有 " + num(r.twoStaffParts) + " 条两行谱表，但没有带 <voice> 的音符，"
                    "跨谱表判据本次未核";
+        } else if (!xmlSeen) {
+            out += "未生成 MusicXML，未核跨谱表声部";
         } else {
             out += "单行谱表（无跨谱表声部）";
         }
         out += "、";
         out += r.dirVoiceChecked > 0
              ? "方向记号的声部号有对应音符（" + num(r.dirVoiceChecked) + " 处）"
-             : "无带声部号的方向记号";
+             : !xmlSeen ? "未生成 MusicXML，未核方向记号"
+                        : "无带声部号的方向记号";
         return out;
     }
     std::string out = pfx + "输出自检发现 " + num((long long)r.issues.size())

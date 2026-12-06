@@ -11401,6 +11401,54 @@ int main() {
                       "没有比较对时不许说「逐节号对齐」，实际: " + repp);
             }
 
+            // ---- v1.227.0：空串是「跳过这一端」，不是「这一端通过」 ----
+            // verifyOutputs 的接口约定：空串表示本次没生成这一端。旧报告
+            // 对三端全空照样印「输出自检通过：0 个 part × 0 小节，单条谱表…
+            // 全谱无空小节」，一串没有对象的结论句（#30 / #35）。
+            {
+                const VerifyReport rz = verifyOutputs("", "", "");
+                const std::string repz = formatVerifyReport(rz, "none.mid");
+                check(rz.ok() && repz.find("未做自检（不是自检通过）") !=
+                                     std::string::npos &&
+                          repz.find("输出自检通过") == std::string::npos &&
+                          repz.find("单条谱表") == std::string::npos &&
+                          repz.find("无空小节") == std::string::npos,
+                      "三端全空不许说通过，也不许带无对象的结论句，实际: " +
+                          repz);
+                check(formatVerifyReport(verifyOutputs("1=C 4/4\n1 - - - |",
+                                                       "", ""),
+                                         "text.mid").find("未做自检") !=
+                          std::string::npos,
+                      "只有文本谱时 HTML / XML 都没生成，同样说未做自检");
+
+                // 只有 HTML：这一段要照常报核过的节号，但 XML 那几句
+                // 「无歌词 / 单行谱表 / 全谱无空小节」一句都不许出现。
+                const std::string html2 =
+                    "<div class='track'><div class='staff'>"
+                    "<span class='measure'><span class='barno'>2</span></span>"
+                    "</div></div>";
+                const VerifyReport rh = verifyOutputs("", html2, "");
+                const std::string reph = formatVerifyReport(rh, "html.mid");
+                check(rh.ok() && rh.htmlChecked &&
+                          reph.find("输出自检通过（本次未生成 MusicXML，"
+                                    "未核其结构）") != std::string::npos &&
+                          reph.find("HTML 谱面只有首节号") != std::string::npos,
+                      "只有 HTML 时如实说 XML 未生成、HTML 照报实测量，实际: " +
+                          reph);
+                check(reph.find("谱中无歌词") == std::string::npos &&
+                          reph.find("单行谱表") == std::string::npos &&
+                          reph.find("无空小节") == std::string::npos &&
+                          reph.find("未核谱表对齐") != std::string::npos,
+                      "没生成 XML 时不许出现无对象的 XML 结论句，实际: " +
+                          reph);
+
+                // 有 XML 时口径不变：传统的通过行仍带 part × 小节。
+                const VerifyReport rx = auditXml(doc({goodP1}));
+                check(formatVerifyReport(rx, "xml.mid").find(
+                          "xml.mid: 输出自检通过：1 个 part ×") == 0,
+                      "只生成 XML 时通过行不变");
+            }
+
             // 真实输出上的恒等式：对数 == sum(每个 part 的小节数 - 1)，
             // 首节号核过的次数 == part 数。这条把「实测量」本身钉住——
             // 上面的措辞分支全靠这两个数说话。
