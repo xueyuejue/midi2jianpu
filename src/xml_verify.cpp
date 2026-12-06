@@ -733,6 +733,10 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
             continue;
         }
         for (size_t k = 0; k < p.measures.size(); ++k) {
+            // 只有真比过这一对号，结论句才有资格说「逐节号对齐」。零小节
+            // 的谱表一对都不比，这个数就是 0——不然一句固定文案会把没核
+            // 说成核过（#17、#24）。
+            ++r.xmlPartAlign;
             if (p.measures[k].number != base.measures[k].number) {
                 add(r.issues, p.id,
                     "第 " + num((long long)k + 1) + " 个位置的小节号是 "
@@ -774,7 +778,12 @@ VerifyReport verifyOutputs(const std::string& text, const std::string& html,
             // 自己数而不是 std::stol：数字离谱时 stol 会抛 out_of_range，
             // 自检工具不该因为一份坏文件把自己弄崩。
             long a = 0, b = 0;
-            if (!parseDigits(prev, a) || !parseDigits(cur, b)) continue;
+            if (!parseDigits(prev, a) || !parseDigits(cur, b)) {
+                // number 的类型是 xs:string，"R2" 合规；读不出就是没核到，
+                // 不是「这里只有一节」。分开记账，结论句照实说。
+                ++r.xmlBarUnreadable;
+                continue;
+            }
             // 只有两个号都拿到手才算「比过一对」——数不出来就没结论，
             // 不该记进对数里（记了就是把「没看懂」说成「核过了」）。
             ++r.xmlBarPairs;
@@ -829,7 +838,11 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         // 无词文件印「<lyric> 写法合法」、无方向记号的文件印「声部号有对应
         // 音符」，都是同一类「把没核说成核过」。
         out += r.parts > 1
-             ? "，" + num(r.parts) + " 条谱表逐节号对齐"
+             ? (r.xmlPartAlign > 0
+                    ? "，" + num(r.parts) + " 条谱表逐节号对齐（核过 "
+                      + num(r.xmlPartAlign) + " 处同位置号）"
+                    : "，" + num(r.parts)
+                      + " 条谱表，但没有可比对的同位置小节号")
              : "，单条谱表（不涉及多谱表对齐）";
         out += "、";
         if (r.timeChecked > 0)
@@ -858,11 +871,30 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         {
             std::vector<std::string> clauses;
             if (r.parts > 0) {
-                clauses.push_back(
-                    r.xmlBarPairs > 0
-                        ? "MusicXML " + num(r.xmlBarPairs) + " 对小节号连续"
-                        : "MusicXML 每个谱表只有 1 节、首节号已核，"
-                          "没有相邻两节可比");
+                // 固定文案「每个谱表只有 1 节、首节号已核」两处都可能是假的：
+                // 零小节的谱表一个号都没有；两节而第二节号是 xs:string（如
+                // "R2"）时读不出，也没核成一对。这里一律按实测量说话。
+                if (r.measures == 0)
+                    clauses.push_back(
+                        "MusicXML 没有任何小节，首节号与相邻节号本次均未核");
+                else if (r.xmlFirstBars == 0)
+                    clauses.push_back("MusicXML 有 " + num(r.measures)
+                                      + " 小节，但一个首节号都没核到");
+                else if (r.xmlBarPairs > 0) {
+                    clauses.push_back("MusicXML " + num(r.xmlBarPairs)
+                                      + " 对小节号连续（" + num(r.xmlFirstBars)
+                                      + " 个 part 首节号已核）");
+                    if (r.xmlBarUnreadable > 0)
+                        clauses.back() += "，另有 " + num(r.xmlBarUnreadable)
+                                          + " 对相邻节号读不出、本次未核";
+                } else if (r.xmlBarUnreadable > 0)
+                    clauses.push_back("MusicXML " + num(r.xmlFirstBars)
+                                      + " 个 part 首节号已核，另有 "
+                                      + num(r.xmlBarUnreadable)
+                                      + " 对相邻节号读不出、本次未核");
+                else
+                    clauses.push_back("MusicXML " + num(r.xmlFirstBars)
+                                      + " 个 part 首节号已核，没有相邻两节可比");
             }
             if (r.htmlChecked) {
                 if (r.htmlBarPairs > 0)
@@ -888,6 +920,8 @@ std::string formatVerifyReport(const VerifyReport& r, const std::string& label) 
         // 不是「都合格」。
         if (r.emptyMeasures > 0)
             out += "、无实音小节 " + num(r.emptyMeasures) + " 个均为整小节休止";
+        else if (r.measures == 0)
+            out += "、没有小节，本次未核空小节";
         else
             out += "、全谱无空小节（每节都有实音）";
         // 这条是 v1.204 新收进来的：<octave> 的取值区间与 <lyric> 的内容模型

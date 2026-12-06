@@ -7610,7 +7610,10 @@ def main():
     check("无实音小节 1 个均为整小节休止" in out,
           "改说核过几节空小节", out[-300:])
     check("谱中无歌词" in out, "无词文件如实说「谱中无歌词」", out[-300:])
-    check("3 条谱表逐节号对齐" in out, "多 part 才说「逐节号对齐」", out[-300:])
+    _align = re.search(r"3 条谱表逐节号对齐（核过 (\d+) 处同位置号）", out)
+    check(_align is not None and int(_align.group(1)) == 8,
+          "多 part 按真比过的同位置号数报对齐（3 part × 4 节 = 8 处）",
+          out[-300:])
 
     _mid = os.path.join(FIXTURES, "xml_structure.mid")
     rc, out, err = run(exe, _mid, "--verify")
@@ -7723,8 +7726,10 @@ def main():
           "late_note.mid 是单小节素材（前提成立）", out.strip()[-200:])
     check("小节号连续" not in out,
           "单小节谱表没有相邻两节可比，不许说「小节号连续」", out.strip()[-240:])
-    check("首节号已核" in out and "没有相邻两节可比" in out,
-          "要说清首节号核过了、只是没有相邻对", out.strip()[-240:])
+    _first = re.search(r"MusicXML (\d+) 个 part 首节号已核，没有相邻两节可比",
+                       out)
+    check(_first is not None and int(_first.group(1)) == 1,
+          "报出真核过几个首节号、并说清没有相邻对", out.strip()[-240:])
 
     # 多小节素材：对数必须等于 sum(每谱表小节数 - 1) = 3 × (4 - 1)。
     rc, out, err = run(exe, sample, "--verify")

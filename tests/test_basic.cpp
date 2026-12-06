@@ -11336,6 +11336,71 @@ int main() {
             check(verifyOutputs("", html3, "").htmlBarPairs == 1,
                   "HTML 三小节有 1 对可比");
 
+            // ---- v1.226.0：结论句不许用固定文案代替实测量 ----
+            // xmlFirstBars / xmlBarUnreadable / xmlPartAlign 三个数此前
+            // 要么只有单测读、要么压根不存在，报告说「每个谱表只有 1 节、
+            // 首节号已核」「N 条谱表逐节号对齐」是全凭分支的固定文案。
+            {
+                // 零小节：一个节号都没有，旧报告却说「只有 1 节、已核」，
+                // 与同一行开头的「× 0 小节」互相打脸。
+                const VerifyReport rz = auditXml(doc({partXml("P1", {})}));
+                const std::string repz = formatVerifyReport(rz, "zero.mid");
+                check(rz.ok() && rz.parts == 1 && rz.measures == 0 &&
+                          rz.xmlFirstBars == 0,
+                      "零小节谱表真核过 0 个首节号，实际 " +
+                          std::to_string(rz.xmlFirstBars));
+                check(repz.find("每个谱表只有 1 节") == std::string::npos &&
+                          repz.find("首节号已核") == std::string::npos &&
+                          repz.find("本次均未核") != std::string::npos,
+                      "零小节不许说「只有 1 节、首节号已核」，实际: " + repz);
+                check(repz.find("没有小节，本次未核空小节") != std::string::npos,
+                      "零小节时空小节判据也要说未核，实际: " + repz);
+
+                // 两小节、第二节号是合规的 xs:string "R2"：旧版静默
+                // continue 后说「每个谱表只有 1 节」——把 2 节说成 1 节。
+                const VerifyReport rs = auditXml(doc({partXml(
+                    "P1", {fullBar("1", true), fullBar("R2", false)})}));
+                const std::string reps = formatVerifyReport(rs, "sym.mid");
+                check(rs.ok() && rs.measures == 2 && rs.xmlFirstBars == 1 &&
+                          rs.xmlBarPairs == 0 && rs.xmlBarUnreadable == 1,
+                      "读不出的节号记 1 对未核，实际 " +
+                          std::to_string(rs.xmlBarUnreadable));
+                check(reps.find("每个谱表只有 1 节") == std::string::npos &&
+                          reps.find("1 对相邻节号读不出、本次未核") !=
+                              std::string::npos,
+                      "读不出的节号不许说成只有一节，实际: " + reps);
+
+                // 单小节 / 两小节的正常报告也要报首节号实测量，而不是
+                // 一句无宾语的「首节号已核」。
+                check(rep1.find("1 个 part 首节号已核") != std::string::npos &&
+                          formatVerifyReport(r2, "two.mid").find(
+                              "1 个 part 首节号已核") != std::string::npos,
+                      "有首节号时报出核过几个 part");
+
+                // 多 part 的「逐节号对齐」同样要比较对：2 part × 2 节
+                // 真比 2 处；全是零小节时一处都没比，不许说对齐。
+                const std::string twoParts = doc({
+                    partXml("P1", {fullBar("1", true), fullBar("2", false)}),
+                    partXml("P2", {fullBar("1", true), fullBar("2", false)})});
+                const VerifyReport ra = auditXml(twoParts);
+                check(ra.ok() && ra.xmlPartAlign == 2,
+                      "两条各两小节的谱表比过 2 处同位置号，实际 " +
+                          std::to_string(ra.xmlPartAlign));
+                check(formatVerifyReport(ra, "align.mid").find(
+                          "核过 2 处同位置号") != std::string::npos,
+                      "逐节号对齐报出核过几处");
+
+                const VerifyReport rp = auditXml(doc({partXml("P1", {}),
+                                                      partXml("P2", {})}));
+                const std::string repp = formatVerifyReport(rp, "zero2.mid");
+                check(rp.ok() && rp.xmlPartAlign == 0,
+                      "两条零小节谱表比过 0 处，实际 " +
+                          std::to_string(rp.xmlPartAlign));
+                check(repp.find("但没有可比对的同位置小节号") !=
+                          std::string::npos,
+                      "没有比较对时不许说「逐节号对齐」，实际: " + repp);
+            }
+
             // 真实输出上的恒等式：对数 == sum(每个 part 的小节数 - 1)，
             // 首节号核过的次数 == part 数。这条把「实测量」本身钉住——
             // 上面的措辞分支全靠这两个数说话。

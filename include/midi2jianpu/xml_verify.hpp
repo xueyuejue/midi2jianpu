@@ -44,6 +44,12 @@ struct VerifyReport {
     int xmlBarPairs = 0;       // MusicXML 侧比过的相邻小节号对数
     int htmlBarPairs = 0;      // HTML 侧比过的相邻小节号对数
     int xmlFirstBars = 0;      // 核过首小节号的 part 数（每个 part 一个）
+    // number 是 xs:string，可以不是十进制（如 "R2"）。读不出来的号不能
+    // 当「没有相邻两节」——那是两个数，一个是「核过」，一个是「没核到」。
+    int xmlBarUnreadable = 0;  // 因节号读不出而没比成的相邻对数
+    // 多 part 的「逐节号对齐」也是关系断言，必须有比较对：所有 part 都
+    // 是零小节时一对都没比过，旧报告照样说「N 条谱表逐节号对齐」。
+    int xmlPartAlign = 0;      // 各 part 与首个 part 比过的同位置小节号次数
 
     // 下面这些是「核到了多少」的实测量，结论句只说这些数，不说没数的
     // 结论（v1.210.0：旧结论句对 168 个 part 里的 159 个宣称「尾节均为
