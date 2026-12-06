@@ -37,6 +37,22 @@ v1.221.0 再收进第三、四个副本：BUILD.md 的 CI 流水线表（「`che
 数字、改为指向命令清单——同一事实抄第四遍，谁也看不住（v1.214.0 已确立
 「不再另存一份」的规矩，这次只是把它执行到底）。
 
+v1.231.0 收尾的是**核查面本身**：前面十几轮都在问「核到的那个数对不对」，
+没人问「这次到底核到了几项」。实测两条静默通道（`.probe/v1231/`）：
+
+  * `BUILD.md` 整个文件不在（改名 / 挪走 / 路径写错）时，`build_text is None`
+    让四段分支一起消失——BUILD.md 的 10 处素材份数、35 处自测项数、2 处
+    WASM 组数、1 处单测输出样例，一处都没核，输出仍是「文档计数与产物一致」、
+    退出码 0；连一句「BUILD.md 未核」都没有。
+  * 文件在、但「成功时输出 `共 N 项，失败 0 项」那行被改掉时，`m_build_unit`
+    是 None，`all(v is not None …)` 为假，于是既不进 `checked` 也不进
+    `skipped`——这一处锚点静默消失，同样没有任何提示。
+
+现在 `coverage_errors()` 把「核到几项」也当成判据（0 项 / 少于下限 /
+BUILD.md 缺席 / 自测项数一项没核成都报错），通过行改印「核过 N 项」，
+两条静默通道各有一条自测钉住。这也是 #33 那句话的最后一处：**结论句不带
+宾语，就永远容得下「一项都没核」。**
+
 用法：
   python tests/check_doc_counts.py                 # 全量核对（有产物则连同单测数一起核）
   python tests/check_doc_counts.py --self-test     # 纯逻辑自测
@@ -108,6 +124,12 @@ P_SELFTEST_OUT = [
     re.compile(r"自测通过[：:]\s*(\d+)\s*项"),
     re.compile(r"自测全部通过（(\d+) 项）"),
 ]
+
+# 一次完整核对至少要核成几项（v1.231.0）。实测：BUILD.md 齐全 + 有产物时 12 项，
+# 只跑静态项（--no-unit）时 11 项，再加 --no-selftest 时 9 项；下限放在 6，
+# 低到只防「核查面塌掉」，不给正常用法添噪声——具体缺了哪一项，由
+# 「BUILD.md 缺席」「自测项数 0 处记账」「某处锚点读不出」这些逐条判据点名。
+MIN_CHECKED = 6
 
 
 def read_selftest_count(script, timeout=300):
@@ -314,7 +336,11 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=Non
     if build_text is not None:
         build_fixtures = [int(x) for x in P_README_FIXTURES.findall(build_text)]
         if not build_fixtures:
-            skipped.append("BUILD.md 里没有「全部 N 份素材」句式，素材份数未核")
+            # v1.231.0：这句以前只进 skipped。BUILD.md 的贡献段与流水线表各写了
+            # 十几处「全部 N 份素材」，句式整批被改写就等于这一份副本没人核了
+            # ——「没核」与「核过且一样」在结论句里长得一模一样，只能报锚点失效。
+            errors.append("BUILD.md 里找不到「全部 N 份素材」这样的句式（实测 10 处）："
+                          "这一份副本本次一处都没核，锚点失效")
         else:
             wrong = sorted({n for n in build_fixtures if n != fixtures})
             if wrong:
@@ -385,6 +411,11 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=Non
         # 那是给读者看的样例；数字停在 v1.98 的量级，比 README 落后得更远。
         m_build_unit = (P_BUILD_UNIT.search(build_text)
                         if build_text is not None else None)
+        if build_text is not None and m_build_unit is None:
+            # v1.231.0：这一处以前是「读不出就当没这回事」——m_build_unit 为 None
+            # 时 all(v is not None …) 不成立，于是既不核也不说，锚点静默消失。
+            errors.append("BUILD.md 里找不到「共 N 项，失败 0 项」输出样例："
+                          "这一处单测数锚点本次无从核对，锚点失效")
         named = [("README 文首徽章", top_unit), ("README 测试段", badge_unit),
                  ("README CI 说明", int(m_ci_desc.group(1)) if m_ci_desc else None),
                  ("ci.yml 步骤名", int(m_ci_unit.group(1)) if m_ci_unit else None),
@@ -400,6 +431,35 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=Non
                            "（README 两处 + ci.yml + BUILD.md）" % unit_count)
 
     return errors, checked, skipped
+
+
+def coverage_errors(checked, skipped, build_text, want_selftest):
+    """核查面本身的判据：这次到底核成了几项（v1.231.0）。
+
+    `skipped` 目前只用来记事（「明说不核」不算失败），判据不读它——留着是因为
+    调用点的语义完整，不是因为它有用；真要用它做判据，得先能区分「有意跳过」
+    与「不知道该核」两类，那是另一件事。
+
+    `audit()` 只回答「核到的那几项对不对」，它没法回答「核到了几项」——于是
+    BUILD.md 整个文件缺席时，四段分支一起跳过，一份报告里 0 处提到 BUILD.md，
+    结论句仍是「文档计数与产物一致」（#33 / #38 的最后一处：结论句不带宾语）。
+    这几条把「没核」与「核过且一样」分开：核查面缩水就是错误，不是通过。
+    """
+    errs = []
+    if build_text is None:
+        errs.append("BUILD.md 不存在（或读不到）：它的素材份数 / 自测项数 / "
+                    "WASM 组数 / 单测输出样例四类锚点（实测 48 处：素材份数 10 / "
+                    "自测项数 35 / WASM 组数 2 / 单测样例 1）本次一处都没核"
+                    "——缺文件不是通过")
+    if not checked:
+        errs.append("一项都没核成：0 个锚点对过，不能印「一致」")
+    elif len(checked) < MIN_CHECKED:
+        errs.append("只核成 %d 项（下限 %d 项）：核查面塌了，"
+                    "没核到的锚点不会自己报错" % (len(checked), MIN_CHECKED))
+    if want_selftest and not any("自测项数" in x for x in checked):
+        errs.append("自测项数一处都没核成（要核这一项却 0 处记账）："
+                    "各脚本的 --self-test 项数等于没人看")
+    return errs
 
 
 def default_exe():
@@ -584,6 +644,37 @@ def self_test():
     ck(any("流水线表里找不到" in x for x in e),
        "流水线表句式被改写时报锚点失效: %r" % (e,))
 
+    # 5i. 核查面本身（v1.231.0）：前三类判据都在问「核到的数对不对」，这一类
+    #     问「核到了几项」。实测两条静默通道——BUILD.md 整个文件不在时四段分支
+    #     一起消失（48 处锚点一处没核），输出样例那行被改掉时那一处锚点
+    #     既不进 checked 也不进 skipped；两种都印「一致」。
+    full_build = build()
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None, full_build)
+    ck(not e, "BUILD.md 五类数字齐全时不报错: %r" % (e,))
+    ck(len(c) >= MIN_CHECKED, "齐全时核成 %d 项（下限 %d）" % (len(c), MIN_CHECKED))
+    ck(coverage_errors(c, s, full_build, False) == [],
+       "核查面齐全时不报未核: %r" % (coverage_errors(c, s, full_build, False),))
+    none_errs = coverage_errors(c, s, None, False)
+    ck(len(none_errs) == 1 and "BUILD.md 不存在" in none_errs[0],
+       "BUILD.md 缺席必须报「不在」，不能静默少核: %r" % (none_errs,))
+    ck(len(coverage_errors([], [], full_build, False)) == 1,
+       "一项都没核成时报错（0 项不是「一致」）: %r"
+       % (coverage_errors([], [], full_build, False),))
+    ck(any("自测项数" in x for x in
+           coverage_errors(["某处"], [], full_build, True)),
+       "要核自测项数却 0 处记账时报错")
+    # 输出样例那行被删：这一处锚点以前「读不出就当没这回事」
+    no_sample = "\n".join(ln for ln in full_build.splitlines()
+                          if "成功时输出" not in ln)
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None, no_sample)
+    ck(any("共 N 项，失败 0 项" in x for x in e),
+       "BUILD.md 的单测输出样例被删时报锚点失效: %r" % (e,))
+    # 「全部 N 份素材」句式整批改写：以前只印一句「未核」，结论仍是「一致」
+    renamed = full_build.replace("全部 128 份素材", "128 份素材")
+    e, c, s = audit(readme(90, 7, 90), ci(128, 90, 7), 7, 90, 128, None, renamed)
+    ck(any("找不到「全部 N 份素材」" in x for x in e),
+       "BUILD.md 素材份数句式被改写时报锚点失效: %r" % (e,))
+
     # 6. 锚点被改掉：不许静默通过
     e, c, s = audit("README 改得面目全非\n", "", 7, 90, 128)
     ck(len(e) >= 4 and all("找不到" in x for x in e),
@@ -632,16 +723,25 @@ def main():
                                      selftest, build_text)
     if not want_selftest:
         skipped.append("各处写的自测项数未核：显式给了 --no-selftest")
+    # 核查面本身的判据（v1.231.0）：核成几项、BUILD.md 在不在、自测项数有没有
+    # 真记账。这些不进 audit 的返回，是因为 audit 的自测用例大量用
+    # build_text=None 构造「只核 README/CI」的场景，那是**有意**不核。
+    cov = coverage_errors(checked, skipped, build_text, want_selftest)
     for line in checked:
         print("[ok] " + line)
     for line in skipped:
         print("[未核] " + line)
-    if errors:
+    if errors or cov:
         for line in errors:
             print("[FAIL] " + line)
-        print("文档计数与产物不一致：%d 处" % len(errors))
+        for line in cov:
+            print("[FAIL] " + line)
+        print("文档计数与产物不一致：%d 处" % (len(errors) + len(cov)))
         return 1
-    print("文档计数与产物一致")
+    msg = "文档计数与产物一致：核过 %d 项锚点" % len(checked)
+    if skipped:
+        msg += "，另有 %d 项未核（见上）" % len(skipped)
+    print(msg)
     return 0
 
 

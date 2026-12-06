@@ -203,7 +203,7 @@ jobs:
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 
-      - name: 文档计数与产物一致（35 项自测）
+      - name: 文档计数与产物一致（43 项自测）
         # README 两处「当前总数」+ ci.yml 的步骤名都要跟产物对得上。历史上：
         # v1.192→v1.197 只改了文首徽章，「测试」段停在 1891/167 报了五个版本；
         # ci.yml 的 14 个步骤名同时写着「122 份素材」而实际已是 128 份。
