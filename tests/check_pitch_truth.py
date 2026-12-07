@@ -19,6 +19,14 @@
 所以它同时钉住「声明数 == 实际丢弃数」这件事。
 
 判据管不到、必须按名字跳过的只有 `SKIP_BY_NAME` 里点名的那几份，理由写在旁边。
+
+v1.234.0 起弯音素材也进判据（此前整类「未核」）：读入器把 0xE0 事件连同 RPN 0
+解出的范围一起记下，按产品的模型算「这颗音该记成什么音高」再与谱面对账。模型
+三条——① 端口隔离：`FF 21` 声明的端口把通道号换成 port*16+ch，与解析层同口径；
+② 弯音是**电平**不是脉冲：区间内有事件取平均，没有就回落到音头之前最后一条的
+保持值（v1.234.0 修的就是这里，旧实现返回 0）；③ 写端口径：`<octave>` 下界夹到
+0，所以音高 0~11 读回来要 +12。弯音把音推出 0~127 时按整八度折回，与
+`foldBendPitch()` 同一条规则。
 """
 import collections
 import glob
@@ -36,6 +44,8 @@ STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 TOP_LEVEL_MIN = 130          # 顶层素材下限（edge/ 另算）
 MIN_CHECKED = 115            # 真核过的份数下限：少核一半要报出来（实测 119）
 MIN_NOTES = 2100             # 源侧真数出来的音符数下限（实测 2213）
+MIN_BEND_CHECKED = 10        # 含弯音素材的真核份数下限（实测 11）
+MIN_BEND_NOTES = 100         # 弯音素材真算出来的音符数下限（实测 105）
 
 # 按名字跳过：只认名字、不认形状，理由逐条写清。
 SKIP_BY_NAME = {
@@ -87,27 +97,34 @@ def read_vlq(d, p):
 
 
 def parse_midi(path):
-    """独立解析：返回 dict(format, division, notes, has_bend, err)。
+    """独立解析：返回 dict(format, division, notes, spans, bends, ranges, err)。
 
     notes 只留 (轨号, 通道, 音高)——音高多重集就是判据要的东西，时值不在判据里
     （门限 / 吸附 / 量化都是产品的设计判断，不该由读入器重算）。时值只用来判
     「这颗音到底响没响」：note-on 与 note-off 同一 tick、或 All Notes Off 落在
     音头上时那一颗音长度为零，不是音。
 
-    `has_bend` 记的是**解析出来的** 0xE0 事件（不是字节里碰巧出现的 0xE0）：
-    谱面按弯音修正后的音高记谱，这类文件的音高本来就不等于源文件的音号。
+    `spans` 是同一批音的 (轨号, 通道, 音高, 起始 tick, 结束 tick)——弯音判据要
+    用它的发声区间；通道按 `FF 21` 的端口声明换成 port*16+ch（与解析层同口径，
+    否则两个端口上同号的通道会被当成同一个通道，「RPN 设在 port0 ch0、弯音发在
+    port1 ch0」这种形状就解释不了）。
+
+    `bends` 是 (tick, 通道, 原始值, 文件序)，`ranges` 是 RPN 0 的
+    (tick, 通道, 半音数, 文件序)。范围怎么落到每条弯音上是产品的事
+    （`resolveBendRanges()`：取 tick 不晚于它的最后一条、越界落回默认），
+    这里只负责把字节读出来。
     """
     d = open(path, "rb").read()
     if len(d) < 14 or d[:4] != b"MThd":
-        return {"format": 0, "division": 0, "notes": [], "has_bend": False,
-                "err": "不是 MThd 开头"}
+        return {"format": 0, "division": 0, "notes": [], "spans": [],
+                "bends": [], "ranges": [], "err": "不是 MThd 开头"}
     hlen = struct.unpack(">I", d[4:8])[0]
     if hlen < 6 or 8 + hlen > len(d):
-        return {"format": 0, "division": 0, "notes": [], "has_bend": False,
-                "err": "MThd 长度非法"}
+        return {"format": 0, "division": 0, "notes": [], "spans": [],
+                "bends": [], "ranges": [], "err": "MThd 长度非法"}
     fmt, ntrk, div = struct.unpack(">HHH", d[8:14])
-    notes = []
-    has_bend = [False]
+    notes, spans, bends, ranges = [], [], [], []
+    seq = [0]
     p = 8 + hlen
     for t in range(ntrk):
         if p + 8 > len(d) or d[p:p + 4] != b"MTrk":
@@ -117,7 +134,9 @@ def parse_midi(path):
         p += 8 + clen
         q = tick = 0
         status = 0
+        port = 0                      # FF 21 是轨内上下文，每条轨重置为 0
         active = {}
+        rpn_msb, rpn_lsb, rpn_data, rpn_last = {}, {}, {}, {}
         while q < len(body):
             dt, q2 = read_vlq(body, q)
             if dt is None:
@@ -132,7 +151,7 @@ def parse_midi(path):
                     status = b
                 q += 1
             st = status & 0xF0
-            ch = status & 0x0F
+            ch = port * 16 + (status & 0x0F)
             if b >= 0xF0:
                 # 系统消息：realtime 无数据；F0/F7 有长度；FF 是 meta
                 if b in (0xF0, 0xF7):
@@ -141,11 +160,14 @@ def parse_midi(path):
                         break
                     q += ln
                 elif b == 0xFF:
+                    mtype = body[q] if q < len(body) else 0
                     if q < len(body):
                         q += 1                   # meta 类型
                     ln, q = read_vlq(body, q)
                     if ln is None:
                         break
+                    if mtype == 0x21 and ln >= 1 and q < len(body):
+                        port = body[q]           # MIDI Port / Cable Number
                     q += ln
                 continue
             if st in (0x80, 0x90, 0xA0, 0xB0, 0xE0):
@@ -160,19 +182,44 @@ def parse_midi(path):
                     s = active.get(key)
                     if s is not None and tick > s:
                         notes.append((t, ch, d1))
+                        spans.append((t, ch, d1, s, tick))
                     active[key] = tick
                 elif st == 0x80 or (st == 0x90 and d2 == 0):
                     s = active.pop(key, None)
                     if s is not None and tick > s:
                         notes.append((t, ch, d1))
+                        spans.append((t, ch, d1, s, tick))
                 elif st == 0xE0:
-                    has_bend[0] = True
+                    bends.append((tick, ch, (d2 << 7) | d1, seq[0]))
+                    seq[0] += 1
                 elif st == 0xB0 and d1 in (120, 123):
                     # All Sound Off / All Notes Off：此刻按住的全收
                     for k in list(active):
                         s = active.pop(k)
                         if tick > s:
                             notes.append((t, k[0], k[1]))
+                            spans.append((t, k[0], k[1], s, tick))
+                elif st == 0xB0:
+                    if d1 in (0x63, 0x62):       # NRPN 选择器：本通道 RPN 作废
+                        rpn_msb[ch] = 127
+                        rpn_lsb[ch] = 127
+                    elif d1 == 0x65:
+                        rpn_msb[ch] = d2
+                    elif d1 == 0x64:
+                        rpn_lsb[ch] = d2
+                    elif d1 == 0x06 and rpn_msb.get(ch) == 0 and rpn_lsb.get(ch) == 0:
+                        rpn_data[ch] = d2
+                        rpn_last[ch] = seq[0]
+                        ranges.append((tick, ch, float(d2), seq[0]))
+                        seq[0] += 1
+                    elif (d1 == 0x26 and rpn_msb.get(ch) == 0 and rpn_lsb.get(ch) == 0
+                          and ch in rpn_last and rpn_data.get(ch, -1) >= 0):
+                        # CC38 把上一次 CC6 精修到音分（100 音分 = 1 半音）
+                        for k, rp in enumerate(ranges):
+                            if rp[3] == rpn_last[ch]:
+                                ranges[k] = (rp[0], rp[1],
+                                             rpn_data[ch] + d2 / 100.0, rp[3])
+                                break
             elif st in (0xC0, 0xD0):
                 q += 1
             else:
@@ -181,8 +228,82 @@ def parse_midi(path):
             # 悬空的 note-on（没有 note-off）：产品按轨尾收，长度为零就不算音
             if tick > s:
                 notes.append((t, key[0], key[1]))
-    return {"format": fmt, "division": div, "notes": notes,
-            "has_bend": has_bend[0], "err": ""}
+                spans.append((t, key[0], key[1], s, tick))
+    return {"format": fmt, "division": div, "notes": notes, "spans": spans,
+            "bends": bends, "ranges": ranges, "err": ""}
+
+
+# ---------------------------------------------------------------------------
+# 弯音修正模型（产品的口径，按上面读出来的事件重算一遍）
+# ---------------------------------------------------------------------------
+DEFAULT_BEND_RANGE = 2.0
+
+
+def resolve_bend_ranges(sc, default=DEFAULT_BEND_RANGE):
+    """每条弯音拿到自己生效的范围：tick 不晚于它的最后一条同通道 RPN 值。
+
+    与 `src/midifile.cpp::resolveBendRanges()` 同口径（含「0 / 48 以上落回默认」）。
+    """
+    pts = sorted(sc["ranges"], key=lambda x: (x[0], x[3]))
+    out = []
+    for (tick, ch, raw, s) in sc["bends"]:
+        rng = default
+        for rp in pts:
+            if rp[0] > tick:
+                break
+            if rp[1] == ch:
+                rng = rp[2]
+        if not (rng > 0.0) or rng > 48.0:
+            rng = default
+        out.append((tick, ch, (raw - 8192) / 8192.0 * rng, s))
+    return out
+
+
+def bend_offset(bends, ch, start, end):
+    """这颗音的有效偏移：区间内有事件取平均，没有就回落到音头之前最后一条。
+
+    「没有事件」不等于「没有弯音」——0xE0 是电平，一条消息一直保持到同通道的
+    下一条消息。旧实现（v1.233.0 及以前）在这里返回 0，于是按住不放的弯音在
+    谱面上等于没发生。
+    """
+    vals = [o for (tk, c, o, _s) in bends if c == ch and start <= tk <= end]
+    if vals:
+        return sum(vals) / len(vals)
+    held, best = 0.0, -1
+    for (tk, c, o, _s) in bends:
+        if c != ch or tk >= start:
+            continue
+        if tk >= best:
+            best, held = tk, o
+    return held
+
+
+def fold_bend_pitch(pitch, off):
+    """与 `foldBendPitch()` 同规则：不足半音不动，越出 0~127 按整八度折回。"""
+    if not (abs(off) >= 0.5):
+        return pitch
+    q = pitch + int(round(off))
+    while q > 127:
+        q -= 12
+    while q < 0:
+        q += 12
+    return q
+
+
+def written_pitch(pitch, off):
+    """写进 `<pitch>` 的读数：`<octave>` 下界夹到 0，音高 0~11 读回来要 +12。"""
+    q = fold_bend_pitch(pitch, off)
+    return q if q >= 12 else q + 12
+
+
+def bend_pitches(sc):
+    """按产品模型算出来的谱面音高 Counter（弯音素材专用）。"""
+    bends = resolve_bend_ranges(sc)
+    counter = collections.Counter()
+    for (_t, ch, pitch, start, end) in sc["spans"]:
+        counter[written_pitch(pitch, bend_offset(bends, ch, start, end))] += 1
+    return counter
+
 
 
 def xml_pitches(text):
@@ -236,7 +357,8 @@ def fmt_counter(counter, limit=6):
 
 def new_stats():
     return {"pieces": 0, "src_notes": 0, "xml_notes": 0, "drum_drops": 0,
-            "skipped": 0, "fold": 0, "bend": 0, "skip_name": 0, "rc3": 0}
+            "skipped": 0, "fold": 0, "bend_pieces": 0, "bend_notes": 0,
+            "skip_name": 0, "rc3": 0}
 
 
 def coverage_errors(stats):
@@ -248,6 +370,41 @@ def coverage_errors(stats):
     if stats.get("src_notes", 0) < MIN_NOTES:
         errs.append("源侧只数出 %d 个音符（至少 %d 个），本次未核音高"
                     % (stats.get("src_notes", 0), MIN_NOTES))
+    # 弯音那一类是 v1.234.0 才进判据的：整类退回「未核」也要报出来，否则
+    # 「通过」这句话又能同时容下「核过 11 份弯音」与「一份都没核到」（#33）。
+    if stats.get("bend_pieces", 0) < MIN_BEND_CHECKED:
+        errs.append("含弯音的真核素材只有 %d 份（至少 %d 份），本次未核弯音音高"
+                    % (stats.get("bend_pieces", 0), MIN_BEND_CHECKED))
+    if stats.get("bend_notes", 0) < MIN_BEND_NOTES:
+        errs.append("弯音素材只算出 %d 个音（至少 %d 个），本次未核弯音音高"
+                    % (stats.get("bend_notes", 0), MIN_BEND_NOTES))
+    return errs
+
+
+def audit_bend(name, sc, xml_text, tracks_out, stats, conv_out=""):
+    """弯音素材：按产品模型算出「该记成什么音高」，与谱面**逐个对账**。
+
+    这一类直到 v1.233.0 都整类「未核」（谱面记的是弯音修正后的音高，音号本来
+    就不等于源文件的音号）。能核的前提是模型独立可算：端口隔离 → RPN 范围 →
+    区间均值/保持值回落 → 整八度折回 → `<octave>` 下界口径。模型算出来的多重集
+    与谱面必须**完全相等**（既不许凭空多，也不许少），这比不弯那一类更严。
+    """
+    errs = []
+    sub = dict(sc)
+    if sc["format"] == 2:
+        sub = dict(sc, spans=[s for s in sc["spans"] if s[0] == 0])
+    pred = bend_pitches(sub)
+    score = xml_pitches(xml_text)
+    stats["bend_pieces"] += 1
+    stats["bend_notes"] += sum(pred.values())
+    if pred == score:
+        return errs
+    only_pred = pred - score
+    only_score = score - pred
+    errs.append("%s: 弯音修正后的音高对不上源文件：模型算 %d 个 / 谱面 %d 个，"
+                "谱面少的 %s、多的 %s"
+                % (name, sum(pred.values()), sum(score.values()),
+                   fmt_counter(only_pred), fmt_counter(only_score)))
     return errs
 
 
@@ -312,14 +469,6 @@ def audit(exe, stats=None):
             stats["skipped"] += 1
             continue
         src_notes = sc["notes"]
-        if sc["has_bend"]:
-            # 谱面按弯音修正后的音高记谱（v1.210 起的 bendApplyPitch）：
-            # 这时音号本来就不该等于源文件里的音号，本判据不覆盖这一类。
-            skipped.append("%s: 含弯音事件，谱面记的是弯音修正后的音高（设计）"
-                           % name)
-            stats["skipped"] += 1
-            stats["bend"] += 1
-            continue
         if sc["format"] == 2:
             # format 2 是「多个独立序列」，产品只转换其中一段；比第一段
             src_notes = [n for n in src_notes if n[0] == 0]
@@ -348,8 +497,12 @@ def audit(exe, stats=None):
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace")
         stats["pieces"] += 1
-        errors.extend(audit_pair(name, src_notes, xml_text, lr.stdout, stats,
-                                 r.stdout + r.stderr))
+        if sc["bends"]:
+            errors.extend(audit_bend(name, sc, xml_text, lr.stdout, stats,
+                                     r.stdout + r.stderr))
+        else:
+            errors.extend(audit_pair(name, src_notes, xml_text, lr.stdout, stats,
+                                     r.stdout + r.stderr))
         checked.append(name)
     return errors, checked, skipped, stats
 
@@ -370,10 +523,12 @@ def main():
         return 1
     print("源音高守卫通过：核过 %d 份 / 源侧 %d 个音符 / 谱面 %d 个音高 / "
           "按声明扣除 %d 个（鼓件音·截断）/ 整八度折回 %d 份 / "
-          "未核 %d 份（含弯音 %d · 损坏 chunk %d · 无音符 %d）"
+          "弯音素材 %d 份 %d 个音逐颗对账 / "
+          "未核 %d 份（损坏 chunk %d · 无音符 %d）"
           % (stats["pieces"], stats["src_notes"], stats["xml_notes"],
-             stats["drum_drops"], stats["fold"], stats["skipped"],
-             stats["bend"], stats["skip_name"], stats["rc3"]))
+             stats["drum_drops"], stats["fold"], stats["bend_pieces"],
+             stats["bend_notes"], stats["skipped"], stats["skip_name"],
+             stats["rc3"]))
     for s in skipped:
         print("  未核：" + s)
     return 0
@@ -464,15 +619,77 @@ def self_test():
     sc = parsed([(0, b"\x90\x3c\x64"),     # C4 按下
                  (240, b"\x90\x3c\x64"),   # 没抬手又按下：前一颗在此收尾
                  (240, b"\x80\x3c\x00")])
-    ck(len(sc["notes"]) == 2 and not sc["has_bend"],
+    ck(len(sc["notes"]) == 2 and not sc["bends"],
        "读入器：重触键拆成两颗音（%r）" % (sc["notes"],))
     sc = parsed([(0, b"\x90\x3c\x64"), (0, b"\xb0\x7b\x00"),
                  (480, b"\x80\x3c\x00")])
     ck(not sc["notes"], "读入器：All Notes Off 落在音头上，长度为零不算音")
     sc = parsed([(0, b"\x90\x3c\x64"), (0, b"\xe0\x00\x40"),
                  (480, b"\x80\x3c\x00")])
-    ck(sc["has_bend"] and len(sc["notes"]) == 1,
-       "读入器：弯音事件被认出（音高判据据此不覆盖这份文件）")
+    ck(len(sc["bends"]) == 1 and len(sc["notes"]) == 1,
+       "读入器：弯音事件连值一起记下（音高判据据此按模型重算）")
+    ck(sc["spans"] == [(0, 0, 60, 0, 480)],
+       "读入器：记下发声区间（弯音按区间取平均要用）%r" % (sc["spans"],))
+
+    # 11/12/13) 端口隔离与 RPN：这两件都决定「范围落到哪条弯音上」。
+    sc = parsed([(0, b"\xff\x21\x01\x01"),    # MIDI Port = 1（meta 长度 1）
+                 (0, b"\x90\x3c\x64"),
+                 (0, b"\xe0\x00\x40"),
+                 (480, b"\x80\x3c\x00")])
+    ck([s[1] for s in sc["spans"]] == [16] and sc["bends"][0][1] == 16,
+       "读入器：FF 21 端口把逻辑通道换成 port*16+ch（16）")
+    sc = parsed([(0, b"\xb0\x65\x00"), (0, b"\xb0\x64\x00"),
+                 (0, b"\xb0\x06\x0c"), (0, b"\x90\x3c\x64"),
+                 (0, b"\xe0\x7f\x7f"), (480, b"\x80\x3c\x00")])
+    ck(sc["ranges"] == [(0, 0, 12.0, 0)],
+       "读入器：RPN 0 的 CC6 记成范围点（±12 半音）%r" % (sc["ranges"],))
+    sc = parsed([(0, b"\xb0\x65\x00"), (0, b"\xb0\x64\x00"),
+                 (0, b"\xb0\x06\x0c"), (0, b"\xb0\x26\x32"),
+                 (0, b"\x90\x3c\x64"), (0, b"\xe0\x7f\x7f"),
+                 (480, b"\x80\x3c\x00")])
+    ck(abs(sc["ranges"][0][2] - 12.5) < 1e-9,
+       "读入器：CC38 把范围精修到音分（12.5）%r" % (sc["ranges"],))
+
+    # 14/15/16) 弯音模型：区间均值 / 保持值回落 / 重置到中心。
+    evs = [(0, 0, 1.9998, 0), (100, 0, 0.0, 1)]
+    ck(abs(bend_offset(evs, 0, 0, 200) - 0.9999) < 1e-6,
+       "模型：区间内有两条事件取平均（+2 与 0 平均成 +1）")
+    ck(abs(bend_offset(evs, 0, 100, 200)) < 1e-9,
+       "模型：区间只罩住后一条时就是它的值（不是再回落）")
+    ck(abs(bend_offset([(0, 0, 1.9998, 0)], 0, 480, 960) - 1.9998) < 1e-6,
+       "模型：区间内没有事件时回落到音头之前的保持值（旧实现返回 0）")
+    ck(bend_offset([(0, 0, 1.9998, 0), (1000, 0, 0.0, 1)], 0, 1200, 1440) == 0.0,
+       "模型：重置到中心之后偏移为 0")
+    ck(bend_offset([(0, 1, 1.9998, 0)], 0, 480, 960) == 0.0,
+       "模型：别的通道的保持值不串台")
+
+    # 17/18) 写端口径：`<octave>` 下界夹到 0，折回按整八度。
+    ck(written_pitch(0, 0.0) == 12 and written_pitch(11, 0.0) == 23,
+       "写端：音高 0~11 读回来要 +12（<octave> 夹在 0）")
+    ck(fold_bend_pitch(108, 48.0) == 120 and fold_bend_pitch(36, -48.0) == 0,
+       "写端：越出 0~127 按整八度折回（156→120 / −12→0）")
+    ck(fold_bend_pitch(60, -0.4) == 60 and fold_bend_pitch(62, 1.9998) == 64,
+       "写端：不足半音不动、够半音才修正")
+
+    # 19) 弯音那一类退回「未核」要报出来（#33：通过行不许容下 0 份）。
+    few_bend = {"pieces": 130, "src_notes": 2213, "bend_pieces": 0,
+                "bend_notes": 0}
+    ck(any("弯音" in e for e in coverage_errors(few_bend)),
+       "弯音素材 0 份必须报未核：%r" % (coverage_errors(few_bend),))
+    ok_bend = {"pieces": 130, "src_notes": 2213, "bend_pieces": 11,
+               "bend_notes": 105}
+    ck(not coverage_errors(ok_bend), "实测数达标时不报未核")
+
+    # 20) audit_bend 的正反两面：模型与谱面相等才通过，差一颗就红。
+    good = {"format": 1, "division": 480,
+            "spans": [(0, 0, 60, 0, 480)], "bends": [(0, 0, 16383, 0)],
+            "ranges": [(0, 0, 2.0, 0)], "notes": [(0, 0, 60)]}
+    ck(not audit_bend("b1", good, "<part>" + xnote("D", 4) + "</part>", "",
+                      new_stats()),
+       "audit_bend：+2 保持弯音记成 D4 时通过")
+    ck(bool(audit_bend("b2", good, "<part>" + xnote("C", 4) + "</part>", "",
+                       new_stats())),
+       "audit_bend：谱面漏了弯音修正必须报")
 
     print("  自测：共 %d 项，失败 %d 项" % (total, fails))
     return 0 if fails == 0 else 1

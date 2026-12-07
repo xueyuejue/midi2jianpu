@@ -101,6 +101,12 @@ NEW_FIXTURES = set()
 # --pickup 带小数时生效：零回归跑的是不带参数的三端默认输出，自动判定出来的
 # 弱起永远是整拍、走整数分支，输出与旧版一字不差。故本表为空。
 
+# v1.234.0 的 BEND_HELD_CHANGED = {"grace_bend.mid", "grace_bend_after.mid",
+# "track_leak.mid", "track_rpn_setup.mid"}：那一版把「按住不放的弯音」算进谱面
+# （0xE0 是电平不是脉冲，区间内没有事件时要回落到音头之前最后一条的保持值），
+# 这四份素材的 24 颗音按设计抬高 1~12 个半音，133 份素材里只有它们的三端产物
+# 变了（399 次比对 12 处差异，逐份核对无旁及）。它们的三端输出与旧基线必然不同，
+# `--regress` 对它们放行；下一轮基线已包含修复后的输出，届时撤出本表。
 # v1.209.0 曾经有一张 ARTIC_CHANGED（30 份素材的末音少一个断奏记号）：
 # v1.210.0 的基线已经包含修复后的输出，这些素材三端与旧基线逐字节一致，
 # 本表清空。以后若再有「本轮就是要改既有素材的输出」的修复，按同样办法临时
@@ -117,9 +123,18 @@ def artic_changed(path):
     return os.path.basename(str(path)) in ARTIC_CHANGED
 
 
+BEND_HELD_CHANGED = {"grace_bend.mid", "grace_bend_after.mid",
+                     "track_leak.mid", "track_rpn_setup.mid"}
+
+
+def bend_held_changed(path):
+    """本轮**有意**变化的弯音素材（保持弯音开始算进谱面）。"""
+    return os.path.basename(str(path)) in BEND_HELD_CHANGED
+
+
 def ignore(path):
     """零回归比对该素材是否整体不参与：本轮新增，或本轮有意变化。"""
-    return skip(path) or artic_changed(path)
+    return skip(path) or artic_changed(path) or bend_held_changed(path)
 
 # v1.144.0 曾经有一张 HTML_CHANGED = {"parts.mid", "overfull.mid"}：那一版把
 # 倚音前面的空拍补成休止列，`--regress` 对这两份既有素材放行了「HTML 有意

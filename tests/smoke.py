@@ -6903,6 +6903,16 @@ def main():
           "MusicXML 倚音仍是弯后 E", xml[:200])
     check('"notes":[[20,40,64,1,90]' in html,
           "试听数据里的倚音也是 E4", html[:300])
+    # v1.234.0：弯音是电平，不是脉冲。这份素材里 0xE0 只发了一次（tick 20，
+    # 满弯 +2 半音），之后没有任何复位——旧实现只认「音符区间内」的事件，
+    # 于是 7 颗主音全按源音高记（C4/G4/A4…），而任何播放器都响高一个全音。
+    check("(3)2 0 #4 5" in txt,
+          "文本谱主音也按保持弯音记（旧版 `(3)1 0 3 4`）", txt[:200])
+    check("<step>D</step><octave>4</octave>" in xml and
+          "<step>C</step><octave>4</octave>" not in xml,
+          "MusicXML 主音记成 D4，不再有停在源音高的 C4", xml[:200])
+    check('"notes":[[20,40,64,1,90],[40,480,62,1,90]' in html,
+          "试听数据里的主音同样抬到 D4（旧版 60 = C4）", html[:300])
 
     group("[164] v1.186.0 歌词改选旋律轨后和弦检测排除人声")
     lc = os.path.join(FIXTURES, "lyric_chord.mid")

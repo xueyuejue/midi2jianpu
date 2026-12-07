@@ -2371,7 +2371,27 @@ double pitchBendOffset(const MidiData& data, long start, long end, int channel) 
             count++;
         }
     }
-    return count > 0 ? sum / count : 0.0;
+    if (count > 0) return sum / count;
+    // 区间内一个弯音事件都没有——不等于「此刻没有弯音」。0xE0 是**电平**不是
+    // 脉冲：一条消息设定的值一直保持到同通道的下一条消息，所以音头之前设定、
+    // 之后没再动过的弯音，整颗音都是按那个值发声的。v1.234.0 之前这里直接返回
+    // 0（把「按住不放」当没发生）：`track_rpn_setup.mid` 的 RPN 把范围设成 ±12
+    // 后满弯按住，4 颗音里后 3 颗谱面记 62/64/66，而任何播放器都响 74/76/78
+    // ——整八度；`grace_bend.mid` / `edge/grace_bend_after.mid` 的 7 颗主音各低
+    // 一个全音；`track_leak.mid` 的 ch1 那 7 颗同病。四份素材共 24 颗音、半音差
+    // 合计 78。区间内**有**事件时仍按原口径取平均（滑音 / 揉弦的整体印象），
+    // 只有「保持值」这一种形状走回落，滑音行为一个字节没动。
+    double held = 0.0;
+    long heldTick = -1;
+    for (const auto& pb : data.pitchBends) {
+        if (pb.channel != channel) continue;
+        if (pb.tick >= start) continue;          // tick == start 已在上面的均值里
+        if (pb.tick >= heldTick) {               // 升序表，同 tick 后者覆盖前者
+            heldTick = pb.tick;
+            held = (pb.value - 8192) / 8192.0 * pb.range;
+        }
+    }
+    return held;
 }
 
 int foldBendPitch(int pitch, double off, bool* folded) {

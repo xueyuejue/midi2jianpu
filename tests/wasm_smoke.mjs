@@ -5359,6 +5359,26 @@ for (const [name, want] of [['retrigger', 7], ['sample', 31]]) {
   check(notes135.length > 0 && notes135[0].pitch === 62,
     'WASM 试听的倚音仍是 D4(62)，与三端谱面同高', JSON.stringify(notes135[0] || null));
 }
+// ---- 136. v1.234.0 按住不放的弯音：网页试听与三份产物一起抬到弯后音高 ----
+// 0xE0 是电平不是脉冲：`track_rpn_setup.mid` 把 RPN 设成 ±12 后满弯按下、
+// 之后不再发消息，4 颗音全都按 +12 发声。旧模型只认「音符区间内」的事件，
+// 后 3 颗音的区间里一个事件都没有，于是谱面与试听记 62/64/66 —— 比耳朵低
+// 整整一个八度。
+const heldPath = path.join(FIXTURES, 'track_rpn_setup.mid');
+if (existsSync(heldPath)) {
+  const hb = makeCaller(mod);
+  hb.setMidi(new Uint8Array(readFileSync(heldPath)));
+  hb.setLyrics('');
+  const hbNotes = JSON.parse(hb.call('midi2jianpu_get_notes_json', -1, 1) || '[]');
+  const hbPitch = hbNotes.map((n) => n.pitch);
+  check(hbPitch.length === 4 && hbPitch.join(',') === '72,74,76,78',
+    '保持弯音的 4 颗音都按 +12 记（旧版 72/62/64/66）', hbPitch.join(','));
+  const hbXml = hb.call('midi2jianpu_musicxml', -1, 1) || '';
+  check(hbXml.includes('<step>D</step><octave>5</octave>') &&
+        !hbXml.includes('<octave>4</octave>'),
+    'WASM MusicXML 同样记成第 5 八度，不再低一个八度',
+    (hbXml.match(/<pitch>[\s\S]*?<\/pitch>/g) || []).join(' '));
+}
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

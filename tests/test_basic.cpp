@@ -4062,6 +4062,95 @@ int main() {
             check(html.find("弯音修正后有 1 个音越出 MIDI 音域") != std::string::npos,
                   "HTML 页眉同样报告折回");
         }
+
+        // 9) v1.234.0: 弯音是**电平**不是脉冲。
+        //    一条 0xE0 设定的值一直保持到同通道的下一条消息，所以音头之前
+        //    设定、之后没再动过的弯音，整颗音都按那个值发声。旧实现只在
+        //    「音符区间内」找事件、找不到就返回 0，于是按住不放的弯音在谱面
+        //    上等于没发生：`track_rpn_setup.mid` 的 ±12 满弯按到底，4 颗音里
+        //    后 3 颗谱面记 62/64/66，而任何播放器都响 74/76/78（整八度）。
+        std::cout << "\n测试 按住不放的弯音在谱面上不许当成「没发生」\n";
+        {
+            // 纯算术：区间内无事件 → 回落到音头之前最后一条事件的值。
+            MidiData held;
+            held.pitchBends.push_back({0, 16383, 0, 2.0});      // 满弯 +2 按住
+            check(std::abs(pitchBendOffset(held, 480, 960, 0) - 1.9998) < 0.01,
+                  "音头之前设定的保持值要算进来（旧实现返回 0），实际 " +
+                      std::to_string(pitchBendOffset(held, 480, 960, 0)));
+            check(std::abs(pitchBendOffset(held, 0, 480, 0) - 1.9998) < 0.01,
+                  "事件正好落在音头上仍按均值口径（不是回落）");
+            check(pitchBendOffset(held, 480, 960, 1) == 0.0,
+                  "别的通道的保持值不串台");
+            check(pitchBendOffset(MidiData{}, 0, 480, 0) == 0.0,
+                  "没有弯音事件的文件偏移为 0");
+
+            // 保持值后来被覆盖：重置到中心之后就该是 0。
+            MidiData reset = held;
+            reset.pitchBends.push_back({1000, 8192, 0, 2.0});
+            check(pitchBendOffset(reset, 480, 960, 0) > 1.9,
+                  "覆盖点之前仍按旧的保持值");
+            check(std::abs(pitchBendOffset(reset, 1200, 1680, 0)) < 1e-9,
+                  "重置到中心之后偏移为 0（后来的事件覆盖保持值）");
+
+            // 区间内有事件时口径不变：滑音仍取平均，不是取音头那一下。
+            MidiData slide;
+            slide.pitchBends.push_back({0, 8192, 0, 2.0});
+            slide.pitchBends.push_back({100, 12288, 0, 2.0});   // +1
+            slide.pitchBends.push_back({200, 16383, 0, 2.0});   // +2
+            check(std::abs(pitchBendOffset(slide, 100, 200, 0) - 1.4998) < 0.01,
+                  "区间内有两条事件时取平均（+1 与 +2 平均成 +1.5），实际 " +
+                      std::to_string(pitchBendOffset(slide, 100, 200, 0)));
+
+            // 端到端：RPN ±12 + 满弯按住，后半段的音必须记成弯后的音高。
+            SmfTrack t;
+            rpn(t, 0, 0, 12, -1);
+            t.at(0, ev({0x90, 60, 96}));
+            t.at(440, ev({0x80, 60, 0x40}));
+            t.at(480, ev({0x90, 62, 96}));
+            t.at(920, ev({0x80, 62, 0x40}));
+            t.at(960, ev({0x90, 64, 96}));
+            t.at(1400, ev({0x80, 64, 0x40}));
+            bend(t, 0, 0, 16383);                       // 满弯 +12，之后不再发
+            const auto heldBytes = buildSmf(1, 480, {t});
+            MidiData hd;
+            check(parse(heldBytes, hd), "±12 满弯按住的素材解析成功");
+            check(std::abs(pitchBendOffset(hd, 480, 920, 0) - 11.999) < 0.01,
+                  "第二颗音区间内无事件，仍算到 +12 半音，实际 " +
+                      std::to_string(pitchBendOffset(hd, 480, 920, 0)));
+            const std::string hx = renderMusicXml(hd, estimateKey(hd), nullptr,
+                                                  nullptr, nullptr);
+            check(hx.find("<step>D</step><octave>5</octave>") != std::string::npos &&
+                  hx.find("<step>E</step><octave>5</octave>") != std::string::npos,
+                  "MusicXML 把后两颗音记成 D5/E5（旧版记 D4/E4，低一个八度）");
+            check(hx.find("<octave>4</octave>") == std::string::npos,
+                  "没有一颗音还停在旧八度");
+            const std::string ht = formatJianpu(hd, estimateKey(hd), false);
+            check(ht.find("4 5 6") != std::string::npos &&
+                  ht.find("5,") == std::string::npos,
+                  "文本谱三颗音一起抬到 4 5 6（旧版是 4 5, 6,：只有第一颗被修正）");
+
+            // 同一形状换成 ±2 的一档，还能看出第二层的错：旧版把第一颗音也
+            // 修成 62、与第二颗同音，于是被「同音合并」压成 2 个音符加一个
+            // 休止（`5, - 6,`）；新版三颗音各自成立（`5, 6, 7,`）。
+            SmfTrack t2;
+            rpn(t2, 0, 0, 2, -1);
+            t2.at(0, ev({0x90, 60, 96}));
+            t2.at(440, ev({0x80, 60, 0x40}));
+            t2.at(480, ev({0x90, 62, 96}));
+            t2.at(920, ev({0x80, 62, 0x40}));
+            t2.at(960, ev({0x90, 64, 96}));
+            t2.at(1400, ev({0x80, 64, 0x40}));
+            bend(t2, 0, 0, 16383);
+            const auto held2Bytes = buildSmf(1, 480, {t2});
+            MidiData h2;
+            check(parse(held2Bytes, h2), "±2 满弯按住的素材解析成功");
+            check(std::abs(pitchBendOffset(h2, 480, 920, 0) - 1.9998) < 0.01,
+                  "±2 那一档的保持值同样是 +2");
+            const std::string h2t = formatJianpu(h2, estimateKey(h2), false);
+            check(h2.notes.size() == 3 &&
+                  h2t.find("5, 6, 7,") != std::string::npos,
+                  "三颗音都在、且都比源音高一个全音（旧版 `5, - 6,` 两颗）");
+        }
     }
 
     // ---- running status：系统事件取消、实时消息不改变、省略字节宽容补回 ----
