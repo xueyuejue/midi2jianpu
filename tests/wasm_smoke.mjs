@@ -5433,6 +5433,71 @@ check(x137.includes('<step>D</step><octave>4</octave>') &&
 check(x137.includes('<step>C</step><octave>5</octave>'),
   'WASM MusicXML 弯音那颗音仍是 C5（满弯 +12）',
   (x137.match(/<pitch>[\s\S]*?<\/pitch>/g) || []).join(' '));
+// ---- 138. v1.236.0 CC121 把 Expression 回满：网页端力度记号与显式回满同源 ----
+// MIDI 1.0 / RP-015：CC121 把 CC11 Expression 置 127。漏掉这条复位，
+// CC11=p → CC121 → 弹音的网页谱面仍是 [p]，而显式写 CC11=127 是 [ff]。
+function vlq138(n) {
+  const out = [n & 0x7F];
+  n >>= 7;
+  while (n) { out.unshift((n & 0x7F) | 0x80); n >>= 7; }
+  return out;
+}
+function smf138(mode) {
+  // mode: 0 不复位 / 1 CC121 / 2 显式 CC11=127
+  const reset = mode === 1 ? [0xB0, 0x79, 0x00] :
+                mode === 2 ? [0xB0, 0x0B, 0x7F] : [0xB0, 0x62, 0x00];
+  const evs = [
+    [0, [0xB0, 0x0B, 0x14]],                    // CC11 = 20 (p)
+    [0, [0x90, 0x3C, 0x64]],                    // C4
+    [440, [0x80, 0x3C, 0x00]],
+    [479, reset],
+    [480, [0x90, 0x3E, 0x64]],                  // D4
+    [920, [0x80, 0x3E, 0x00]],
+    [960, [0x90, 0x40, 0x64]],                  // E4
+    [1400, [0x80, 0x40, 0x00]],
+  ];
+  const body = [];
+  let last = 0;
+  for (const [tick, data] of evs) {
+    body.push(...vlq138(tick - last), ...data);
+    last = tick;
+  }
+  body.push(...vlq138(0), 0xFF, 0x2F, 0x00);
+  const head = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6,
+                0, 0, 0, 1, 0x01, 0xE0];
+  const len = body.length;
+  const trk = [0x4D, 0x54, 0x72, 0x6B,
+               (len >>> 24) & 255, (len >>> 16) & 255,
+               (len >>> 8) & 255, len & 255];
+  return new Uint8Array([...head, ...trk, ...body]);
+}
+const cc138 = makeCaller(mod);
+const dyn138 = (mode) => {
+  const bytes = smf138(mode);
+  cc138.setMidi(bytes);
+  cc138.setLyrics('');
+  const x = cc138.call('midi2jianpu_musicxml', -1, 1) || '';
+  const h = cc138.call('midi2jianpu_html', -1, 1) || '';
+  // 数值导出不走 makeCaller.call()（它返回字符串），直接调用。
+  const ptr = mod._malloc(bytes.length);
+  mod.HEAPU8.set(bytes, ptr);
+  const n = mod._midi2jianpu_expression_count(ptr, bytes.length);
+  mod._free(ptr);
+  return { x, h, n };
+};
+const d138cc = dyn138(1), d138ex = dyn138(2), d138none = dyn138(0);
+check(d138cc.x === d138ex.x && d138cc.h === d138ex.h,
+  'WASM CC121 回满与显式 CC11=127 的 MusicXML / HTML 逐字节相同',
+  (d138cc.x.match(/<dynamics>/g) || []).length + '/' +
+  (d138ex.x.match(/<dynamics>/g) || []).length);
+check(d138cc.n === 2 && d138ex.n === 2 && d138none.n === 1,
+  '力度记号计数：CC121 与显式回满都是 2、无复位是 1',
+  `${d138cc.n}/${d138ex.n}/${d138none.n}`);
+check(d138cc.x.includes('<p/>') && d138cc.x.includes('<ff/>') &&
+      d138none.x.includes('<p/>') && !d138none.x.includes('<ff/>'),
+  '复位前 [p]、复位后 [ff]；负向样本不凭空出现 [ff]',
+  (d138cc.x.match(/<dynamics>[\s\S]*?<\/dynamics>/g) || []).join(' '));
+console.log('');
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

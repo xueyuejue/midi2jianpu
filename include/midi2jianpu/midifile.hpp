@@ -194,6 +194,16 @@ struct BendResetPoint {
     int channel;
 };
 
+// CC121（Reset All Controllers）把 CC11 Expression 回满 127 的复位信号。
+// 与 BendResetPoint 同理：它不是一条普通 CC11 电平值，不能无条件并进
+// dynamics——没有写过 CC11 的通道凭空注入 127 会冒出一个不存在的 [ff]。
+// 只有「该通道此前确有 CC11、且此刻不是 127」才在语义阶段注入回满点；
+// CC7 主音量不在 CC121 的复位之列，通道触后在本产品没有读者。
+struct ExpressionResetPoint {
+    long tick;
+    int channel;
+};
+
 // 歌词事件（从 MIDI 0x05 lyric 解析）
 //
 // track 记下事件所在的轨道：format 1 的卡拉 OK 文件通常把歌词放在人声轨上，
@@ -256,6 +266,8 @@ struct MidiData {
     std::vector<KeySigPoint> keySigChanges;    // 0x59 全序列；keySig = 曲首那一个
     std::vector<PitchBendPoint> pitchBends;
     std::vector<BendResetPoint> bendResets;   // CC121 归中（只被保持值回退读）
+    std::vector<ExpressionResetPoint> expressionResets;  // CC121 回满 CC11=127
+    int cc121ExpressionResets = 0;            // 实际注入 dynamics 的回满点数
     // 文件里没有任何 RPN 设定时的兜底范围（半音）。谱面计算一律读
     // PitchBendPoint::range；手动构造 MidiData 时改这个字段仍会作为默认值生效。
     double bendRange = 2.0;

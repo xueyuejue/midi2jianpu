@@ -7877,6 +7877,80 @@ def main():
           "[480,480,74," not in r["html"],
           "试听 JSON 的音高是 72/62/64（旧版 72/74/76）", r["html"][:300])
 
+    group("[191] v1.236.0 CC121 把 Expression 回满：力度记号与显式回满同源")
+    # MIDI 1.0 / RP-015：CC121 把 CC11 Expression 置 127。它是电平型状态，
+    # 漏掉复位会让后面的音仍按旧值记谱：CC11=20 → CC121 → 弹音的产品谱面
+    # 只印 [p]，而显式写 CC11=127 那份印 [ff]。
+    def _vlq191(n):
+        out = [n & 0x7F]
+        n >>= 7
+        while n:
+            out.insert(0, (n & 0x7F) | 0x80)
+            n >>= 7
+        return bytes(out)
+
+    def _expr_reset_mid(mode):
+        # mode: 0 不复位 / 1 CC121 / 2 显式 CC11=127
+        evs = [
+            b"\x00\xb0\x0b\x14",                 # CC11 = 20 (p)
+            b"\x00\x90\x3c\x64",                 # C4
+            _vlq191(440) + b"\x80\x3c\x00",
+            _vlq191(39) + (b"\xb0\x79\x00" if mode == 1 else
+                           b"\xb0\x0b\x7f" if mode == 2 else
+                           b"\xb0\x62\x00"),     # tick 479
+            _vlq191(1) + b"\x90\x3e\x64",         # D4
+            _vlq191(440) + b"\x80\x3e\x00",
+            _vlq191(40) + b"\x90\x40\x64",        # E4
+            _vlq191(440) + b"\x80\x40\x00",
+            b"\x00\xff\x2f\x00",
+        ]
+        body = b"".join(evs)
+        return (b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480)
+                + b"MTrk" + struct.pack(">I", len(body)) + body)
+
+    def _render191(mid, tag):
+        out = {}
+        with tempfile.TemporaryDirectory() as td:
+            paths = {k: os.path.join(td, k + ".out")
+                     for k in ("txt", "html", "xml")}
+            rc, so, se = run(exe, mid, "--key", "C",
+                             "--output", paths["txt"], "--html", paths["html"],
+                             "--musicxml", paths["xml"])
+            check(rc == 0, "%s 三端正常导出" % tag, "%d %s" % (rc, se[-200:]))
+            for k, path in paths.items():
+                out[k] = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        return out
+
+    mid_cc = os.path.join(tmp, "expr_reset_cc121.mid")
+    mid_ex = os.path.join(tmp, "expr_reset_explicit.mid")
+    open(mid_cc, "wb").write(_expr_reset_mid(1))
+    open(mid_ex, "wb").write(_expr_reset_mid(2))
+    rcc = _render191(mid_cc, "CC121 回满")
+    rex = _render191(mid_ex, "显式 CC11=127")
+    check(rcc["txt"] == rex["txt"],
+          "文本谱：CC121 回满与显式 CC11=127 逐字节相同", rcc["txt"][:200])
+    check(rcc["xml"] == rex["xml"],
+          "MusicXML：CC121 回满与显式回满逐字节相同", rcc["xml"][:220])
+    # HTML 的 <title> 是输入文件名，两份样本名不同，归一后比谱面正文。
+    # HTML 的 <title> 与 <h1> 都是输入文件名，两份样本名不同，归一后比谱面正文。
+    def _norm191(h):
+        h = re.sub(r"<title>[^<]*</title>", "<title>x</title>", h)
+        return re.sub(r"<h1>[^<]*</h1>", "<h1>x</h1>", h)
+    html_cc = _norm191(rcc["html"])
+    html_ex = _norm191(rex["html"])
+    check(html_cc == html_ex,
+          "HTML：CC121 回满与显式回满逐字节相同（标题归一）", html_cc[:220])
+    check("[p]" in rcc["txt"] and "[ff]" in rcc["txt"],
+          "复位前 [p]、复位后 [ff]（旧版整份只有 [p]）", rcc["txt"][:200])
+    check("<p/>" in rcc["xml"] and "<ff/>" in rcc["xml"],
+          "MusicXML 两份力度记号都在", rcc["xml"][:220])
+    mid_none = os.path.join(tmp, "expr_reset_none.mid")
+    open(mid_none, "wb").write(_expr_reset_mid(0))
+    rnone = _render191(mid_none, "无复位")
+    check("[ff]" not in rnone["txt"] and "<ff/>" not in rnone["xml"] and
+          rnone["txt"].count("[p]") == 1,
+          "负向：没写 CC121 的样本只有 [p]，不凭空冒出 [ff]", rnone["txt"][:200])
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

@@ -4221,6 +4221,86 @@ int main() {
                   std::abs(pitchBendOffset(md, 480, 920, 1) - 1.9998) < 0.01,
                   "CC121 只归中自己的通道，另一通道的保持弯音不受影响");
         }
+
+        // 11) v1.236.0: CC121 必须把 CC11 Expression 回满 127。
+        // MIDI 1.0 / RP-015：Reset All Controllers 把 Expression 置 127；
+        // 它是电平型状态，漏掉复位会让后面的音仍按旧值记谱：CC11=20
+        // → CC121 → 弹音的产品谱面印 [p]，而真实发声是 ff。
+        {
+            auto exprShape = [&](int mode) {
+                SmfTrack t;
+                t.at(0, ev({0xB0, 11, 20}));                // CC11 = p
+                t.at(0, ev({0x90, 60, 96}));
+                t.at(440, ev({0x80, 60, 0x40}));
+                if (mode == 1) t.at(479, ev({0xB0, 121, 0}));       // 复位
+                else if (mode == 2) t.at(479, ev({0xB0, 11, 127})); // 显式回满
+                t.at(480, ev({0x90, 62, 96}));
+                t.at(920, ev({0x80, 62, 0x40}));
+                t.at(960, ev({0x90, 64, 96}));
+                t.at(1400, ev({0x80, 64, 0x40}));
+                return t;
+            };
+            MidiData plain, byCc, explicitFull;
+            check(parse(buildSmf(1, 480, {exprShape(0)}), plain) &&
+                  parse(buildSmf(1, 480, {exprShape(1)}), byCc) &&
+                  parse(buildSmf(1, 480, {exprShape(2)}), explicitFull),
+                  "CC121 / 显式回满 / 不复位三份素材都解析成功");
+            check(byCc.expressionResets.size() == 1 &&
+                  byCc.expressionResets[0].tick == 479 &&
+                  byCc.expressionResets[0].channel == 0 &&
+                  byCc.cc121ExpressionResets == 1 &&
+                  plain.cc121ExpressionResets == 0,
+                  "解析层把 CC121 单独记成复位信号，只在有 CC11 时注入回满点");
+            check(byCc.dynamics.size() == plain.dynamics.size() + 1 &&
+                  byCc.dynamics.size() == explicitFull.dynamics.size(),
+                  "回满点进力度表：复位样本与显式回满样本点数相同");
+            const auto kCc = estimateKey(byCc);
+            const auto kEx = estimateKey(explicitFull);
+            check(formatJianpu(byCc, kCc, false) ==
+                      formatJianpu(explicitFull, kEx, false) &&
+                  byCc.dynamics.back().value == 127,
+                  "文本谱：CC121 回满与显式 CC11=127 逐字节相同");
+            check(renderMusicXml(byCc, kCc, nullptr, nullptr, nullptr) ==
+                      renderMusicXml(explicitFull, kEx, nullptr, nullptr, nullptr),
+                  "MusicXML：CC121 回满与显式回满逐字节相同");
+            check(renderHtml(byCc, kCc, "t.mid") ==
+                      renderHtml(explicitFull, kEx, "t.mid"),
+                  "HTML 与试听 JSON：CC121 回满与显式回满逐字节相同");
+            const std::string xt = formatJianpu(byCc, kCc, false);
+            check(xt.find("[p]") != std::string::npos &&
+                  xt.find("[ff]") != std::string::npos,
+                  "复位前是 [p]、复位后是 [ff]（旧版整份只有 [p]）");
+            const std::string xm = renderMusicXml(byCc, kCc, nullptr,
+                                                  nullptr, nullptr);
+            check(xm.find("<p/>") != std::string::npos &&
+                  xm.find("<ff/>") != std::string::npos,
+                  "MusicXML 里两份力度记号都在");
+            // 负向：没写过 CC11 的通道，CC121 不该凭空造 [ff]。
+            SmfTrack noExpr;
+            noExpr.at(0, ev({0xB0, 121, 0}));
+            noExpr.at(0, ev({0x90, 60, 96}));
+            noExpr.at(440, ev({0x80, 60, 0x40}));
+            MidiData nd;
+            check(parse(buildSmf(1, 480, {noExpr}), nd) &&
+                  nd.expressionResets.size() == 1 &&
+                  nd.cc121ExpressionResets == 0 && nd.dynamics.empty(),
+                  "无 CC11 的通道：CC121 不注入回满点、不凭空造力度记号");
+            // 通道隔离：ch0 的 CC121 不动 ch1 的 Expression。
+            SmfTrack mix;
+            mix.at(0, ev({0xB0, 11, 20}));
+            mix.at(0, ev({0xB1, 11, 20}));
+            mix.at(0, ev({0x90, 60, 96}));
+            mix.at(440, ev({0x80, 60, 0x40}));
+            mix.at(0, ev({0x91, 62, 96}));
+            mix.at(440, ev({0x81, 62, 0x40}));
+            mix.at(479, ev({0xB0, 121, 0}));
+            MidiData md;
+            check(parse(buildSmf(1, 480, {mix}), md) &&
+                  md.cc121ExpressionResets == 1 &&
+                  ExpressionMap(md).dynamicAt(479, 0) == "ff" &&
+                  ExpressionMap(md).dynamicAt(479, 1) == "p",
+                  "CC121 只回满自己的通道，另一通道的力度保持旧值");
+        }
     }
     // ---- running status：系统事件取消、实时消息不改变、省略字节宽容补回 ----
     {

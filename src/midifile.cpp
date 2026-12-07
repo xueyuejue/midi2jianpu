@@ -205,6 +205,7 @@ static void normalizeFormat2(MidiData& out, bool keepAll) {
     dropOtherChannel(out.dynamics);
     dropOtherChannel(out.pitchBends);
     dropOtherChannel(out.bendResets);
+    dropOtherChannel(out.expressionResets);
     dropOtherChannel(out.bendRanges);
 
     for (auto it = out.trackNames.begin(); it != out.trackNames.end();) {
@@ -302,7 +303,8 @@ static void applyControllerSemantics(MidiData& out,
                                      const std::vector<PedalPoint>& sostenuto,
                                      const std::vector<PedalPoint>& softPedal,
                                      const std::vector<AllNotesOffPoint>& allOff,
-                                     const std::vector<DynPoint>& cc7) {
+                                     const std::vector<DynPoint>& cc7,
+                                     const std::vector<ExpressionResetPoint>& exprResets) {
     out.pedalEvents = (int)pedal.size();
     out.sostenutoEvents = (int)sostenuto.size();
     // 软踏板开关：scale <= 0 视为完全关闭，连事件计数都归零，谱面彻底不体现。
@@ -326,6 +328,35 @@ static void applyControllerSemantics(MidiData& out,
         out.cc7Dynamics++;
     }
     if (out.cc7Dynamics > 0)
+        std::stable_sort(out.dynamics.begin(), out.dynamics.end(),
+                         [](const DynPoint& a, const DynPoint& b) { return a.tick < b.tick; });
+
+    // ---- 1b) CC121 Reset All Controllers：CC11 Expression 回满 127 ----
+    // MIDI 1.0 / RP-015：CC121 把 Expression 置 127（ff），但不动 CC7
+    // 主音量，也不动已存的参数值。Expression 是电平型状态，必须留下
+    // 一条回满点，否则后面的音仍按旧值记谱（取证 expr_cc121：CC11=20
+    // → CC121 → 弹音，谱面印 [p] 而显式 CC11=127 那份印 [ff]）。
+    // 只在「此前该通道确有 CC11 且当前不是 127」时注入：没有 CC11 的
+    // 通道凭空造一条 127 会让 v1.131 那类纯踏板样本冒出不存在的 [ff]。
+    std::vector<ExpressionResetPoint> resets = exprResets;
+    std::stable_sort(resets.begin(), resets.end(),
+                     [](const ExpressionResetPoint& a, const ExpressionResetPoint& b) {
+                         return a.tick < b.tick;
+                     });
+    for (const auto& rs : resets) {
+        if (!liveChannels.count(rs.channel)) continue;
+        bool seen = false;
+        int last = 127;
+        for (const auto& d : out.dynamics) {
+            if (d.channel != rs.channel || d.tick > rs.tick) continue;
+            seen = true;
+            last = d.value;   // 已按 tick 排好，后者覆盖前者
+        }
+        if (!seen || last == 127) continue;
+        out.dynamics.push_back({rs.tick, 127, rs.channel});
+        out.cc121ExpressionResets++;
+    }
+    if (out.cc121ExpressionResets > 0)
         std::stable_sort(out.dynamics.begin(), out.dynamics.end(),
                          [](const DynPoint& a, const DynPoint& b) { return a.tick < b.tick; });
     if (out.notes.empty()) return;
@@ -770,6 +801,7 @@ static int dropStrayEvents(MidiData& out, long cap) {
     dropBeyond(out.timeSigChanges, cap, dropped);
     dropBeyond(out.keySigChanges, cap, dropped);
     dropBeyond(out.pitchBends, cap, dropped);
+    dropBeyond(out.expressionResets, cap, dropped);
     const size_t bendBefore = out.bendRanges.size();
     dropBeyond(out.bendRanges, cap, dropped);
     if (out.bendRanges.size() != bendBefore) {
@@ -1403,6 +1435,9 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
                         // 单独记在复位表：它不是 0xE0，不能进区间均值，
                         // 只在「区间内没有真实弯音」时供保持值回退读取。
                         out.bendResets.push_back({absTick, (int)channel});
+                        // CC121 也把 Expression 回满 127，单独记成复位信号，
+                        // 不直接塞进 dynamics（语义阶段按「此前有无 CC11」决定）。
+                        out.expressionResets.push_back({absTick, (int)channel});
                         pedalEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
                         sostenutoEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
                         softPedalEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
@@ -1686,7 +1721,7 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
     }
     resolveBendRanges(out);
     applyControllerSemantics(out, pedalEvents, sostenutoEvents, softPedalEvents,
-                             allOffEvents, volumeCc7);
+                             allOffEvents, volumeCc7, out.expressionResets);
     applySmpteTimeBase(out);
     out.midiPortCount = (int)portsUsed.size();
     out.midiPortMax = portsUsed.empty() ? 0 : *portsUsed.rbegin();
