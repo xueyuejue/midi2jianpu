@@ -234,29 +234,43 @@ def coverage_errors(stats):
     return out
 
 
-def compare_fixture(exe, mid, stats=None):
-    """返回该 fixture 的违规列表 [(描述, 细节), ...]。"""
+def render_three_ends(exe, mid, extra_args=()):
+    """跑三次 CLI，返回 (文本谱行, HTML 文本, MusicXML 文本)。"""
+    args = list(extra_args)
     with tempfile.TemporaryDirectory() as td:
         t = os.path.join(td, "t.txt")
         h = os.path.join(td, "h.html")
         x = os.path.join(td, "x.xml")
-        subprocess.run([exe, mid, "--output", t], capture_output=True,
+        subprocess.run([exe, mid, "--output", t] + args, capture_output=True,
                        timeout=120, check=True)
-        subprocess.run([exe, mid, "--html", h], capture_output=True,
+        subprocess.run([exe, mid, "--html", h] + args, capture_output=True,
                        timeout=120, check=True)
-        subprocess.run([exe, mid, "--musicxml", x], capture_output=True,
+        subprocess.run([exe, mid, "--musicxml", x] + args, capture_output=True,
                        timeout=120, check=True)
         tl = open(t, encoding="utf-8", errors="replace").read().splitlines()
         hh = open(h, encoding="utf-8", errors="replace").read()
         xx = open(x, encoding="utf-8", errors="replace").read()
+    return tl, hh, xx
 
+
+def compare_fixture(exe, mid, stats=None, extra_args=()):
+    """返回该 fixture 的违规列表 [(描述, 细节), ...]。"""
+    tl, hh, xx = render_three_ends(exe, mid, extra_args)
+    return compare_outputs(os.path.basename(mid), tl, hh, xx, stats)
+
+
+def compare_outputs(name, tl, hh, xx, stats=None):
+    """三端产物的文本 → 违规列表；判据只在这里写一份（调用方只管怎么产出）。
+
+    v1.232.0 从 compare_fixture 拆出：随机小曲守卫要拿**同一套判据**去核
+    「不是 fixture 的素材」，判据若各写一份必然漂（#21）。
+    """
     tt = text_tracks(tl)
     xp = xml_parts(xx)
     ht = html_tracks(hh)
     tnm = text_nominal(tl)
     xnm = xml_nominal(xx)
     hnm = html_global_meter(hh)
-    name = os.path.basename(mid)
     bad = []
 
     # 1) 文本谱 vs HTML：轨数

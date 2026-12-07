@@ -13862,6 +13862,104 @@ int main() {
                   std::to_string(rMark.approxGrid.size()));
     }
 
+    std::cout << "\n测试 v1.232.0：写不出休止符的空档（记谱极限，不是谱面错）\n";
+    {
+        auto addQ = [](MidiData& d, long s, long dur, int p) {
+            NoteEvent n;
+            n.startTicks = s; n.durationTicks = dur; n.pitch = p;
+            n.track = 0; n.channel = 0;
+            d.notes.push_back(n);
+        };
+        // 三小节 4/4 单声部。第 2 小节 60 tick（1/8 拍）才进来——不足半拍
+        // 的空档一律不记休止符，那 60 tick 既没有音也没有休止符，这一小节
+        // 必然短一截。旧版对**三连音小节**整类不给近似豁免（理由本来没错：
+        // 3(...) 的音头就在 1/3 拍网格上），于是「人性化音头 + 三连音」的
+        // 合法 MIDI 被判不守恒、退出码 5，谱面一个字都没写错（v1.232 随机
+        // 小曲守卫实测：24 份里 6 份）。
+        //
+        // 刻意做成**单声部**（monophonic）：第 2 小节里若再有叠音，
+        // splitVoices 会把这条轨拆成「· 声部k」两条谱行，小标题写的 N
+        // 对不上整轨，整行退化为「未核」——那样测的就不是这一桶了。
+        MidiData hd;
+        hd.division = 480;
+        hd.timeSig = TimeSignature{4, 2, true};
+        for (int i = 0; i < 4; i++) addQ(hd, (long)i * 480, 480, 60 + i * 2);
+        addQ(hd, 1980, 160, 67);             // 第 2 小节晚进 60 tick + 三连音组
+        addQ(hd, 2140, 160, 69);
+        addQ(hd, 2300, 160, 71);
+        addQ(hd, 2460, 480, 72);
+        addQ(hd, 2940, 480, 74);
+        addQ(hd, 3420, 420, 76);             // 末音 420 tick（表外）→ 印 0.75 拍
+        for (int i = 0; i < 4; i++) addQ(hd, 3840 + (long)i * 480, 480, 77 + i * 2);
+
+        // 谱面一律取**真实 writer 输出**，不手写：手写谱面里 `(N 音符)` 的音
+        // 数、小节数只要有一处与 RowSpan 对不上，整行就退化为「未核」，
+        // 而这个桶要的恰好是「核过且逐 tick 对上账」——手写的代价是测试以
+        // 「什么都没测到」的形式失败（.probe/v1232/probe_hole_text.py 取的
+        // 就是下面这份谱：`[Lead] (14 音符)` / 三行 / 每行一小节）。
+        const std::string hole = formatJianpu(hd, estimateKey(hd));
+        const TextVerifyReport rh = verifyTextScore(hole, hd, false);
+        check(rh.ok() && rh.issues.empty(),
+              "缺口与期望偏差对上账时不判缺陷（issues=" +
+                  std::to_string(rh.issues.size()) + "）");
+        check(rh.approxHole.size() == 1,
+              "该小节进「记谱极限」桶（实际 approxHole=" +
+                  std::to_string(rh.approxHole.size()) + " approxGrid=" +
+                  std::to_string(rh.approxGrid.size()) + "）");
+        const std::string hrep = formatTextVerifyReport(rh, "hole.mid");
+        check(hrep.find("印不出来的空档") != std::string::npos,
+              "报告写明成因（印不出来的空档），实际: " + hrep);
+        check(hrep.find("每小节拍数守恒") == std::string::npos,
+              "不把「只能近似」说成「守恒」，实际: " + hrep);
+
+        // 反向：这一桶要求**逐 tick 相等**，不是「差多少都给过」。把第 2
+        // 小节的最后一列从谱面上抹掉（真的少印一拍），必须回到 issues。
+        // 删的是「最后一个空白分隔的 token」，不认它的具体字形——pitch 与
+        // 调号由 estimateKey 决定，写死 token 等于把测试钉在调性上。
+        std::string wrong = hole;
+        size_t bar2 = wrong.find('|');                  // 第 1 条小节线
+        bar2 = wrong.find('|', bar2 + 1);               // 第 2 条
+        size_t tokEnd = bar2;
+        while (tokEnd > 0 && wrong[tokEnd - 1] == ' ') tokEnd--;
+        size_t tokBeg = tokEnd;
+        while (tokBeg > 0 && wrong[tokBeg - 1] != ' ') tokBeg--;
+        wrong.erase(tokBeg, tokEnd - tokBeg);
+        const TextVerifyReport rw = verifyTextScore(wrong, hd, false);
+        check(!rw.ok() && rw.approxHole.empty(),
+              "缺口超过期望偏差时仍报缺陷（issues=" +
+                  std::to_string(rw.issues.size()) + " approxHole=" +
+                  std::to_string(rw.approxHole.size()) + "）");
+
+        // 同一桶的另一个方向：档位表里没有的音长会**向上**取整，于是同一
+        // 小节反过来「印多了」。3/4 里一条 20 tick 的跨小节尾巴印成 `-%%`
+        // （0.125 拍）、220 tick 收成 `4_`（0.5 拍），合计多 0.125 拍，而
+        // 模型算出的期望偏差也正好是 -0.125 拍——「模型早就说明会这样印」，
+        // 不是分叉（.probe/v1232/probe_over_text.py 与随机小曲守卫 p010
+        // 实测同一形状）。v1.225.0 那条「印多了必报」不受影响：它说的是
+        // 「模型说少印、谱面却多印」，靠 sameDir 判两边的符号。
+        MidiData ho;
+        ho.division = 480;
+        ho.timeSig = TimeSignature{3, 2, true};
+        for (int i = 0; i < 3; i++) addQ(ho, (long)i * 480, 480, 62 + i * 2);
+        addQ(ho, 1440, 480, 67);
+        addQ(ho, 1920, 480, 69);
+        addQ(ho, 2400, 500, 71);             // 尾巴伸进第 3 小节 20 tick
+        addQ(ho, 2900, 480, 72);
+        addQ(ho, 3380, 120, 74);
+        for (int i = 0; i < 3; i++)          // 三连音组 1 拍
+            addQ(ho, 3500 + (long)i * 160, 160, 76 + i);
+        addQ(ho, 3980, 120, 81);
+        addQ(ho, 4100, 220, 83);             // 表外时值 → 印 0.5 拍
+        for (int i = 0; i < 3; i++) addQ(ho, 4320 + (long)i * 480, 480, 60 + i);
+        const std::string over = formatJianpu(ho, estimateKey(ho));
+        const TextVerifyReport ro = verifyTextScore(over, ho, false);
+        check(ro.ok() && ro.approxHole.size() == 1,
+              "印多了但期望偏差也是正的，仍进「记谱极限」桶（issues=" +
+                  std::to_string(ro.issues.size()) + " approxHole=" +
+                  std::to_string(ro.approxHole.size()) + " 谱面: " + over +
+                  "）");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

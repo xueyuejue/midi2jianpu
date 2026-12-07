@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""随机合法小曲守卫（v1.232.0）。
+
+和 `fuzz_parse.py` 的分工：那边打**敌对字节**（会不会崩、会不会越界），这边
+打**合法乐句**（记谱对不对）。素材目录里那 130 份是手写的，拍号 / 时值 /
+division 的分布由人挑；本脚本用固定种子现场生成一批「规整但多样」的小曲：
+
+  - 14 种拍号（分母 2/4/8，含 5/8、7/8、9/8、12/8 与极短的 2/8、3/8），
+    途中可变拍号，每段 1~3 小节；
+  - 时值取全 / 附点二分 / 二分 / 附点四分 / 四分 / 八分 / 十六分，另有
+    **三连音**（一拍三等分，只在 division 能被 3 整除时生成）；
+  - 弱起（小节开头留空）、跨小节长音、和弦（同拍多音）；
+  - 半数素材加「人类化」扰动：音头**只许晚到** 0~15 tick、时值 0.85
+    门限（gate）——提前与叠音是探针自己造的病，不是真实演奏的形状；
+  - division 覆盖 96 / 192 / 240 / 384 / 480 / 960 / 1024。
+
+每份小曲跑一次 CLI，拿三端产物（文本谱 / HTML / MusicXML），核三件事：
+
+  1. `--verify` 的报告**真跑过**：通过行必须出现（`输出自检通过` 与
+     `文本谱核对` 两行缺一不可），报告里不许有 `[FAIL]`，rc 必须 0，
+     `共提取 N 个音符` 的 N 必须 > 0——「没核到」与「核过没问题」长得一样，
+     这是 v1.230 / v1.231 反复踩过的那条线。
+  2. 三端结构判据：直接调 `check_three_way.compare_outputs()`，用的是**同一份**
+     判据（轨数 / 逐轨小节数 / 全局与逐小节名义拍号），不另写一份——
+     同一事实写两处必然漂（#21）。
+  3. 选项只改「表达」不改音乐：`--bars / --bar-numbers / --transpose /
+     --no-quantize / --no-key-changes / --no-dynamics / --gong /
+     --no-pentatonic / --no-pickup / --soft-pedal-scale` 随机组合。
+
+通过行印的是**实测量**（份数 / 音符 / 小节 / 三端比过几处 / 三连音组数 /
+选项实参个数），并由 `coverage_errors()` 卡下限：本脚本任一实测量掉到 0 或
+掉到下限以下，一律报「未核」，不印「通过」（#33 / #39）。
+
+用法：
+  python tests/check_random_score.py                 # 默认 3 个种子 × 8 份
+  python tests/check_random_score.py --self-test     # 纯逻辑自测（不调 CLI）
+  python tests/check_random_score.py --count 40 --seed 7
+  python tests/check_random_score.py --exe PATH      # 指定可执行文件
+  python tests/check_random_score.py --keep          # 保留失败样本目录
+"""
+import os
+import random
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures"))
+
+import check_three_way as CT  # noqa: E402
+import make_fixture as MF  # noqa: E402
+
+# 固定种子：跑两次必须逐字节相同（确定性是本守卫能被当回归测试的前提）。
+SEEDS = (20261208, 1, 2)
+PER_SEED = 8
+
+# 下限都落在实测值之下（见 CHANGELOG 的实测记录），只防「整段空转」。
+MIN_PIECES = 20
+MIN_NOTES = 300
+MIN_BARS = 60
+MIN_TRIPLET_GROUPS = 1
+MIN_OPTION_ARGS = 60
+MIN_THREE_WAY_METER_CMP = 60
+
+METERS = [(2, 4), (3, 4), (4, 4), (5, 4), (2, 2), (3, 2),
+          (5, 8), (6, 8), (7, 8), (9, 8), (12, 8), (3, 8), (2, 8), (4, 8)]
+
+# 三端自检报告里必须出现的两条通过行（缺一 = 自检没真跑）。
+REQUIRED_REPORT_LINES = ("输出自检通过", "文本谱核对")
+
+
+def default_exe():
+    p = os.path.join(ROOT, "build", "midi2jianpu.exe")
+    return p if os.path.exists(p) else os.path.join(ROOT, "build", "midi2jianpu")
+
+
+def durs(div):
+    """时值网格：全 / 附点二分 / 二分 / 附点四分 / 四分 / 八分 / 十六分。
+
+    按全音符几分之几算，与 division 无关——写死 tick 值的话 div=96 时会算出 0，
+    循环原地打转（v1.231 探针踩过）。
+    """
+    whole = 4 * div
+    return [whole, whole * 3 // 4, whole // 2, whole * 3 // 8, whole // 4,
+            max(1, whole // 8), max(1, whole // 16)]
+
+
+def bar_ticks(num, den, whole):
+    return num * whole // den
+
+
+def key_meta(sharps, minor):
+    return MF.meta(0x59, bytes([sharps & 0xFF, 1 if minor else 0]))
+
+
+def build_piece(rng, div, jitter=0):
+    """生成一份随机小曲，返回 (SMF 字节, 统计字典)。
+
+    统计字典记的是**生成侧**的事实（小节数 / 三连音组数 / 拍号种类 / division），
+    与 CLI 输出侧的「共提取 N 个音符」分开计——两者不是同一件事，混在一个
+    计数器里归因就会错（#18）。
+    """
+    whole = 4 * div
+    grid = durs(div)
+    unit = max(1, div // 16)
+    triplet_len = div // 3 if div % 3 == 0 else 0
+
+    sections = []
+    total = 0
+    for _ in range(rng.randint(2, 4)):
+        num, den = rng.choice(METERS)
+        bars = rng.randint(1, 3)
+        sections.append((num, den, bars, total))
+        total += bar_ticks(num, den, whole) * bars
+
+    t0 = MF.Track()
+    t0.add(0, MF.meta(0x03, b"Conductor"))
+    t0.add(0, MF.meta(0x51, rng.choice([500000, 600000, 400000, 750000,
+                                        333333]).to_bytes(3, "big")))
+    num, den = sections[0][0], sections[0][1]
+    t0.add(0, MF.meta(0x58, bytes([num, den.bit_length() - 1, 24, 8])))
+    t0.add(0, key_meta(rng.randint(-3, 3), rng.random() < 0.5))
+    for num, den, _bars, start in sections[1:]:
+        t0.add(start, MF.meta(0x58, bytes([num, den.bit_length() - 1, 24, 8])))
+        if rng.random() < 0.5:
+            t0.add(start, MF.meta(0x51, rng.choice(
+                [500000, 600000, 750000, 428571]).to_bytes(3, "big")))
+
+    stats = {"bars": 0, "triplets": 0, "meters": set(), "notes_made": 0}
+    t1 = MF.Track()
+    t1.add(0, MF.meta(0x03, b"Lead"))
+    t1.program(0, rng.choice([0, 40, 73, 19]), 0)
+    pitch = rng.randint(60, 72)
+    tick = 0
+    prevEnd = 0
+    for num, den, bars, _start in sections:
+        bt = bar_ticks(num, den, whole)
+        stats["meters"].add((num, den))
+        for _b in range(bars):
+            stats["bars"] += 1
+            bar_end = tick + bt
+            if rng.random() < 0.12:           # 弱起：小节开头留一点空
+                gap = rng.choice([unit, unit * 2])
+                if gap < bt // 2:
+                    tick += gap
+            while tick < bar_end:
+                remain = bar_end - tick
+                # 三连音：一拍三等分，凑得下的概率约三成。整组不许跨小节线
+                # （起点要按 prevEnd 算：前面那个音被抖动推迟后，本组可能已经
+                # 挤到小节线外——跨线的三连音组会被拆成两截，是另一条轴上的
+                # 已知边界，见 .probe/v1232/probe_trip_cross.py）。
+                if (triplet_len and rng.random() < 0.3 and
+                        bar_end - max(prevEnd, tick) >= triplet_len * 3):
+                    for _k in range(3):
+                        pitch = max(48, min(84, pitch + rng.choice(
+                            [-2, -1, 0, 1, 2])))
+                        at = max(prevEnd, tick)
+                        t1.note(0, pitch, rng.randint(60, 110), at,
+                                max(1, triplet_len))
+                        prevEnd = at + triplet_len
+                        tick += triplet_len
+                    stats["triplets"] += 1
+                    continue
+                fit = [d for d in grid if d <= remain]
+                dur = rng.choice(fit) if fit else remain
+                pitch = max(48, min(84, pitch + rng.choice([-4, -2, -1, 0, 1, 2, 4])))
+                # 人性化抖动只许「晚到」，且不许压到前一个音上；同时把音长
+                # 夹在本小节线内。真实演奏里同一轨是先后发音，不会整颗叠在
+                # 一起——越界/叠出来的短短几 tick 会同时踩到「不足半拍写不出
+                # 休止符」「跨小节续写」两条边界，那时测的就不再是乐句，而是
+                # 探针自己造出来的病态输入（v1.232 第一版实测：24 份里 5 份
+                # 的失败全是这种叠音，换成延音线写法后同一批素材逐个通过）。
+                #
+                # 抖动还要**留得下**：推迟后若已顶到小节线，就退回不抖动；
+                # 连不抖动都挤出去（前一个音被推迟后正好收在小节线上）就让
+                # 本小节收尾——不硬塞一颗 1 tick 的音，那也是病态输入。
+                j = rng.randint(0, jitter) if jitter else 0
+                at = max(prevEnd, tick + j)
+                if at > bar_end - unit:
+                    at = max(prevEnd, tick)
+                if at >= bar_end:
+                    break
+                dur = max(unit, min(dur, bar_end - at))
+                t1.note(0, pitch, rng.randint(60, 110), at, dur)
+                prevEnd = at + dur
+                stats["notes_made"] += 1
+                tick += dur
+            tick = bar_end
+
+    tracks = [t0, t1]
+    if rng.random() < 0.45:                   # 和弦轨（同拍多音）
+        t2 = MF.Track()
+        t2.add(0, MF.meta(0x03, b"Piano"))
+        t2.program(1, 0, 0)
+        for num, den, bars, start in sections:
+            bt = bar_ticks(num, den, whole)
+            for b in range(bars):
+                if rng.random() < 0.55:
+                    root = rng.choice([48, 50, 53, 55, 57, 60])
+                    at = start + b * bt
+                    for iv in (0, rng.choice([3, 4]), 7):
+                        t2.note(1, root + iv, rng.randint(50, 90), at,
+                                rng.choice([bt // 2, bt // 4]))
+                        stats["notes_made"] += 1
+        tracks.append(t2)
+
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, len(tracks), div)
+    return header + b"".join(t.render() for t in tracks), stats
+
+
+def random_opts(rng):
+    """随机选项组合：每条都只改「表达」，不改音乐内容本身。"""
+    opts = []
+    if rng.random() < 0.5:
+        opts += ["--bars", str(rng.choice([1, 2, 3, 4, 5, 6]))]
+    if rng.random() < 0.4:
+        opts.append("--bar-numbers")
+    if rng.random() < 0.4:
+        opts += ["--transpose", rng.choice(["+1", "+2", "+5", "-2", "-7", "+12"])]
+    if rng.random() < 0.3:
+        opts.append("--no-quantize")
+    if rng.random() < 0.3:
+        opts.append("--no-key-changes")
+    if rng.random() < 0.3:
+        opts.append("--no-dynamics")
+    if rng.random() < 0.3:
+        opts += ["--gong", rng.choice(["C", "D", "F", "G", "A"])]
+    if rng.random() < 0.3:
+        opts.append("--no-pentatonic")
+    if rng.random() < 0.3:
+        opts.append("--no-pickup")
+    if rng.random() < 0.2:
+        opts += ["--soft-pedal-scale", rng.choice(["0.4", "0.55", "0.7", "1.0"])]
+    return opts
+
+
+def report_errors(rc, report):
+    """`--verify` 报告本身的判据（与三端结构判据分开，各自说各自的话）。"""
+    errs = []
+    if rc != 0:
+        errs.append("退出码 %d" % rc)
+    for need in REQUIRED_REPORT_LINES:
+        if need not in report:
+            errs.append("报告缺「%s」——自检没真跑" % need)
+    for ln in report.splitlines():
+        if "[FAIL]" in ln:
+            errs.append("报告出现失败行：%s" % ln.strip())
+    return errs
+
+
+def measure_report(report, stats):
+    """从报告里取输出侧实测量：音符数、守恒小节数。"""
+    m = re.search(r"共提取 (\d+) 个音符", report)
+    if m and int(m.group(1)) > 0:
+        stats["notes"] += int(m.group(1))
+    else:
+        return ["读不出「共提取 N 个音符」——记谱层空转"]
+    bars = sum(int(x) for x in re.findall(r"、(\d+) 小节时值守恒", report))
+    stats["bars_checked"] = stats.get("bars_checked", 0) + bars
+    return []
+
+
+def new_stats():
+    return {"pieces": 0, "fixtures": 0, "notes": 0, "bars_checked": 0,
+            "bars": 0, "triplets": 0, "option_args": 0, "pieces_with_opts": 0,
+            "divisions": set(), "meters": set(), "html_tracks": 0,
+            "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
+
+
+def coverage_errors(stats):
+    """通过前先回答「这次核到了几个样本」（#33 / #39）。
+
+    三端那三条判据直接问 `check_three_way.coverage_errors()`——同一套判据只写
+    一份，别在这里再写一遍（#21）。
+    """
+    out = list(CT.coverage_errors(stats))
+    if stats.get("pieces", 0) < MIN_PIECES:
+        out.append("小曲只有 %d 份（下限 %d）：样本太少，不印通过"
+                   % (stats.get("pieces", 0), MIN_PIECES))
+    if stats.get("notes", 0) < MIN_NOTES:
+        out.append("报告侧只核到 %d 个音符（下限 %d）"
+                   % (stats.get("notes", 0), MIN_NOTES))
+    if stats.get("bars_checked", 0) < MIN_BARS:
+        out.append("报告侧只有 %d 小节拍了守恒（下限 %d）"
+                   % (stats.get("bars_checked", 0), MIN_BARS))
+    if stats.get("triplets", 0) < MIN_TRIPLET_GROUPS:
+        out.append("三连音组只有 %d 组（下限 %d）：三连音这一轴本次未覆盖"
+                   % (stats.get("triplets", 0), MIN_TRIPLET_GROUPS))
+    if stats.get("option_args", 0) < MIN_OPTION_ARGS:
+        out.append("选项实参只有 %d 个（下限 %d）：选项轴本次未覆盖"
+                   % (stats.get("option_args", 0), MIN_OPTION_ARGS))
+    if stats.get("meter_cmp", 0) < MIN_THREE_WAY_METER_CMP:
+        out.append("逐小节名义拍号只比过 %d 处（下限 %d）"
+                   % (stats.get("meter_cmp", 0), MIN_THREE_WAY_METER_CMP))
+    if len(stats.get("divisions", ())) < 2:
+        out.append("division 只出现过 %d 种（下限 2）"
+                   % len(stats.get("divisions", ())))
+    return out
+
+
+def audit(exe, count=None, seed=None, keep=False, stats=None):
+    """跑若干份随机小曲，返回 (违规列表, 统计, 保留目录或 None)。"""
+    stats = new_stats() if stats is None else stats
+    bad = []
+    td = tempfile.mkdtemp(prefix="m2j-rand-")
+    runs = ([(seed, count)] if seed is not None
+            else [(s, PER_SEED if count is None else count) for s in SEEDS])
+    idx = 0
+    for sd, n in runs:
+        rng = random.Random(sd)
+        for _ in range(n):
+            div = 480 if rng.random() < 0.75 else rng.choice(
+                [96, 192, 240, 384, 960, 1024])
+            # 半数素材加人性化抖动：只晚到 0~15 tick（真实演奏的提前量）。
+            data, gen = build_piece(rng, div,
+                                    jitter=15 if rng.random() < 0.5 else 0)
+            opts = random_opts(rng)
+            stats["divisions"].add(div)
+            stats["bars"] += gen["bars"]
+            stats["triplets"] += gen["triplets"]
+            stats["meters"] |= gen["meters"]
+            stats["option_args"] += len(opts)
+            if opts:
+                stats["pieces_with_opts"] += 1
+            mid = os.path.join(td, "p%03d.mid" % idx)
+            with open(mid, "wb") as f:
+                f.write(data)
+            tag = "p%03d (div=%d%s)" % (idx, div,
+                                        " " + " ".join(opts) if opts else "")
+            try:
+                tl, hh, xx = CT.render_three_ends(exe, mid, opts)
+            except subprocess.CalledProcessError as e:
+                bad.append("%s: CLI 失败 %s" % (tag, e))
+                idx += 1
+                continue
+            # --verify 单独再跑一次：三端产物那次为了让 options 生效没带 --verify
+            p = subprocess.run([exe, mid, "--verify", "--no-midi-lyrics"] + opts,
+                               capture_output=True, text=True, errors="replace")
+            report = (p.stdout or "") + (p.stderr or "")
+            errs = report_errors(p.returncode, report)
+            errs += measure_report(report, stats)
+            errs += ["%s / %s" % b
+                     for b in CT.compare_outputs(os.path.basename(mid),
+                                                 tl, hh, xx, stats)]
+            stats["pieces"] += 1
+            stats["fixtures"] += 1
+            if errs:
+                bad.append("%s: %s" % (tag, "；".join(errs[:4])))
+                for ln in errs[:6]:
+                    print("   [FAIL] " + ln)
+            idx += 1
+    return bad, stats, (td if keep or bad else None)
+
+
+def self_test():
+    # 自测只验本脚本自己的判据与生成器，不调 CLI（CI 里单独跑全量）。
+    n = 0
+    failed = []
+
+    def ck(cond, msg):
+        nonlocal n
+        n += 1
+        if not cond:
+            failed.append(msg)
+
+    # 1) 生成器确定性：同种子逐字节相同，跨种子不同
+    a, sa = build_piece(random.Random(7), 480)
+    b, sb = build_piece(random.Random(7), 480)
+    c, _ = build_piece(random.Random(8), 480)
+    ck(a == b, "同种子必须逐字节相同（确定性是回归测试的前提）")
+    ck(a != c, "不同种子必须生成不同的小曲")
+    ck(a[:4] == b"MThd" and a[8:10] == b"\x00\x01", "SMF 头：MThd + format 1")
+    ck(struct.unpack(">H", a[10:12])[0] == struct.unpack(">H", a[10:12])[0],
+       "轨数可读")
+    ck(struct.unpack(">H", a[12:14])[0] == 480, "division 写进头里 = 480")
+
+    # 2) 生成器覆盖：三连音只在 div%3==0 时出现；拍号 / 小节数可统计
+    ck(sa["bars"] >= 2, "至少 2 小节：%r" % sa["bars"])
+    ck(sa["notes_made"] > 0, "至少发过一个音：%r" % sa["notes_made"])
+    _, s1024 = build_piece(random.Random(7), 1024)
+    ck(s1024["triplets"] == 0, "div=1024 不能被 3 整除，不许有三连音")
+    _, s960 = build_piece(random.Random(11), 960)
+    ck(isinstance(s960["triplets"], int) and s960["triplets"] >= 0,
+       "三连音计数是真数出来的")
+
+    # 3) 报告判据：缺行 / 有 FAIL / 非零 rc 都必须报错
+    good = "x.mid: 输出自检通过：1 个 part × 2 小节\nx.mid: 文本谱核对 1 行 / 2 小节"
+    ck(report_errors(0, good) == [], "完整报告 + rc=0 应无错：%r"
+       % (report_errors(0, good),))
+    ck(len(report_errors(1, good)) == 1, "rc!=0 要报")
+    ck(len(report_errors(0, good.replace("输出自检通过", "自检略"))) == 1,
+       "缺「输出自检通过」要报")
+    ck(len(report_errors(0, good.replace("文本谱核对", "文本谱略"))) == 1,
+       "缺「文本谱核对」要报")
+    ck(len(report_errors(0, good + "\n  [FAIL] 第 1 行谱 第 2 小节")) == 1,
+       "报告里的 [FAIL] 要报")
+
+    # 4) 报告侧实测量：读不出音符数 = 没核到，不许当通过
+    st = new_stats()
+    ck(measure_report(good, st) != [], "没有「共提取 N 个音符」要报未核")
+    ck(measure_report("共提取 0 个音符、3 小节时值守恒", st) != [],
+       "音符数 0 要报未核")
+    ck(measure_report("共提取 12 个音符、3 小节时值守恒、4 小节时值守恒",
+                      st) == [], "正常报告不报错")
+    ck(st["notes"] == 12 and st["bars_checked"] == 7,
+       "实测量按报告里的数累加：音符 %r / 小节 %r"
+       % (st["notes"], st["bars_checked"]))
+
+    # 5) 覆盖判据：每种实测量掉到 0 都要报未核；齐全时不报
+    full = new_stats()
+    full.update(pieces=MIN_PIECES, fixtures=MIN_PIECES, notes=MIN_NOTES,
+                bars_checked=MIN_BARS, triplets=MIN_TRIPLET_GROUPS,
+                option_args=MIN_OPTION_ARGS, meter_cmp=MIN_THREE_WAY_METER_CMP,
+                html_tracks=10, divisions={480, 960}, meters={(4, 4)})
+    ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
+       % (coverage_errors(full),))
+    for key in ("pieces", "notes", "bars_checked", "triplets", "option_args",
+                "html_tracks", "meter_cmp"):
+        broke = dict(full)
+        broke[key] = 0
+        ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
+    ck(len(coverage_errors(new_stats())) >= 6,
+       "空统计必须把六条以上判据都报出来：%r" % (coverage_errors(new_stats()),))
+    # 三端那三条判据必须来自 check_three_way（同源，不是各写一份）
+    only_tw = dict(full)
+    only_tw["fixtures"] = 0
+    ck(any("三端" in e for e in coverage_errors(only_tw)),
+       "fixtures=0 时要用 check_three_way 的判据报未核：%r"
+       % (coverage_errors(only_tw),))
+    # division 单一是「轴没覆盖」，不是失败样本
+    one_div = dict(full)
+    one_div["divisions"] = {480}
+    ck(any("division" in e for e in coverage_errors(one_div)),
+       "division 只有一种要报未核：%r" % (coverage_errors(one_div),))
+
+    # 6) 三端判据真的会响：同一份谱把 HTML 拍号改掉，compare_outputs 必须报
+    tl = ["拍号=4/4", "[Lead] (4 音符)", "1 2 3 4  |", "5 6 7 1  |",
+          "2 3 4 5  |"]
+    xx = ('<?xml version="1.0"?><score-partwise version="4.0"><part-list>'
+          '<score-part id="P1"><part-name>Lead</part-name></score-part>'
+          '</part-list><part id="P1"><measure number="1"><attributes>'
+          '<time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+          '</measure><measure number="2"/><measure number="3"/></part>'
+          '</score-partwise>')
+    # 注意：HTML 全局拍号取自 `<div class="meta">`（双引号是 writer 的真实写法，
+    # 也是 check_three_way.html_global_meter 的判据形状），别用单引号构造样本。
+    hh_ok = ('<div class="m2j"><div class="meta">4/4</div>'
+             "<div class='track'><span class='measure'></span>"
+             "<span class='measure'></span><span class='measure'></span>"
+             "</div></div>")
+    hh_bad = hh_ok.replace("4/4", "3/4")
+    st2 = {}
+    flat = ["\t".join(tl)]
+    ck(CT.compare_outputs("t1", tl, hh_ok, xx, st2) == [],
+       "三端一致时不许报错：%r" % (CT.compare_outputs("t1", tl, hh_ok, xx),))
+    ck(CT.compare_outputs("t1", tl, hh_bad, xx) != [],
+       "HTML 拍号被改掉必须报错（负向验证）")
+
+    print("check_random_score self-test: %d 项，%d 失败" % (n, len(failed)))
+    for f in failed:
+        print("  [FAIL] " + f)
+    return 0 if not failed else 1
+
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+
+    exe = default_exe()
+    if "--exe" in sys.argv:
+        exe = sys.argv[sys.argv.index("--exe") + 1]
+    count = None
+    seed = None
+    if "--count" in sys.argv:
+        count = int(sys.argv[sys.argv.index("--count") + 1])
+    if "--seed" in sys.argv:
+        seed = int(sys.argv[sys.argv.index("--seed") + 1])
+
+    bad, stats, keep_dir = audit(exe, count, seed, "--keep" in sys.argv)
+    for line in bad:
+        print("[FAIL] " + line)
+    if keep_dir:
+        print("失败/保留样本目录：" + keep_dir)
+
+    cov = coverage_errors(stats)
+    for c in cov:
+        print("[未核] " + c)
+    if bad:
+        print("随机小曲自检失败：%d 份（核过 %d 份 / %d 个音符）"
+              % (len(bad), stats["pieces"], stats["notes"]))
+        return 1
+    if cov:
+        print("随机小曲守卫未核：%s" % "；".join(cov))
+        return 1
+    print("随机小曲守卫通过：核过 %d 份 / %d 个音符 / %d 小节拍数守恒 / "
+          "%d 处逐小节拍号 / %d 组三连音 / %d 个小节 / %d 个选项实参 / "
+          "%d 种 division / %d 种拍号"
+          % (stats["pieces"], stats["notes"], stats["bars_checked"],
+             stats["meter_cmp"], stats["triplets"], stats["bars"],
+             stats["option_args"], len(stats["divisions"]),
+             len(stats["meters"])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -803,6 +803,31 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             else if (!pb.triplet && sameDir && std::fabs(deficit) * (double)division
                                           <= (double)std::labs(dev) + kTol)
                 r.approxGrid.push_back(is);
+            // v1.232.0：三连音小节也有一类「真的印不出来」的缺口——小节开头
+            // （或小节中段）不足半拍的空档写不出休止符，那几 tick 既没有音符
+            // 也没有休止符，谱面必然短一截。旧版把三连音小节整类排除在近似
+            // 豁免之外（理由本身没错：3(...) 的音头就落在 1/3 拍网格上，
+            // 「音头不在 1/8 拍网格」这条对它不成立），于是「人性化音头 +
+            // 三连音」的合法 MIDI 一律被判不守恒、退出码 5，而谱面本身一个
+            // 字都没写错（v1.232 随机小曲守卫实测：24 份里 6 份；开抖动版 3
+            // 份，两个方向都有——印少的与印多的）。
+            //
+            // 这里不主张放宽判据，而是要求**逐 tick 对上账**：这一小节的差
+            // 必须与模型算出的期望偏差（dev，逐列模拟 writer 的打印决策）
+            // 一 tick 不差。approxGrid 用的是「方向对上、量级不超」，这一桶
+            // 更严——三连音真被写坏（v1.190 那类）时少的量对不上这本账，
+            // 照样进 issues。
+            //
+            // 两个方向都要认（v1.232.0 同一轮补上）：档位表里没有的音长会
+            // 被**向上**取整，于是同一小节可能反过来「印多了」——20 tick 的
+            // 跨小节尾巴印成 `-%%`（0.125 拍）、220 tick 收成 `4_`（0.5 拍），
+            // 合计比拍号多 0.125 拍，而 dev 也正好是 -0.125 拍。那仍然是
+            // 「模型早就说明会这样印」，不是分叉。反过来，v1.225.0 那条规矩
+            // （模型说少印、谱面却多印 → 缺陷）靠 sameDir 守着：两边的符号
+            // 必须一致，多印只有在 dev 也是负的时候才放行。
+            else if (sameDir && std::llround(std::fabs(deficit) * (double)division)
+                                  == std::labs(dev))
+                r.approxHole.push_back(is);
             else r.issues.push_back(is);
         }
     }
@@ -828,12 +853,13 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
             // 给读者两个相反结论。通过行先把核过与未核的实测量分开说。
             out += "，" + std::to_string(r.bars) + " 小节拍数守恒，另有 "
                 + std::to_string(unchecked) + " 小节本次未核（成因见提示）";
-        } else if (r.approx.empty() && r.approxGrid.empty()) {
+        } else if (r.approx.empty() && r.approxGrid.empty() && r.approxHole.empty()) {
             out += "，每小节拍数守恒";
         } else {
             // 有近似小节时不能说「每小节拍数守恒」——那就把「没精确核到」
             // 说成「核过了」。核过的与只能近似的必须分开说。
-            const int loose = (int)(r.approx.size() + r.approxGrid.size());
+            const int loose = (int)(r.approx.size() + r.approxGrid.size()
+                                    + r.approxHole.size());
             const int exactBars = r.bars - loose;
             out += "，" + std::to_string(exactBars > 0 ? exactBars : 0)
                 + " 小节拍数精确守恒，" + std::to_string(loose)
@@ -906,6 +932,17 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
                "（如 1780 tick 这种位置），简谱最小只记到 1/8 拍，余下不足"
                " 1/8 拍的部分印不出来。这是记谱精度本身的极限，不是缺陷；"
                "要对得整整齐齐，请先在编曲软件里把音符量化到 1/8 拍网格";
+    }
+    if (!r.approxHole.empty()) {
+        out += "\n" + pfx + "提示：" + std::to_string(r.approxHole.size())
+             + " 处小节的拍数与拍号之差，正好等于「印不出来的空档」——"
+               "不足半拍（八分休止）的空白一律不记休止符，那几 tick 既没有"
+               "音符也没有休止符；反过来，档位表里没有的音长会向上取整、"
+               "跨小节的尾巴也只留得下最短的一档，多出来的那几 tick 同样"
+               "印不出来（小节开头晚进、门限收尾、时值吸附都可能留下这"
+               "一小段）。缺口与空档的 tick 数逐一对上账，属记谱精度极限，"
+               "不是谱面写错；要让这几小节也对得整整齐齐，请把音头与音尾"
+               "都量化到 1/8 拍网格";
     }
     return out;
 }
