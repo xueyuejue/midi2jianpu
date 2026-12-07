@@ -4151,8 +4151,77 @@ int main() {
                   h2t.find("5, 6, 7,") != std::string::npos,
                   "三颗音都在、且都比源音高一个全音（旧版 `5, - 6,` 两颗）");
         }
-    }
 
+        // 10) v1.235.0: CC121（Reset All Controllers）必须把弯音轮归中。
+        // MIDI 1.0 / RP-015：CC121 把 pitch bend 回中，但 RPN 里已存的
+        // 参数值（弯音范围）不变。v1.234 让「保持值」生效后，漏掉这条复位
+        // 会让 CC121 之后的音继续按满弯记谱，比实际发声高一个八度。
+        {
+            auto bendShape = [&](bool withCc121) {
+                SmfTrack t;
+                rpn(t, 0, 0, 12, -1);
+                bend(t, 0, 0, 16383);              // 满弯 +12
+                t.at(0, ev({0x90, 60, 96}));
+                t.at(440, ev({0x80, 60, 0x40}));
+                if (withCc121) t.at(479, ev({0xB0, 121, 0}));
+                else bend(t, 0, 479, 8192);        // 显式归中，作为同口径参照
+                t.at(480, ev({0x90, 62, 96}));
+                t.at(920, ev({0x80, 62, 0x40}));
+                t.at(960, ev({0x90, 64, 96}));
+                t.at(1400, ev({0x80, 64, 0x40}));
+                return t;
+            };
+            MidiData byCc, explicitCenter;
+            check(parse(buildSmf(1, 480, {bendShape(true)}), byCc) &&
+                  parse(buildSmf(1, 480, {bendShape(false)}), explicitCenter),
+                  "CC121 与显式归中两份素材都解析成功");
+            bool hasCenter = false;
+            for (const auto& rs : byCc.bendResets)
+                if (rs.tick == 479 && rs.channel == 0)
+                    hasCenter = true;
+            check(hasCenter && byCc.pitchBends.size() == 1 &&
+                  explicitCenter.pitchBends.size() == 2,
+                  "解析层把 CC121 单独记成复位，不混进 0xE0 事件表");
+            check(std::abs(pitchBendOffset(byCc, 0, 440, 0) - 11.999) < 0.01,
+                  "CC121 之前那颗音仍是 +12 半音");
+            check(std::abs(pitchBendOffset(byCc, 480, 920, 0)) < 1e-9 &&
+                  std::abs(pitchBendOffset(byCc, 960, 1400, 0)) < 1e-9,
+                  "CC121 之后两颗音的弯音偏移归零（旧版仍是 +12）");
+            check(std::abs(rangeOf(byCc, 0, 0) - 12.0) < 1e-9,
+                  "CC121 不改已存的弯音范围（RPN 参数值保持 ±12）");
+            check(byCc.bendRanges.size() == explicitCenter.bendRanges.size(),
+                  "CC121 归中不会被误当成新的 RPN 设定或新的弯音位置");
+            const auto keyCc = estimateKey(byCc);
+            check(formatJianpu(byCc, keyCc, false) ==
+                      formatJianpu(explicitCenter, estimateKey(explicitCenter), false),
+                  "文本谱：CC121 归中与显式归中逐字节相同");
+            check(renderMusicXml(byCc, keyCc, nullptr, nullptr, nullptr) ==
+                      renderMusicXml(explicitCenter, estimateKey(explicitCenter),
+                                     nullptr, nullptr, nullptr),
+                  "MusicXML：CC121 归中与显式归中逐字节相同");
+            check(renderHtml(byCc, keyCc, "t.mid") ==
+                      renderHtml(explicitCenter, estimateKey(explicitCenter), "t.mid"),
+                  "HTML 与试听 JSON：CC121 归中与显式归中逐字节相同");
+            const std::string cx = renderMusicXml(byCc, keyCc, nullptr,
+                                                  nullptr, nullptr);
+            check(cx.find("<step>D</step><octave>4</octave>") != std::string::npos &&
+                  cx.find("<step>E</step><octave>4</octave>") != std::string::npos &&
+                  cx.find("<step>D</step><octave>5</octave>") == std::string::npos,
+                  "MusicXML 后两颗音记成 D4/E4，不再整份高一个八度");
+            SmfTrack mix;
+            rpn(mix, 0, 0, 12, -1);
+            rpn(mix, 1, 0, 2, -1);
+            bend(mix, 0, 0, 16383);
+            bend(mix, 1, 0, 16383);
+            mix.at(479, ev({0xB0, 121, 0}));
+            MidiData md;
+            check(parse(buildSmf(1, 480, {mix}), md),
+                  "两通道满弯 + ch0 的 CC121 解析成功");
+            check(std::abs(pitchBendOffset(md, 480, 920, 0)) < 1e-9 &&
+                  std::abs(pitchBendOffset(md, 480, 920, 1) - 1.9998) < 0.01,
+                  "CC121 只归中自己的通道，另一通道的保持弯音不受影响");
+        }
+    }
     // ---- running status：系统事件取消、实时消息不改变、省略字节宽容补回 ----
     {
         std::cout << "\n测试 running status：系统事件取消 / 实时消息不改变 / 省略字节补回\n";

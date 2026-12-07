@@ -204,6 +204,7 @@ static void normalizeFormat2(MidiData& out, bool keepAll) {
     };
     dropOtherChannel(out.dynamics);
     dropOtherChannel(out.pitchBends);
+    dropOtherChannel(out.bendResets);
     dropOtherChannel(out.bendRanges);
 
     for (auto it = out.trackNames.begin(); it != out.trackNames.end();) {
@@ -1394,6 +1395,14 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
                         // 不动 rpnDataMSB，符合「参数值不变」的规范。
                         rpnMSB[channel] = 127;
                         rpnLSB[channel] = 127;
+                        // MIDI 1.0 / RP-015：CC121 还把弯音轮归中（8192）。
+                        // RPN 的「已存参数值」不变（弯音范围仍是原来的 ±N），
+                        // 但弯轮位置是电平型状态，必须在这里留下归中事件：
+                        // v1.234 的保持值回退会把它当此刻生效的值，否则
+                        // CC121 之后的音仍按旧满弯记谱，比实际发声高八度。
+                        // 单独记在复位表：它不是 0xE0，不能进区间均值，
+                        // 只在「区间内没有真实弯音」时供保持值回退读取。
+                        out.bendResets.push_back({absTick, (int)channel});
                         pedalEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
                         sostenutoEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
                         softPedalEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});

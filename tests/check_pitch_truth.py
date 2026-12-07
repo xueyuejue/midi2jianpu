@@ -110,20 +110,24 @@ def parse_midi(path):
     port1 ch0」这种形状就解释不了）。
 
     `bends` 是 (tick, 通道, 原始值, 文件序)，`ranges` 是 RPN 0 的
-    (tick, 通道, 半音数, 文件序)。范围怎么落到每条弯音上是产品的事
+    (tick, 通道, 半音数, 文件序)，`resets` 是 CC121 归中的 (tick, 通道)。
+    归中是复位信号不是一条 0xE0：只在区间内没有真实弯音时供保持值回退读取，
+    不参与区间均值（与 `MidiData::bendResets` 同口径）。范围怎么落到每条弯音上是产品的事
     （`resolveBendRanges()`：取 tick 不晚于它的最后一条、越界落回默认），
     这里只负责把字节读出来。
     """
     d = open(path, "rb").read()
     if len(d) < 14 or d[:4] != b"MThd":
         return {"format": 0, "division": 0, "notes": [], "spans": [],
-                "bends": [], "ranges": [], "err": "不是 MThd 开头"}
+                "bends": [], "ranges": [], "resets": [],
+                "err": "不是 MThd 开头"}
     hlen = struct.unpack(">I", d[4:8])[0]
     if hlen < 6 or 8 + hlen > len(d):
         return {"format": 0, "division": 0, "notes": [], "spans": [],
-                "bends": [], "ranges": [], "err": "MThd 长度非法"}
+                "bends": [], "ranges": [], "resets": [],
+                "err": "MThd 长度非法"}
     fmt, ntrk, div = struct.unpack(">HHH", d[8:14])
-    notes, spans, bends, ranges = [], [], [], []
+    notes, spans, bends, ranges, resets = [], [], [], [], []
     seq = [0]
     p = 8 + hlen
     for t in range(ntrk):
@@ -200,7 +204,16 @@ def parse_midi(path):
                             notes.append((t, k[0], k[1]))
                             spans.append((t, k[0], k[1], s, tick))
                 elif st == 0xB0:
-                    if d1 in (0x63, 0x62):       # NRPN 选择器：本通道 RPN 作废
+                    if d1 == 0x79:               # CC121 Reset All Controllers
+                        # MIDI 1.0 / RP-015：弯音轮归中，RPN 选择器置空但
+                        # **已存参数值不变**（弯音范围仍生效）。
+                        # 归中是**复位信号**不是一条 0xE0：产品的 bendResets
+                        # 表只被保持值回退读取，同 tick 有真实弯音时不能
+                        # 参与区间均值；独立模型这里也分开记。
+                        resets.append((tick, ch))
+                        rpn_msb[ch] = 127
+                        rpn_lsb[ch] = 127
+                    elif d1 in (0x63, 0x62):     # NRPN 选择器：本通道 RPN 作废
                         rpn_msb[ch] = 127
                         rpn_lsb[ch] = 127
                     elif d1 == 0x65:
@@ -230,7 +243,7 @@ def parse_midi(path):
                 notes.append((t, key[0], key[1]))
                 spans.append((t, key[0], key[1], s, tick))
     return {"format": fmt, "division": div, "notes": notes, "spans": spans,
-            "bends": bends, "ranges": ranges, "err": ""}
+            "bends": bends, "ranges": ranges, "resets": resets, "err": ""}
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +272,7 @@ def resolve_bend_ranges(sc, default=DEFAULT_BEND_RANGE):
     return out
 
 
-def bend_offset(bends, ch, start, end):
+def bend_offset(bends, ch, start, end, resets=()):
     """这颗音的有效偏移：区间内有事件取平均，没有就回落到音头之前最后一条。
 
     「没有事件」不等于「没有弯音」——0xE0 是电平，一条消息一直保持到同通道的
@@ -275,6 +288,11 @@ def bend_offset(bends, ch, start, end):
             continue
         if tk >= best:
             best, held = tk, o
+    # CC121 归中不是 0xE0，不进上面的均值；只在回退时盖掉保持值。
+    for (tk, c) in resets:
+        if c != ch or tk >= start or tk < best:
+            continue
+        best, held = tk, 0.0
     return held
 
 
@@ -301,7 +319,9 @@ def bend_pitches(sc):
     bends = resolve_bend_ranges(sc)
     counter = collections.Counter()
     for (_t, ch, pitch, start, end) in sc["spans"]:
-        counter[written_pitch(pitch, bend_offset(bends, ch, start, end))] += 1
+        counter[written_pitch(pitch,
+                              bend_offset(bends, ch, start, end,
+                                          sc.get("resets", ())))] += 1
     return counter
 
 
@@ -662,6 +682,45 @@ def self_test():
        "模型：重置到中心之后偏移为 0")
     ck(bend_offset([(0, 1, 1.9998, 0)], 0, 480, 960) == 0.0,
        "模型：别的通道的保持值不串台")
+
+    # 21~25) CC121 把弯音轮归中（v1.235）：读入器、模型、判据三处都认得复位。
+    sc = parsed([(0, b"\xb0\x65\x00"), (0, b"\xb0\x64\x00"),
+                 (0, b"\xb0\x06\x0c"),          # RPN 0 = ±12
+                 (0, b"\xe0\x7f\x7f"),          # 满弯 +12
+                 (479, b"\xb0\x79\x00"),        # CC121 复位
+                 (480, b"\x90\x3e\x64"), (960, b"\x80\x3e\x00")])
+    ck([(t, v) for (t, c, v, s) in sc["bends"]] == [(0, 16383)] and
+       sc["resets"] == [(479, 0)],
+       "读入器：CC121 单独记成复位，不混进 0xE0 事件表 %r" % (sc["resets"],))
+    evs = resolve_bend_ranges(sc)
+    ck(abs(bend_offset(evs, 0, 0, 440) - 11.999) < 0.01 and
+       abs(bend_offset(evs, 0, 480, 960, sc["resets"])) < 1e-9,
+       "模型：CC121 前仍是 +12、之后归零（旧模型之后仍按满弯对账）")
+    ck(bend_offset([(0, 0, 1.9998, 0)], 0, 0, 200, [(0, 0)]) == 1.9998,
+       "模型：归中与弯音同 tick 时不参与区间均值（复位优先由回退处理）")
+    sc = parsed([(0, b"\xe1\x7f\x7f"), (479, b"\xb0\x79\x00"),
+                 (480, b"\x91\x3c\x64"), (960, b"\x81\x3c\x00")])
+    evs = resolve_bend_ranges(sc)
+    ck(abs(bend_offset(evs, 0, 480, 960, sc["resets"])) < 1e-9 and
+       abs(bend_offset(evs, 1, 480, 960, sc["resets"]) - 1.9998) < 1e-4,
+       "CC121 只归中本通道，另一通道的保持弯音还在")
+    sc = parsed([(0, b"\xb0\x65\x00"), (0, b"\xb0\x64\x00"),
+                 (0, b"\xb0\x79\x00"), (0, b"\xb0\x06\x0c"),
+                 (0, b"\xe0\x7f\x7f"), (480, b"\x90\x3c\x64"),
+                 (960, b"\x80\x3c\x00")])
+    ck(not sc["ranges"] and
+       abs(bend_offset(resolve_bend_ranges(sc), 0, 480, 960) - 1.9998) < 1e-4,
+       "CC121 清空 RPN 选择器：孤立 CC6 不产生范围点，仍按默认 ±2")
+    reset_sc = {"format": 1, "division": 480,
+                "spans": [(0, 0, 60, 480, 960)],
+                "bends": [(0, 0, 16383, 0)], "resets": [(479, 0)],
+                "ranges": [(0, 0, 2.0, 0)], "notes": [(0, 0, 60)]}
+    ck(not audit_bend("br1", reset_sc, "<part>" + xnote("C", 4) + "</part>",
+                      "", new_stats()),
+       "audit_bend：CC121 后归中，谱面记回 C4 时通过")
+    ck(bool(audit_bend("br2", reset_sc, "<part>" + xnote("D", 4) + "</part>",
+                       "", new_stats())),
+       "audit_bend：CC121 后仍记 D4（旧行为）必须报错")
 
     # 17/18) 写端口径：`<octave>` 下界夹到 0，折回按整八度。
     ck(written_pitch(0, 0.0) == 12 and written_pitch(11, 0.0) == 23,

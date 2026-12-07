@@ -7814,6 +7814,69 @@ def main():
     check(rp == 0 and re.search(r"([1-9]\d*) 小节时值守恒", op) is not None,
           "弱起素材的其余小节仍要核过时值", (op + ep)[-260:])
 
+    group("[190] v1.235.0 CC121 复位弯音轮：归中与显式归中逐字节同源")
+    # MIDI 1.0 / RP-015：Reset All Controllers 把 pitch bend 归中。v1.234
+    # 让「保持值」生效后，产品漏掉这条复位，CC121 之后的音继续按满弯记，
+    # 比实际发声高一个八度。这里用合成样本同时验证三端与试听 JSON。
+    def _vlq190(n):
+        out = [n & 0x7F]
+        n >>= 7
+        while n:
+            out.insert(0, (n & 0x7F) | 0x80)
+            n >>= 7
+        return bytes(out)
+
+    def _bend_reset_mid(cc121):
+        evs = [
+            b"\x00\xb0\x65\x00", b"\x00\xb0\x64\x00",
+            b"\x00\xb0\x06\x0c",                  # RPN 0 = ±12
+            b"\x00\xb0\x65\x7f", b"\x00\xb0\x64\x7f",
+            b"\x00\xe0\x7f\x7f",                  # 满弯 +12
+            b"\x00\x90\x3c\x64",                  # C4
+            _vlq190(440) + b"\x80\x3c\x00",
+            _vlq190(39) + (b"\xb0\x79\x00" if cc121
+                           else b"\xe0\x00\x40"),   # tick 479：CC121 / 显式归中
+            _vlq190(1) + b"\x90\x3e\x64",           # D4
+            _vlq190(440) + b"\x80\x3e\x00",
+            _vlq190(40) + b"\x90\x40\x64",          # E4
+            _vlq190(440) + b"\x80\x40\x00",
+            b"\x00\xff\x2f\x00",
+        ]
+        body = b"".join(evs)
+        return (b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480)
+                + b"MTrk" + struct.pack(">I", len(body)) + body)
+
+    def _render190(mid, tag):
+        out = {}
+        with tempfile.TemporaryDirectory() as td:
+            paths = {k: os.path.join(td, k + ".out")
+                     for k in ("txt", "html", "xml")}
+            rc, so, se = run(exe, mid, "--key", "C", "--player",
+                             "--output", paths["txt"], "--html", paths["html"],
+                             "--musicxml", paths["xml"])
+            check(rc == 0, "%s 三端正常导出" % tag, "%d %s" % (rc, se[-200:]))
+            for k, path in paths.items():
+                out[k] = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        return out
+
+    # 不拿「显式 0xE0 归中」当参照：那条消息会落进第一颗音的量化区间，
+    # 被区间均值抹成半值（C5 → F#4），并不是同一个形状。同 tick 语义等价
+    # 已在 test_basic 的单测里按原始时值核过；这里按真实 CLI 输出断言音高。
+    mid = os.path.join(tmp, "bend_reset.mid")
+    open(mid, "wb").write(_bend_reset_mid(True))
+    r = _render190(mid, "CC121 归中")
+    check("1' 2 3" in r["txt"],
+          "文本谱：满弯那颗记 C5，CC121 之后两颗回到 D4/E4", r["txt"][:200])
+    check("<step>C</step><octave>5</octave>" in r["xml"] and
+          "<step>D</step><octave>4</octave>" in r["xml"] and
+          "<step>E</step><octave>4</octave>" in r["xml"] and
+          "<step>D</step><octave>5</octave>" not in r["xml"],
+          "MusicXML 三颗音记成 C5/D4/E4，不再整份高八度", r["xml"][:220])
+    check("[0,480,72," in r["html"] and "[480,480,62," in r["html"] and
+          "[960,480,64," in r["html"] and
+          "[480,480,74," not in r["html"],
+          "试听 JSON 的音高是 72/62/64（旧版 72/74/76）", r["html"][:300])
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

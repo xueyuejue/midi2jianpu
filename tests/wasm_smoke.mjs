@@ -5379,6 +5379,60 @@ if (existsSync(heldPath)) {
     'WASM MusicXML 同样记成第 5 八度，不再低一个八度',
     (hbXml.match(/<pitch>[\s\S]*?<\/pitch>/g) || []).join(' '));
 }
+// ---- 137. v1.235.0 CC121 复位弯音轮：网页试听也不该高一个八度 ----
+// MIDI 1.0 / RP-015：Reset All Controllers 把 pitch bend 归中，但 RPN 里
+// 已存的参数值（弯音范围）不变。同一 tick 之后的音必须记回源音高。
+function vlq137(n) {
+  const out = [n & 0x7F];
+  n >>= 7;
+  while (n) { out.unshift((n & 0x7F) | 0x80); n >>= 7; }
+  return out;
+}
+function smf137(cc121) {
+  const evs = [
+    [0, [0xB0, 0x65, 0x00]], [0, [0xB0, 0x64, 0x00]],
+    [0, [0xB0, 0x06, 0x0C]],                    // RPN 0 = ±12
+    [0, [0xB0, 0x65, 0x7F]], [0, [0xB0, 0x64, 0x7F]],
+    [0, [0xE0, 0x7F, 0x7F]],                    // 满弯 +12
+    [0, [0x90, 0x3C, 0x60]],                    // C4
+    [440, [0x80, 0x3C, 0x00]],
+    [479, cc121 ? [0xB0, 0x79, 0x00] : [0xE0, 0x00, 0x40]],
+    [480, [0x90, 0x3E, 0x60]],                  // D4
+    [920, [0x80, 0x3E, 0x00]],
+    [960, [0x90, 0x40, 0x60]],                  // E4
+    [1400, [0x80, 0x40, 0x00]],
+  ];
+  const body = [];
+  let last = 0;
+  for (const [tick, data] of evs) {
+    body.push(...vlq137(tick - last), ...data);
+    last = tick;
+  }
+  body.push(...vlq137(0), 0xFF, 0x2F, 0x00);
+  const head = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6,
+                0, 0, 0, 1, 0x01, 0xE0];
+  const len = body.length;
+  const trk = [0x4D, 0x54, 0x72, 0x6B,
+               (len >>> 24) & 255, (len >>> 16) & 255,
+               (len >>> 8) & 255, len & 255];
+  return new Uint8Array([...head, ...trk, ...body]);
+}
+const cc137 = makeCaller(mod);
+cc137.setMidi(smf137(true));
+cc137.setLyrics('');
+const n137 = JSON.parse(cc137.call('midi2jianpu_get_notes_json', -1, 1) || '[]');
+const pitch137 = n137.map((n) => n.pitch);
+check(pitch137.join(',') === '72,62,64',
+  'CC121 后两颗音记回源音高（旧版 72,74,76，高一个八度）', pitch137.join(','));
+const x137 = cc137.call('midi2jianpu_musicxml', -1, 1) || '';
+check(x137.includes('<step>D</step><octave>4</octave>') &&
+      x137.includes('<step>E</step><octave>4</octave>') &&
+      !x137.includes('<step>D</step><octave>5</octave>'),
+  'WASM MusicXML 后两颗音是 D4/E4',
+  (x137.match(/<pitch>[\s\S]*?<\/pitch>/g) || []).join(' '));
+check(x137.includes('<step>C</step><octave>5</octave>'),
+  'WASM MusicXML 弯音那颗音仍是 C5（满弯 +12）',
+  (x137.match(/<pitch>[\s\S]*?<\/pitch>/g) || []).join(' '));
 console.log('');
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

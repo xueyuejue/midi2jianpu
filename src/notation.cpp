@@ -2391,6 +2391,16 @@ double pitchBendOffset(const MidiData& data, long start, long end, int channel) 
             held = (pb.value - 8192) / 8192.0 * pb.range;
         }
     }
+    // CC121 归中：复位信号不进上面的均值表，但音头之前的复位要盖掉保持值。
+    // 同 tick 归零优先——文件里 CC121 与弯音同 tick 时，回退场景下按
+    // 「复位优先」处理，宁可记成没弯，也不能整份谱高一个八度。
+    for (const auto& rs : data.bendResets) {
+        if (rs.channel != channel || rs.tick >= start) continue;
+        if (rs.tick >= heldTick) {
+            heldTick = rs.tick;
+            held = 0.0;
+        }
+    }
     return held;
 }
 

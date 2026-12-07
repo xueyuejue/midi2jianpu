@@ -185,6 +185,15 @@ struct PitchBendPoint {
     double range = 2.0;
 };
 
+// CC121（Reset All Controllers）把弯音轮归中的**复位信号**。
+// 它不是一条 0xE0 弯音位置：同 tick 内若有真实弯音事件，那条才是音头处
+// 生效的值；把归中塞进 pitchBends 会让它参与区间均值，把满弯抹成半值。
+// 只在「区间内一条真实弯音都没有」时，保持值回退才读这张表。
+struct BendResetPoint {
+    long tick;
+    int channel;
+};
+
 // 歌词事件（从 MIDI 0x05 lyric 解析）
 //
 // track 记下事件所在的轨道：format 1 的卡拉 OK 文件通常把歌词放在人声轨上，
@@ -246,6 +255,7 @@ struct MidiData {
     std::vector<TimeSigPoint> timeSigChanges;  // 0x58 全序列；timeSig = 曲首那一个
     std::vector<KeySigPoint> keySigChanges;    // 0x59 全序列；keySig = 曲首那一个
     std::vector<PitchBendPoint> pitchBends;
+    std::vector<BendResetPoint> bendResets;   // CC121 归中（只被保持值回退读）
     // 文件里没有任何 RPN 设定时的兜底范围（半音）。谱面计算一律读
     // PitchBendPoint::range；手动构造 MidiData 时改这个字段仍会作为默认值生效。
     double bendRange = 2.0;
