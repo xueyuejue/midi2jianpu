@@ -293,6 +293,12 @@ const char* midi2jianpu_track_list(const uint8_t* midiData, int size) {
                 ",\"name\":\"" + jsonEscape(t.name) + "\"" +
                 ",\"notes\":" + std::to_string(t.notes) +
                 ",\"drum\":" + std::to_string(t.drumNotes) +
+                // 「鼓件音」是分类数：通道 10 上被 SysEx 恢复成普通乐器的音
+                // 也计在这里，却照样进谱面。网页要判「跳过」必须用 drumdrop
+                //（= drum - drumkept），拿 drum 当丢弃数会把还在谱面里的音
+                // 说成丢掉（v1.233）。
+                ",\"drumkept\":" + std::to_string(t.drumNotes - t.drumDropped) +
+                ",\"drumdrop\":" + std::to_string(t.drumDropped) +
                 ",\"lyrics\":" + std::to_string(t.lyrics) +
                 ",\"inst\":\"" + jsonEscape(t.instrument) + "\"" +
                 ",\"channels\":" + chans + ",\"insts\":" + insts +

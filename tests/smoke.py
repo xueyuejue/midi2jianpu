@@ -1878,6 +1878,18 @@ def main():
     check(rc == 0 and "共提取 16 个音符" in c9 and "已跳过" not in c9,
           "GS 把通道 10 改回钢琴：ch9 的 8 个旋律音全部留下", err[:200])
     check("1 条恢复普通乐器" in c9, "CLI 说明通道 10 恢复普通乐器")
+    # v1.233：drumNotes 是「通道 10 上的音」这个分类数，不是丢弃数。GS 把通道
+    # 10 改回普通乐器后，这 8 个音照样进谱面；旧版 --list-tracks 印「旋律 8 音,
+    # 鼓件音 8」——同一批音数了两遍（看着像 16 音），网页下拉框更直接，写
+    # 「跳过鼓件」。现在必须说成「鼓通道 8 音已按普通乐器转换」，且不许出现
+    # 「鼓件音 8」「跳过」。
+    rc, t9, err = run(exe, ch9, "--list-tracks")
+    line9 = next((ln for ln in t9.splitlines() if '"Ch9 Piano"' in ln), "")
+    check("鼓通道 8 音已按普通乐器转换" in line9 and "跳过" not in line9
+          and "鼓件音 8" not in line9,
+          "诊断按「丢弃数」说话：恢复成普通乐器的 ch9 音不算跳过", line9)
+    check('"Ch9 Piano"   旋律 8 音（鼓通道 8 音已按普通乐器转换）' in line9,
+          "音数与鼓通道数不再并列相加（8 + 8 = 16 的假象）", line9)
     c9x = os.path.join(tmp, "sysex_ch9_normal.xml")
     run(exe, ch9, "--no-pickup", "--musicxml", c9x)
     check(len(xml_pitches(c9x)) == 16, "MusicXML 同样有 16 个音")
@@ -4930,6 +4942,11 @@ def main():
     rc, out, err = run(exe, os.path.join(FIXTURES, "sysex_ch9_normal.mid"), "--list-tracks")
     check("高音阿哥哥 1" in out and "等" not in out,
           "--list-tracks 列全五种鼓件，不再用「等」吞掉末项", out)
+    # v1.233：真正丢掉的鼓件音还是原来的口径（「鼓轨 (跳过 N 鼓件音)」/
+    # 「旋律 N 音, 鼓件音 M」），只是数字改成逐颗数出来的丢弃数。
+    rc, out, err = run(exe, os.path.join(FIXTURES, "bank_reset.mid"), "--list-tracks")
+    check("旋律 6 音, 鼓件音 2" in out,
+          "混合轨：6 个旋律音留下、2 个鼓件音丢掉（丢弃数与分类数一致）", out)
 
     # v1.121：没有 0xC0 的轨不再留一段空白。bank_no_program.mid 的两条旋律轨
     # 一个 Program Change 都没有，旧版诊断只有「旋律 N 音」，用户分不清是

@@ -2265,6 +2265,10 @@ std::vector<TrackSummary> trackSummaries(const MidiData& data) {
         if (nit != data.trackNames.end()) s.name = nit->second;
         auto dit = data.drumNotesByTrack.find(t);
         if (dit != data.drumNotesByTrack.end()) s.drumNotes = dit->second;
+        // 丢弃数来自解析层的逐颗计数（remove_if 里记的），不是「总的鼓通道
+        // 音数」：恢复成普通乐器的音两颗都算，读错了就会把留下的音说成跳过。
+        auto ddit = data.drumDroppedByTrack.find(t);
+        if (ddit != data.drumDroppedByTrack.end()) s.drumDropped = ddit->second;
         // 鼓件名在这里统一映射：解析层只认音高，CLI、网页下拉框、空轨提示
         // 若各查一张表，同一份文件会报出三种鼓名。同族键位合并计数后按
         // 次数降序排，让最常听到的鼓件排在清单前面。

@@ -585,8 +585,15 @@ std::string partSummary(const MidiData& data);
 struct TrackSummary {
     int index = 0;
     std::string name;       // 0x03 轨名，没有就是空串
-    int notes = 0;          // 旋律音数（鼓件音不算在这里）
-    int drumNotes = 0;      // 被跳过的鼓件音
+    int notes = 0;          // 音数（留在谱面里的音，含下面 drumKept 那几个）
+    // 通道 10 上的 note-on 数。**这是分类，不是丢弃数**：GS/XG 的 SysEx 把
+    // 通道 10 恢复成普通乐器时，这些音照样进谱面（见 drumDropped）。旧注释
+    // 直接写「被跳过的鼓件音」，三处读者就都当成了丢弃数——网页下拉框于是
+    // 对着一条全是钢琴音的轨说「跳过鼓件」（v1.233 修）。
+    int drumNotes = 0;
+    // 上面那批鼓通道音里**真正被丢掉**的个数；留下的那部分已是 s.notes 的
+    // 一部分。诊断只说「跳过 N」时必须读这个字段，不能拿 drumNotes 代替。
+    int drumDropped = 0;
     int lyrics = 0;         // MIDI 内置歌词字数
     int program = -1;       // 主导音色号（-1 = 没有 0xC0 记录）
     std::string instrument; // program 对应的 GM 名，查不到为空串

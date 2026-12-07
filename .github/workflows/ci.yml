@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2160 项）
+      - name: 单元测试（2163 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -134,6 +134,21 @@ jobs:
         run: |
           python3 tests/check_random_score.py --self-test
           python3 tests/check_random_score.py
+
+      - name: 源音高守卫（11 项自测 + 130 份素材）
+        # 谱面音高必须来自源文件：自带一个纯标准库 SMF 读入器，从字节数音高，
+        # 与 MusicXML 的 <pitch> 多重集对账。它和「跨端音高」是两把尺子——那边
+        # 比的是两条都从同一份解析结果长出来的代码路径，解析层一起错就都不响。
+        # v1.233.0 的缺陷就是它抓出来的：GS 把通道 10 恢复成普通乐器后，
+        # --list-tracks 仍把那些音算成「鼓件音」（分类数当丢弃数），网页下拉框
+        # 于是对着一条全是钢琴音的轨写「跳过鼓件」。
+        #
+        # 含 pitch bend 的素材明确进「未核」（谱面记的是弯音修正后的音高，
+        # 音号本来就不等于源文件）；损坏 chunk 的两份按名字跳过并写明理由。
+        # 通过行印实测量：核过 N 份 / 源侧 N 个音符 / 按声明扣除 N 个。
+        run: |
+          python3 tests/check_pitch_truth.py --self-test
+          python3 tests/check_pitch_truth.py
 
       - name: MusicXML 结构一致性（41 项自测 + 130 份素材）
         run: |

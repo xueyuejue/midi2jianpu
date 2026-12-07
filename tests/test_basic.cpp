@@ -4775,6 +4775,43 @@ int main() {
             check(gmProgs.find(1) == gmProgs.end(),
                   "默认鼓轨不出现在 partPrograms 里");
         }
+
+        // 5) v1.233：drumNotes 是「通道 10 上的音」这个**分类数**，丢弃数另记。
+        //    GS 把通道 10 恢复成普通乐器时，这些音照样进谱面：拿分类数当丢弃
+        //    数，网页下拉框就会对着一条全是钢琴音的轨写「跳过鼓件」，CLI 的
+        //    「旋律 8 音, 鼓件音 8」也把同一批音数了两遍（看着像 16 个音）。
+        {
+            MidiData dr;
+            dr.trackCount = 2;
+            dr.division = 480;
+            dr.drumNotesByTrack[1] = 8;      // 8 颗音在通道 10 上
+            dr.drumDroppedByTrack[1] = 0;    // 一颗都没丢（SysEx 恢复普通乐器）
+            for (int i = 0; i < 8; i++) {
+                NoteEvent n;
+                n.track = 1; n.channel = 9; n.pitch = 60 + i;
+                n.startTicks = i * 480L; n.durationTicks = 480;
+                dr.notes.push_back(n);
+            }
+            const auto s1 = trackSummaries(dr);
+            check(s1.size() == 2 && s1[1].drumNotes == 8 && s1[1].drumDropped == 0 &&
+                  s1[1].notes == 8,
+                  "恢复成普通乐器的 ch9 轨：分类数 8 / 丢弃数 0 / 音数 8 各自独立");
+            MidiData dq = dr;
+            dq.drumDroppedByTrack[1] = 8;
+            dq.notes.clear();
+            const auto s2 = trackSummaries(dq);
+            check(s2[1].drumNotes == 8 && s2[1].drumDropped == 8 && s2[1].notes == 0,
+                  "真被丢掉的 ch9 轨：丢弃数 8、音数 0");
+            // 解析层同源：默认 ch9 的 2 颗音，分类数与逐颗丢弃数都记 2。
+            SmfTrack c5, d5, m5;
+            c5.at(0, ev({0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20}));
+            tone(d5, 0, 9, 36); tone(d5, 240, 9, 38);
+            tone(m5, 0, 1, 60);
+            auto r5 = load({std::move(c5), std::move(d5), std::move(m5)});
+            check(r5.first && r5.second.drumNotesByTrack.at(1) == 2 &&
+                  r5.second.drumDroppedByTrack.at(1) == 2,
+                  "逐颗丢弃数与分类数在解析层同源（默认鼓通道各记 2）");
+        }
     }
 
     // ---- v1.34.0：--track / 网页段落选择的按轨隔离 ----

@@ -155,12 +155,23 @@ static void printTrackList(const m2j::MidiData& data, int selected = -1) {
         // 一致，也保证一个几百字符的名字撑不爆整张表。
         if (!s.name.empty())
             std::cout << "  \"" << m2j::escapeForTerminal(s.name, 40) << "\"";
-        if (s.drumNotes > 0 && s.notes == 0)
-            std::cout << "   鼓轨 (跳过 " << s.drumNotes << " 鼓件音)";
-        else if (s.drumNotes > 0)
-            std::cout << "   旋律 " << s.notes << " 音, 鼓件音 " << s.drumNotes;
-        else
+        // 两个数不能混：`drumNotes` 是「通道 10 上的音」这个**分类数**，
+        // `drumDropped` 才是真的丢掉的。GS/XG 的 SysEx 把通道 10 恢复成普通
+        // 乐器时，这些音照样进谱面（也已经在 s.notes 里），旧版拿分类数当丢弃
+        // 数，一条全是钢琴音的轨被印成「旋律 8 音, 鼓件音 8」——同一批音数了
+        // 两遍，读者会以为是 16 个音；网页下拉框更直接，写「跳过鼓件」（v1.233）。
+        // 留下的那部分只作括号补充，不与音数并列相加。
+        const int drumDropped = s.drumDropped;
+        const int drumKept = s.drumNotes > s.drumDropped ? s.drumNotes - s.drumDropped : 0;
+        if (drumDropped > 0 && s.notes == 0)
+            std::cout << "   鼓轨 (跳过 " << drumDropped << " 鼓件音)";
+        else {
             std::cout << "   旋律 " << s.notes << " 音";
+            if (drumKept > 0)
+                std::cout << "（鼓通道 " << drumKept << " 音已按普通乐器转换）";
+            if (drumDropped > 0)
+                std::cout << ", 鼓件音 " << drumDropped;
+        }
         if (!s.instrument.empty()) std::cout << "   乐器: " << s.instrument;
         if (s.lyrics > 0) std::cout << "   歌词 " << s.lyrics << " 字";
         // 只写「跳过 192 鼓件音」等于什么都没交代：这段到底是底鼓加军鼓，

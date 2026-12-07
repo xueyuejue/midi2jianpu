@@ -669,6 +669,10 @@ static void applySysExDrumMode(MidiData& out,
                                if (isDefaultDrum) keptDefault++;
                                return false;
                            }
+                           // 逐颗记下「真的丢掉了几颗」，按轨：
+                           // drumNotesByTrack 记的是「这颗音在鼓通道上」，
+                           // 恢复成普通乐器的音两者都算，丢弃数只能在这里数。
+                           out.drumDroppedByTrack[n.track]++;
                            if (!isDefaultDrum) {
                                removedExtra++;
                                // GS/XG（SysEx Part Mode 或 Bank MSB 127）把非默认

@@ -2867,6 +2867,21 @@ if (existsSync(twoLyrics76)) {
     .every((k) => k in dl78[1]);
   check(ok78, 'track_list 的既有字段全部保留，只新增 channels', JSON.stringify(dl78[1]));
 
+  // v1.233：drum 是「通道 10 上的音」这个分类数，不是丢弃数。GS 把通道 10
+  // 恢复成普通乐器时那些音照样进谱面，网页拿 drum 当「跳过」会把还在谱面里
+  // 的音说成丢掉。drumdrop 才是丢弃数，drumkept 是留下的那部分。
+  check(dl78[3].drumdrop === dl78[3].drum && dl78[3].drumkept === 0,
+    '纯鼓轨：drum 全被丢掉，drumdrop == drum、drumkept == 0',
+    JSON.stringify([dl78[3].drum, dl78[3].drumdrop, dl78[3].drumkept]));
+  const ch9n = new Uint8Array(readFileSync(path.join(ROOT, 'tests', 'fixtures', 'sysex_ch9_normal.mid')));
+  const p9n = mod._malloc(ch9n.length);
+  mod.HEAPU8.set(ch9n, p9n);
+  const t9n = JSON.parse(mod.UTF8ToString(mod._midi2jianpu_track_list(p9n, ch9n.length)));
+  mod._free(p9n);
+  check(t9n[1].drum === 8 && t9n[1].drumdrop === 0 && t9n[1].drumkept === 8,
+    '通道 10 恢复普通乐器：drum 8 全留下，drumdrop 必须是 0',
+    JSON.stringify([t9n[1].drum, t9n[1].drumdrop, t9n[1].drumkept]));
+
   const page78 = readFileSync(path.join(ROOT, 'docs', 'index.html'), 'utf8');
   check(page78.includes("' · 通道 ' + t.channels.join(',')"),
     '下拉框对多通道轨补一句「通道 0,1」');
