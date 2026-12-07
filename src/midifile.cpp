@@ -338,22 +338,37 @@ static void applyControllerSemantics(MidiData& out,
     // → CC121 → 弹音，谱面印 [p] 而显式 CC11=127 那份印 [ff]）。
     // 只在「此前该通道确有 CC11 且当前不是 127」时注入：没有 CC11 的
     // 通道凭空造一条 127 会让 v1.131 那类纯踏板样本冒出不存在的 [ff]。
+    // 判据只认 CC11（kind==0）：CC7 不在 CC121 复位之列，拿它当
+    // 「此前有 Expression」会凭空造记号（cc7_only：只有 CC7=20）。
+    // 同 tick 按 (tick, seq) 分先后：CC121 之后又显式写 CC11=20 时，
+    // 显式值必须胜出，复位点不能排在它后面（order 样本）。
+    auto beforeReset = [](const DynPoint& d, const ExpressionResetPoint& r) {
+        return d.tick < r.tick || (d.tick == r.tick && d.seq < r.seq);
+    };
     std::vector<ExpressionResetPoint> resets = exprResets;
     std::stable_sort(resets.begin(), resets.end(),
                      [](const ExpressionResetPoint& a, const ExpressionResetPoint& b) {
-                         return a.tick < b.tick;
+                         if (a.tick != b.tick) return a.tick < b.tick;
+                         return a.seq < b.seq;
                      });
     for (const auto& rs : resets) {
         if (!liveChannels.count(rs.channel)) continue;
-        bool seen = false;
-        int last = 127;
+        const DynPoint* prev = nullptr;
         for (const auto& d : out.dynamics) {
-            if (d.channel != rs.channel || d.tick > rs.tick) continue;
-            seen = true;
-            last = d.value;   // 已按 tick 排好，后者覆盖前者
+            if (d.channel != rs.channel || d.kind != 0 || !beforeReset(d, rs)) continue;
+            if (!prev || d.tick > prev->tick ||
+                (d.tick == prev->tick && d.seq > prev->seq)) prev = &d;
         }
-        if (!seen || last == 127) continue;
-        out.dynamics.push_back({rs.tick, 127, rs.channel});
+        if (!prev || prev->value == 127) continue;
+        // 插到「同 tick、序号更靠后的 CC11」之前：dyn_ 按 tick 稳定排序，
+        // 同 tick 最后一条生效，顺序反了就会把显式值盖掉。
+        auto at = out.dynamics.end();
+        for (auto it = out.dynamics.begin(); it != out.dynamics.end(); ++it) {
+            if (it->channel != rs.channel || it->tick != rs.tick ||
+                it->kind != 0 || it->seq <= rs.seq) continue;
+            if (at == out.dynamics.end() || it->seq < at->seq) at = it;
+        }
+        out.dynamics.insert(at, DynPoint{rs.tick, 127, rs.channel, rs.seq, 2});
         out.cc121ExpressionResets++;
     }
     if (out.cc121ExpressionResets > 0)
@@ -1396,21 +1411,24 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
             } else if (type == 0xB0u) {
                 uint8_t ctrl = d[pos++];
                 uint8_t val = d[pos++];
+                // 每条控制器消息都占一个序号；踏板 / 清音 / Expression /
+                // Expression 复位共用这把尺，同 tick 的先后才不会各说各话。
+                const int cseq = ctrlSeq++;
                 // 演奏事件按轨隔离；下面的 Bank Select 与 RPN 是音源状态，
                 // 常写在别的 setup 轨上，必须继续按整份文件收集。
                 if (keepTrack) {
                     if (ctrl == 0x0Bu) {  // Expression
-                        out.dynamics.push_back({absTick, (int)val, (int)channel});
+                        out.dynamics.push_back({absTick, (int)val, (int)channel, cseq, 0});
                     } else if (ctrl == 0x07u) {  // 主音量：和 CC11 一样承载渐强渐弱
-                        volumeCc7.push_back({absTick, (int)val, (int)channel});
+                        volumeCc7.push_back({absTick, (int)val, (int)channel, cseq, 1});
                     } else if (ctrl == 0x40u) {  // CC64 延音踏板，存原始值，迟滞判定后做
-                        pedalEvents.push_back({absTick, (int)channel, (int)val, ctrlSeq++});
+                        pedalEvents.push_back({absTick, (int)channel, (int)val, cseq});
                     } else if (ctrl == 0x42u) {  // CC66 持音踏板（Sostenuto）
-                        sostenutoEvents.push_back({absTick, (int)channel, (int)val, ctrlSeq++});
+                        sostenutoEvents.push_back({absTick, (int)channel, (int)val, cseq});
                     } else if (ctrl == 0x43u) {  // CC67 软踏板（Soft Pedal）
-                        softPedalEvents.push_back({absTick, (int)channel, (int)val, ctrlSeq++});
+                        softPedalEvents.push_back({absTick, (int)channel, (int)val, cseq});
                     } else if (ctrl == 0x78u || ctrl == 0x7Bu) {  // All Sound/Notes Off
-                        allOffEvents.push_back({absTick, (int)channel, ctrlSeq++});
+                        allOffEvents.push_back({absTick, (int)channel, cseq});
                     } else if (ctrl == 0x79u) {  // CC121 Reset All Controllers
                         // 规范：CC121 把所有控制器复位，其中 CC64/66/67 三个踏板
                         // 都要回到「抬起」(0)。旧实现把它当普通控制器跳过，踩下的
@@ -1437,10 +1455,10 @@ static bool parseBuffer(const uint8_t* d, size_t size, MidiData& out,
                         out.bendResets.push_back({absTick, (int)channel});
                         // CC121 也把 Expression 回满 127，单独记成复位信号，
                         // 不直接塞进 dynamics（语义阶段按「此前有无 CC11」决定）。
-                        out.expressionResets.push_back({absTick, (int)channel});
-                        pedalEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
-                        sostenutoEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
-                        softPedalEvents.push_back({absTick, (int)channel, 0, ctrlSeq++});
+                        out.expressionResets.push_back({absTick, (int)channel, cseq});
+                        pedalEvents.push_back({absTick, (int)channel, 0, cseq});
+                        sostenutoEvents.push_back({absTick, (int)channel, 0, cseq});
+                        softPedalEvents.push_back({absTick, (int)channel, 0, cseq});
                     }
                 }
                 // CC0 Bank MSB / CC32 Bank LSB：XG 用 MSB 127 指定鼓组，
@@ -1776,6 +1794,14 @@ std::string controllerLabel(const MidiData& data) {
     if (data.cc7Dynamics > 0)
         parts.push_back("CC7 主音量：补入 " + std::to_string(data.cc7Dynamics) +
                         " 个力度点");
+    // 两个复位信号都在用户看不见的地方改了谱面（力度记号 / 音高），
+    // 两个计数此前只写不读——文件面板必须说一句（#34）。
+    if (data.cc121ExpressionResets > 0)
+        parts.push_back("CC121 复位 Expression：回满 127 共 " +
+                        std::to_string(data.cc121ExpressionResets) + " 处");
+    if (!data.bendResets.empty())
+        parts.push_back("CC121 归中弯音轮：" + std::to_string(data.bendResets.size()) +
+                        " 次复位信号");
     if (parts.empty()) return "";
     std::string out;
     for (size_t i = 0; i < parts.size(); i++) {

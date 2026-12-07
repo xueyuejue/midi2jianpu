@@ -7935,7 +7935,11 @@ def main():
     # HTML 的 <title> 与 <h1> 都是输入文件名，两份样本名不同，归一后比谱面正文。
     def _norm191(h):
         h = re.sub(r"<title>[^<]*</title>", "<title>x</title>", h)
-        return re.sub(r"<h1>[^<]*</h1>", "<h1>x</h1>", h)
+        h = re.sub(r"<h1>[^<]*</h1>", "<h1>x</h1>", h)
+        # v1.237 起 meta 面板会说出 CC121 复位；两份样本提示不同，
+        # 这里只比谱面正文，提示由第 192 组单独核。
+        return re.sub(r'<div class="meta">[\s\S]*?</div>',
+                      '<div class="meta">x</div>', h)
     html_cc = _norm191(rcc["html"])
     html_ex = _norm191(rex["html"])
     check(html_cc == html_ex,
@@ -7950,6 +7954,82 @@ def main():
     check("[ff]" not in rnone["txt"] and "<ff/>" not in rnone["xml"] and
           rnone["txt"].count("[p]") == 1,
           "负向：没写 CC121 的样本只有 [p]，不凭空冒出 [ff]", rnone["txt"][:200])
+
+    group("[192] v1.237.0 CC121 复位判据：CC7 不冒充 Expression、同 tick 分先后")
+    def _vlq192(n):
+        out = [n & 0x7F]
+        n >>= 7
+        while n:
+            out.insert(0, (n & 0x7F) | 0x80)
+            n >>= 7
+        return bytes(out)
+
+    def _reset_mid192(mode):
+        # cc7only: 只有 CC7=20；plain: CC11=20；order: 复位后显式 CC11；
+        # order2: 显式 CC11 后复位；explicit: 不写 CC121，直接 CC11=127。
+        evs = []
+        if mode == "cc7only":
+            evs.append((0, b"\xb0\x07\x14"))
+        else:
+            evs.append((0, b"\xb0\x0b\x14"))
+        evs += [(0, b"\x90\x3c\x64"), (440, b"\x80\x3c\x00")]
+        if mode in ("order", "order2"):
+            first, second = ((b"\xb0\x79\x00", b"\xb0\x0b\x14") if mode == "order"
+                             else (b"\xb0\x0b\x14", b"\xb0\x79\x00"))
+            evs += [(479, first), (479, second)]
+        elif mode == "plain":
+            evs.append((479, b"\xb0\x79\x00"))
+        elif mode == "explicit":
+            evs.append((479, b"\xb0\x0b\x7f"))
+        else:
+            evs.append((479, b"\xb0\x62\x00"))
+        evs += [(480, b"\x90\x3e\x64"), (920, b"\x80\x3e\x00"),
+                (960, b"\x90\x40\x64"), (1400, b"\x80\x40\x00")]
+        body = bytearray()
+        last = 0
+        for tick, data in sorted(evs, key=lambda e: e[0]):
+            body += _vlq192(tick - last) + data
+            last = tick
+        body += b"\x00\xff\x2f\x00"
+        return (b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480)
+                + b"MTrk" + struct.pack(">I", len(body)) + bytes(body))
+
+    def _render192(mode):
+        mid = os.path.join(tmp, "cc121_%s.mid" % mode)
+        open(mid, "wb").write(_reset_mid192(mode))
+        with tempfile.TemporaryDirectory() as td:
+            t = os.path.join(td, "o.txt")
+            h = os.path.join(td, "o.html")
+            x = os.path.join(td, "o.xml")
+            rc, so, se = run(exe, mid, "--key", "C", "--output", t,
+                             "--html", h, "--musicxml", x)
+            check(rc == 0, "%s 三端导出成功" % mode, "%d %s" % (rc, se[-180:]))
+            # 临时目录退出时就没了，必须在这里读完再返回。
+            out = {"txt": open(t, encoding="utf-8").read(),
+                   "html": open(h, encoding="utf-8").read(),
+                   "xml": open(x, encoding="utf-8").read(),
+                   "so": so}
+        return out
+
+    r7 = _render192("cc7only")
+    rp = _render192("plain")
+    ro = _render192("order")
+    rr = _render192("order2")
+    re_ = _render192("explicit")
+    check("[ff]" not in r7["txt"] and "<ff/>" not in r7["xml"] and
+          "复位 Expression" not in r7["so"],
+          "负向：只有 CC7=20 时 CC121 不凭空造 [ff]（旧版造了）", r7["txt"][:180])
+    check("[ff]" not in ro["txt"] and "<ff/>" not in ro["xml"],
+          "同 tick 复位在先、显式 CC11 在后：显式值胜出", ro["txt"][:180])
+    check("[ff]" in rr["txt"] and "<ff/>" in rr["xml"],
+          "同 tick 显式 CC11 在先、复位在后：回满胜出", rr["txt"][:180])
+    check(rp["txt"] == re_["txt"] and rp["xml"] == re_["xml"],
+          "普通复位样本与显式 CC11=127 三端中的文本/XML 逐字节相同",
+          rp["txt"][:180])
+    check("CC121 复位 Expression：回满 127 共 1 处" in rp["so"] and
+          "CC121 归中弯音轮：1 次复位信号" in rp["so"] and
+          "CC121 复位 Expression" in rp["html"],
+          "CLI 与 HTML 面板说出两个复位信号（此前计数只写不读）", rp["so"][:220])
 
     if failures:
         print(f"失败 {len(failures)} 项")

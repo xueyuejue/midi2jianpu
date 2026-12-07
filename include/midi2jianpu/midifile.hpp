@@ -96,6 +96,11 @@ struct DynPoint {
     long tick;
     int value;
     int channel = 0;
+    // 同一 tick 的先后由文件中的控制器顺序决定：CC121 之后的显式 CC11
+    // 必须盖过复位点，CC7 主音量也不能冒充 Expression。kind: 0=CC11,
+    // 1=CC7, 2=CC121 回满点；seq 是控制器事件序号。
+    int seq = 0;
+    int kind = 0;
 };
 
 // 速度变化点（从 0x51 set_tempo 解析）
@@ -202,6 +207,7 @@ struct BendResetPoint {
 struct ExpressionResetPoint {
     long tick;
     int channel;
+    int seq = 0;   // 与 DynPoint::seq 同一把尺，同 tick 分先后
 };
 
 // 歌词事件（从 MIDI 0x05 lyric 解析）

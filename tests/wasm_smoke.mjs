@@ -5477,7 +5477,10 @@ const dyn138 = (mode) => {
   cc138.setMidi(bytes);
   cc138.setLyrics('');
   const x = cc138.call('midi2jianpu_musicxml', -1, 1) || '';
-  const h = cc138.call('midi2jianpu_html', -1, 1) || '';
+  const hRaw = cc138.call('midi2jianpu_html', -1, 1) || '';
+  // v1.237 起 HTML meta 面板会说出 CC121 复位；谱面正文比较要归一。
+  const h = hRaw.replace(/<div class="meta">[\s\S]*?<\/div>/,
+                         '<div class="meta">x</div>');
   // 数值导出不走 makeCaller.call()（它返回字符串），直接调用。
   const ptr = mod._malloc(bytes.length);
   mod.HEAPU8.set(bytes, ptr);
@@ -5497,6 +5500,76 @@ check(d138cc.x.includes('<p/>') && d138cc.x.includes('<ff/>') &&
       d138none.x.includes('<p/>') && !d138none.x.includes('<ff/>'),
   '复位前 [p]、复位后 [ff]；负向样本不凭空出现 [ff]',
   (d138cc.x.match(/<dynamics>[\s\S]*?<\/dynamics>/g) || []).join(' '));
+// ---- 139. v1.237.0 CC121 复位判据：CC7 不冒充 Expression、同 tick 分先后 ----
+function vlq139(n) {
+  const out = [n & 0x7F];
+  n >>= 7;
+  while (n) { out.unshift((n & 0x7F) | 0x80); n >>= 7; }
+  return out;
+}
+function smf139(mode) {
+  const evs = [];
+  if (mode === 'cc7only') evs.push([0, [0xB0, 0x07, 20]]);
+  else evs.push([0, [0xB0, 0x0B, 20]]);
+  evs.push([0, [0x90, 0x3C, 100]], [440, [0x80, 0x3C, 0]]);
+  if (mode === 'order' || mode === 'order2') {
+    const first = mode === 'order' ? [0xB0, 0x79, 0] : [0xB0, 0x0B, 20];
+    const second = mode === 'order' ? [0xB0, 0x0B, 20] : [0xB0, 0x79, 0];
+    evs.push([479, first], [479, second]);
+  } else if (mode === 'plain') {
+    evs.push([479, [0xB0, 0x79, 0]]);
+  } else {
+    evs.push([479, [0xB0, 0x62, 0]]);
+  }
+  evs.push([480, [0x90, 0x3E, 100]], [920, [0x80, 0x3E, 0]],
+           [960, [0x90, 0x40, 100]], [1400, [0x80, 0x40, 0]]);
+  const body = [];
+  let last = 0;
+  for (const [tick, data] of evs) {
+    body.push(...vlq139(tick - last), ...data);
+    last = tick;
+  }
+  body.push(...vlq139(0), 0xFF, 0x2F, 0x00);
+  const head = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6,
+                0, 0, 0, 1, 0x01, 0xE0];
+  const len = body.length;
+  const trk = [0x4D, 0x54, 0x72, 0x6B,
+               (len >>> 24) & 255, (len >>> 16) & 255,
+               (len >>> 8) & 255, len & 255];
+  return new Uint8Array([...head, ...trk, ...body]);
+}
+const cc139 = makeCaller(mod);
+const dyn139 = (mode) => {
+  const bytes = smf139(mode);
+  cc139.setMidi(bytes);
+  cc139.setLyrics('');
+  // controller_info 返回 const char*、不写 g_result：必须直接 UTF8ToString，
+  // 走 makeCaller.call() 会拿到上一次渲染留下的 XML。
+  const ptr = mod._malloc(bytes.length);
+  mod.HEAPU8.set(bytes, ptr);
+  const lab = mod.UTF8ToString(mod._midi2jianpu_controller_info(ptr, bytes.length));
+  mod._free(ptr);
+  return {
+    t: cc139.call('midi2jianpu_parse', -1, 1) || '',
+    x: cc139.call('midi2jianpu_musicxml', -1, 1) || '',
+    lab,
+  };
+};
+const r139 = {};
+for (const m of ['cc7only', 'plain', 'order', 'order2'])
+  r139[m] = dyn139(m);
+check(!r139.cc7only.t.includes('[ff]') &&
+      !r139.cc7only.lab.includes('复位 Expression'),
+  'WASM 负向：只有 CC7=20 时 CC121 不凭空造 [ff]',
+  r139.cc7only.t);
+check(!r139.order.t.includes('[ff]') && r139.order2.t.includes('[ff]'),
+  'WASM 同 tick：显式 CC11 在后者胜出，复位在后者回满',
+  r139.order.t + ' / ' + r139.order2.t);
+check(r139.plain.t.includes('[ff]') && r139.plain.x.includes('<ff/>') &&
+      r139.plain.lab.includes('CC121 复位 Expression：回满 127 共 1 处') &&
+      r139.plain.lab.includes('CC121 归中弯音轮：1 次复位信号'),
+  'WASM 面板说出两个复位信号，谱面在复位后回满',
+  r139.plain.lab);
 console.log('');
 console.log('');
 if (failures.length) {

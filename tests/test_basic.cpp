@@ -104,6 +104,17 @@ static size_t occurrences(const std::string& s, const std::string& sub) {
     return c;
 }
 
+// HTML 的 <div class="meta"> 是文件面板提示：v1.237 起它会说出 CC121
+// 复位信号，因此「复位样本与显式回满样本谱面逐字节相同」只能比正文。
+static std::string scoreHtmlOnly(const std::string& html) {
+    const std::string tag = "<div class=\"meta\">";
+    const size_t a = html.find(tag);
+    if (a == std::string::npos) return html;
+    const size_t b = html.find("</div>", a);
+    if (b == std::string::npos) return html;
+    return html.substr(0, a) + html.substr(b + 6);
+}
+
 static void check(bool cond, const std::string& msg) {
     total++;
     if (cond) {
@@ -4199,9 +4210,10 @@ int main() {
                       renderMusicXml(explicitCenter, estimateKey(explicitCenter),
                                      nullptr, nullptr, nullptr),
                   "MusicXML：CC121 归中与显式归中逐字节相同");
-            check(renderHtml(byCc, keyCc, "t.mid") ==
-                      renderHtml(explicitCenter, estimateKey(explicitCenter), "t.mid"),
-                  "HTML 与试听 JSON：CC121 归中与显式归中逐字节相同");
+            check(scoreHtmlOnly(renderHtml(byCc, keyCc, "t.mid")) ==
+                      scoreHtmlOnly(renderHtml(explicitCenter,
+                                               estimateKey(explicitCenter), "t.mid")),
+                  "HTML 谱面正文：CC121 归中与显式归中逐字节相同（面板提示另核）");
             const std::string cx = renderMusicXml(byCc, keyCc, nullptr,
                                                   nullptr, nullptr);
             check(cx.find("<step>D</step><octave>4</octave>") != std::string::npos &&
@@ -4263,9 +4275,9 @@ int main() {
             check(renderMusicXml(byCc, kCc, nullptr, nullptr, nullptr) ==
                       renderMusicXml(explicitFull, kEx, nullptr, nullptr, nullptr),
                   "MusicXML：CC121 回满与显式回满逐字节相同");
-            check(renderHtml(byCc, kCc, "t.mid") ==
-                      renderHtml(explicitFull, kEx, "t.mid"),
-                  "HTML 与试听 JSON：CC121 回满与显式回满逐字节相同");
+            check(scoreHtmlOnly(renderHtml(byCc, kCc, "t.mid")) ==
+                      scoreHtmlOnly(renderHtml(explicitFull, kEx, "t.mid")),
+                  "HTML 谱面正文：CC121 回满与显式回满逐字节相同（面板提示另核）");
             const std::string xt = formatJianpu(byCc, kCc, false);
             check(xt.find("[p]") != std::string::npos &&
                   xt.find("[ff]") != std::string::npos,
@@ -4301,7 +4313,67 @@ int main() {
                   ExpressionMap(md).dynamicAt(479, 1) == "p",
                   "CC121 只回满自己的通道，另一通道的力度保持旧值");
         }
+
+        // 12) v1.237.0: CC121 的 Expression 复位只认 CC11 电平，同 tick 按文件先后。
+        // v1.236 的判据在动态表里找「此前最后一个数」，那张表还混着 CC7
+        // 主音量，而且同 tick 只看 tick 不看序号：cc7_only（只有 CC7=20）
+        // 会凭空造 [ff]；order（CC121 后又显式写 CC11=20）被复位点盖掉。
+        {
+            auto shape237 = [&](int mode) {
+                SmfTrack t;
+                if (mode == 1) t.at(0, ev({0xB0, 7, 20}));          // 只有 CC7
+                else           t.at(0, ev({0xB0, 11, 20}));         // CC11 = p
+                t.at(0, ev({0x90, 60, 96}));
+                t.at(440, ev({0x80, 60, 0x40}));
+                if (mode == 3) {                                    // CC11 先、复位后
+                    t.at(479, ev({0xB0, 11, 20}));
+                    t.at(479, ev({0xB0, 121, 0}));
+                } else if (mode == 4) {                             // 复位先、CC11 后
+                    t.at(479, ev({0xB0, 121, 0}));
+                    t.at(479, ev({0xB0, 11, 20}));
+                } else if (mode != 2) {
+                    t.at(479, ev({0xB0, 121, 0}));
+                }
+                t.at(480, ev({0x90, 62, 96}));
+                t.at(920, ev({0x80, 62, 0x40}));
+                return t;
+            };
+            MidiData cc7Only, plain, explicitFull, orderFirst, resetFirst;
+            check(parse(buildSmf(1, 480, {shape237(1)}), cc7Only) &&
+                  parse(buildSmf(1, 480, {shape237(0)}), plain) &&
+                  parse(buildSmf(1, 480, {shape237(2)}), explicitFull) &&
+                  parse(buildSmf(1, 480, {shape237(3)}), orderFirst) &&
+                  parse(buildSmf(1, 480, {shape237(4)}), resetFirst),
+                  "CC7-only / 普通复位 / 显式回满 / 同 tick 两种顺序都解析成功");
+            check(cc7Only.cc121ExpressionResets == 0 &&
+                  cc7Only.dynamics.size() == 1 &&
+                  ExpressionMap(cc7Only).dynamicAt(479, 0) == "p",
+                  "只有 CC7=20 时 CC121 不凭空造 [ff]（旧版回满 127）");
+            check(plain.cc121ExpressionResets == 1 &&
+                  orderFirst.cc121ExpressionResets == 1 &&
+                  resetFirst.cc121ExpressionResets == 1 &&
+                  explicitFull.cc121ExpressionResets == 0,
+                  "三种 CC121 样本各注入一条回满点，显式回满那份不注入");
+            check(ExpressionMap(orderFirst).dynamicAt(479, 0) == "ff" &&
+                  ExpressionMap(resetFirst).dynamicAt(479, 0) == "p",
+                  "同 tick：复位在后取回满、显式 CC11 在后取显式值（旧版都回满）");
+            const DynPoint* injected = nullptr;
+            for (const auto& d : plain.dynamics)
+                if (d.kind == 2) injected = &d;
+            check(injected && injected->tick == 479 && injected->value == 127 &&
+                  injected->seq == plain.expressionResets[0].seq,
+                  "回满点带复位信号的序号，可与同 tick 的显式 CC11 分先后");
+            const std::string lab = controllerLabel(plain);
+            check(lab.find("CC121 复位 Expression：回满 127 共 1 处") !=
+                      std::string::npos &&
+                  lab.find("CC121 归中弯音轮：1 次复位信号") != std::string::npos,
+                  "控制器提示说出两个复位信号（此前计数只写不读）");
+            check(controllerLabel(cc7Only).find("复位 Expression") ==
+                      std::string::npos,
+                  "没有 Expression 回满的样本不印那句话");
+        }
     }
+    // ---- running status    }
     // ---- running status：系统事件取消、实时消息不改变、省略字节宽容补回 ----
     {
         std::cout << "\n测试 running status：系统事件取消 / 实时消息不改变 / 省略字节补回\n";
