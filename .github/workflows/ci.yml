@@ -125,7 +125,7 @@ jobs:
           python3 tests/check_three_way.py --self-test
           python3 tests/check_three_way.py
 
-      - name: 随机合法小曲三端守卫（33 项自测 + 32 份随机小曲）
+      - name: 随机合法小曲三端守卫（36 项自测 + 32 份随机小曲 + 40 份已知边界）
         # 自带素材：随机生成 14 种拍号 / 弱起 / 跨小节长音 / 三连音 / 人性化
         # 抖动（只许晚到、不叠音）的合法小曲，再叠随机选项，三端结构判据
         # 与 --verify 一起核。v1.232.0 的 approxHole 就是它抓出来的：旧版把

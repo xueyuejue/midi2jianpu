@@ -75,6 +75,21 @@ MIN_THREE_WAY_METER_CMP = 130
 # 跨小节长音（v1.239.0 起才真造）：默认 32 份实测 55 颗，下限留余量。
 MIN_CROSSBAR = 40
 
+# ---- 已知边界登记册（v1.241.0）----
+#
+# 1920 份随机小曲（seed 112~159）实测只剩这一处红：div=192 下 64 tick 与
+# 8 tick 都不是能记的档（最近档 72 / 24），末小节的几列各上取整一次，攒起来
+# 就把 4/8 小节顶过拍号。修法试过一版「按小节记印出量、给每列设预算」，1920
+# 份里红从 1 涨到 42（超拍 18 行 / 少拍 67 行，预算把能记的列拆碎后洞无处
+# 可补），已整体回滚——见 INVARIANTS #49。
+#
+# 登记册是**双向**判据：名单外的红 = 回归（判失败）；名单里的不再红 = 已修好
+# （也判失败，提示把这条删掉）。这样这条边界既不会被悄悄放大，也不会修好了
+# 还赖在名单里。取证的 40 份是 1920 份的子集，跑一次约 6 秒。
+KNOWN_BAD_SEED = 121
+KNOWN_BAD_PIECES = 40
+KNOWN_BAD = {(121, 38): "div=192 上取整累积顶过 4/8 小节线（INVARIANTS #48 尾注 / #49）"}
+
 METERS = [(2, 4), (3, 4), (4, 4), (5, 4), (2, 2), (3, 2),
           (5, 8), (6, 8), (7, 8), (9, 8), (12, 8), (3, 8), (2, 8), (4, 8)]
 
@@ -342,8 +357,13 @@ def coverage_errors(stats):
     return out
 
 
-def audit(exe, count=None, seed=None, keep=False, stats=None):
-    """跑若干份随机小曲，返回 (违规列表, 统计, 保留目录或 None)。"""
+def audit(exe, count=None, seed=None, keep=False, stats=None, known=()):
+    """跑若干份随机小曲，返回 (违规列表, 统计, 保留目录或 None)。
+
+    `known` 是「已知边界」的 (seed, 份内序号) 集合：命中的那一份仍然进违规
+    列表（判据归判据），但**不打印成 [FAIL]**——同一份报告里不能一句说
+    「已知边界」、另一句冒充「失败」（#37）。
+    """
     stats = new_stats() if stats is None else stats
     bad = []
     td = tempfile.mkdtemp(prefix="m2j-rand-")
@@ -352,7 +372,7 @@ def audit(exe, count=None, seed=None, keep=False, stats=None):
     idx = 0
     for sd, n in runs:
         rng = random.Random(sd)
-        for _ in range(n):
+        for k in range(n):
             div = 480 if rng.random() < 0.75 else rng.choice(
                 [96, 192, 240, 384, 960, 1024])
             # 半数素材加人性化抖动：只晚到 0~15 tick（真实演奏的提前量）。
@@ -391,10 +411,31 @@ def audit(exe, count=None, seed=None, keep=False, stats=None):
             stats["fixtures"] += 1
             if errs:
                 bad.append("%s: %s" % (tag, "；".join(errs[:4])))
-                for ln in errs[:6]:
-                    print("   [FAIL] " + ln)
+                stats.setdefault("bad_keys", set()).add((sd, k))
+                if (sd, k) in known:
+                    print("   [已知边界] %s —— %s" % (tag, KNOWN_BAD[(sd, k)]))
+                else:
+                    for ln in errs[:6]:
+                        print("   [FAIL] " + ln)
             idx += 1
     return bad, stats, (td if keep or bad else None)
+
+
+def known_boundary_errors(bad_keys):
+    """已知边界登记册的双向判据，返回违规列表。
+
+    名单外的红是回归；名单里的不再红说明已经修好，必须把那条从 KNOWN_BAD
+    删掉——否则下一处真回归会被一条过期的「已知边界」挡住。
+    """
+    got = set(bad_keys)
+    reg = set(KNOWN_BAD)
+    out = []
+    for sd, k in sorted(got - reg):
+        out.append("回归：seed %d 第 %d 份变红，不在已知边界名单里" % (sd, k))
+    for sd, k in sorted(reg - got):
+        out.append("已知边界不再复现：seed %d 第 %d 份——修好了就从 KNOWN_BAD 删掉这条"
+                   % (sd, k))
+    return out
 
 
 def self_test():
@@ -508,6 +549,14 @@ def self_test():
     ck(CT.compare_outputs("t1", tl, hh_bad, xx) != [],
        "HTML 拍号被改掉必须报错（负向验证）")
 
+    # 7) 已知边界登记册：名单外的红要报回归，名单里的不再红要报「已修好」
+    ck(known_boundary_errors(set(KNOWN_BAD)) == [],
+       "名单内全红时不报错：%r" % (known_boundary_errors(set(KNOWN_BAD)),))
+    ck(len(known_boundary_errors(set(KNOWN_BAD) | {(KNOWN_BAD_SEED, 0)})) == 1,
+       "名单外新增一处红必须报回归")
+    ck(len(known_boundary_errors(set())) == len(KNOWN_BAD),
+       "名单里的那一份不再红时必须提示删掉这条（否则过期条目会挡住真回归）")
+
     print("check_random_score self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL] " + f)
@@ -534,12 +583,23 @@ def main():
     if keep_dir:
         print("失败/保留样本目录：" + keep_dir)
 
+    # 全量跑（没指定 --seed / --count）时补一趟已知边界：只跑取证用的那 40 份，
+    # 判据是双向的（见 known_boundary_errors）。单独指定 seed 时不带这趟，
+    # 免得探针用法被登记册判红。
+    kb = []
+    if seed is None and count is None:
+        _kb_bad, kb_stats, _ = audit(exe, KNOWN_BAD_PIECES, KNOWN_BAD_SEED,
+                                     known=set(KNOWN_BAD))
+        kb = known_boundary_errors(kb_stats.get("bad_keys", set()))
+        for line in kb:
+            print("[FAIL] " + line)
+
     cov = coverage_errors(stats)
     for c in cov:
         print("[未核] " + c)
-    if bad:
+    if bad or kb:
         print("随机小曲自检失败：%d 份（核过 %d 份 / %d 个音符）"
-              % (len(bad), stats["pieces"], stats["notes"]))
+              % (len(bad) + len(kb), stats["pieces"], stats["notes"]))
         return 1
     if cov:
         print("随机小曲守卫未核：%s" % "；".join(cov))
@@ -551,6 +611,9 @@ def main():
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
              stats["bars"], stats["option_args"], len(stats["divisions"]),
              len(stats["meters"])))
+    print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
+          "名单外新增红即回归，名单内不再红即已修好"
+          % (len(KNOWN_BAD), KNOWN_BAD_SEED, KNOWN_BAD_PIECES))
     return 0
 
 
