@@ -2628,6 +2628,49 @@ int main() {
               "通道 1 的短音流未被误判成倚音（阈值与隔离双重保险）");
     }
 
+
+    // ---- 跨过小节线的音不判倚音（v1.239.0）----
+    //
+    // 随机小曲守卫直到 v1.239 才真造出跨小节长音，一造出来就撞见这条：
+    // 小节末一颗 40 tick 的音跨过小节线 20 tick，紧跟着下一小节的长音，旧判据
+    // 只看「前导音极短 + 主音够长 + 尾部紧贴主音头部」，把它当成倚音整颗跳过
+    // （倚音不占拍），上一小节于是印出 4.75 拍 / 拍号应 5 拍，`--verify` 以 5
+    // 退出。跨过小节线的音不可能是「指向下一音的装饰音」——它是自己的尾巴。
+    {
+        std::cout << "\n测试跨小节线的音不判倚音（v1.239.0）\n";
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        auto add = [&](long t, long dur, long raw, int p) {
+            NoteEvent n;
+            n.startTicks = t; n.durationTicks = dur; n.rawDurationTicks = raw;
+            n.pitch = p; n.track = 0; n.channel = 0; n.velocity = 90;
+            d.notes.push_back(n);
+        };
+        add(1900, 40, 40, 65);    // 音尾跨过第 1 小节线（1920）20 tick
+        add(1960, 960, 960, 61);  // 下一小节的长音，间隔 20 tick
+        ExpressionMap e(d);
+        check(!e.isGraceNote(1900, 0), "跨过小节线的音不是倚音（旧版整颗被跳过）");
+        check(!e.noteAt(1960, 0).hasGrace(),
+              "下一小节的主音不该带上倚音标记");
+
+        // 负向：同一小节内的极短前导音仍然是倚音——判据不能为此改废。
+        MidiData d2;
+        d2.division = 480;
+        d2.timeSig = TimeSignature{4, 2, true};
+        auto add2 = [&](long t, long dur, long raw, int p) {
+            NoteEvent n;
+            n.startTicks = t; n.durationTicks = dur; n.rawDurationTicks = raw;
+            n.pitch = p; n.track = 0; n.channel = 0; n.velocity = 90;
+            d2.notes.push_back(n);
+        };
+        add2(900, 40, 40, 65);
+        add2(960, 960, 960, 61);
+        ExpressionMap e2(d2);
+        check(e2.isGraceNote(900, 0), "同小节内的极短前导音仍是倚音");
+        check(e2.noteAt(960, 0).hasGrace(), "同小节的主音带倚音标记");
+    }
+
     // ---- 同 tick 的极短音不是倚音（v1.194.0）----
     //
     // 一短一长同时起音在 MIDI 里很常见（和弦里有一颗被瞬间放掉、导出器把

@@ -4698,6 +4698,12 @@ ExpressionMap::ExpressionMap(const MidiData& data) {
         // 按通道判定：旋律和伴奏各自独立，跨通道误连不会出现。
         std::map<int, std::vector<const NoteEvent*>> byCh;
         for (const auto* p : ns) byCh[p->channel].push_back(p);
+        // 倚音不许跨过小节线（v1.239）。跨线的音不是「指向下一音的装饰音」，
+        // 而是它自己的尾巴：判成倚音会**整颗**被跳过（不占拍），上一小节因此
+        // 少拍，`--verify` 报「印出 4.75 拍 / 拍号应 5 拍」并以 5 退出。
+        // 这个形状只有跨小节长音真出现在样本里才会暴露——随机小曲守卫此前
+        // 把音长夹在小节线内，一颗都没造过（.probe/v1239/scan_tie.py）。
+        const BarGrid gGrace = barGridOf(data);
         for (auto& [ch, chv] : byCh) {
             (void)ch;
             std::stable_sort(chv.begin(), chv.end(),
@@ -4726,6 +4732,11 @@ ExpressionMap::ExpressionMap(const MidiData& data) {
                 if (i >= 2 && chv[i - 2]->startTicks == prev->startTicks) continue;
                 const long gap = cur->startTicks - (prev->startTicks + prevRaw);
                 if (gap < -div / 8 || gap > div / 16) continue;    // 紧贴主音头部
+                // 跨过小节线的音不许当倚音（见上面的说明）：它自己就是主音，
+                // 整颗跳过会把上一个音节拍吃掉。
+                if (prev->startTicks + prevRaw >
+                        gGrace.barEnd(gGrace.barIndex(prev->startTicks)))
+                    continue;
                 graceNotes_.insert({prev->startTicks, prev->channel});
                 NoteExpression& dst = notes_[{cur->startTicks, cur->channel}];
                 dst.gracePitch = prev->pitch;

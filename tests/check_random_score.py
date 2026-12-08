@@ -9,7 +9,10 @@ division 的分布由人挑；本脚本用固定种子现场生成一批「规�
     途中可变拍号，每段 1~3 小节；
   - 时值取全 / 附点二分 / 二分 / 附点四分 / 四分 / 八分 / 十六分，另有
     **三连音**（一拍三等分，只在 division 能被 3 整除时生成）；
-  - 弱起（小节开头留空）、跨小节长音、和弦（同拍多音）；
+  - 弱起（小节开头留空）、跨小节长音、和弦（同拍多音）；跨小节长音直到
+    v1.239.0 才真造出来：此前音长被 `min(dur, bar_end - at)` 夹在小节线内，
+    实测 200 份 / 4680 个音 / **0 颗**（`.probe/v1239/scan_tie.py`），docstring
+    写着覆盖、判据其实空转（#33）；
   - 半数素材加「人类化」扰动：音头**只许晚到** 0~15 tick、时值 0.85
     门限（gate）——提前与叠音是探针自己造的病，不是真实演奏的形状；
   - division 覆盖 96 / 192 / 240 / 384 / 480 / 960 / 1024。
@@ -69,6 +72,8 @@ MIN_BARS = 240
 MIN_TRIPLET_GROUPS = 90
 MIN_OPTION_ARGS = 120
 MIN_THREE_WAY_METER_CMP = 130
+# 跨小节长音（v1.239.0 起才真造）：默认 32 份实测 55 颗，下限留余量。
+MIN_CROSSBAR = 40
 
 METERS = [(2, 4), (3, 4), (4, 4), (5, 4), (2, 2), (3, 2),
           (5, 8), (6, 8), (7, 8), (9, 8), (12, 8), (3, 8), (2, 8), (4, 8)]
@@ -134,7 +139,8 @@ def build_piece(rng, div, jitter=0):
             t0.add(start, MF.meta(0x51, rng.choice(
                 [500000, 600000, 750000, 428571]).to_bytes(3, "big")))
 
-    stats = {"bars": 0, "triplets": 0, "meters": set(), "notes_made": 0}
+    stats = {"bars": 0, "triplets": 0, "meters": set(), "notes_made": 0,
+             "crossbar": 0}
     t1 = MF.Track()
     t1.add(0, MF.meta(0x03, b"Lead"))
     t1.program(0, rng.choice([0, 40, 73, 19]), 0)
@@ -183,12 +189,38 @@ def build_piece(rng, div, jitter=0):
                 # 连不抖动都挤出去（前一个音被推迟后正好收在小节线上）就让
                 # 本小节收尾——不硬塞一颗 1 tick 的音，那也是病态输入。
                 j = rng.randint(0, jitter) if jitter else 0
-                at = max(prevEnd, tick + j)
-                if at > bar_end - unit:
-                    at = max(prevEnd, tick)
+                if prevEnd > tick:
+                    # 上一颗音跨过了本小节线：本小节第一颗音从长音尾巴之后
+                    # 再晚到 j——这就是「上一小节带长音 + 下一小节晚到」的
+                    # 形状，v1.238 的小节线归位判据正是冲它来的。不许退到
+                    # 线内，否则跨小节长音刚造出来就被自己抹平。
+                    at = prevEnd + j
+                    if at >= bar_end:
+                        at = prevEnd
+                else:
+                    at = max(prevEnd, tick + j)
+                    if at > bar_end - unit:
+                        at = max(prevEnd, tick)
                 if at >= bar_end:
                     break
-                dur = max(unit, min(dur, bar_end - at))
+                # 跨小节长音：docstring 从 v1.232 起就写着「跨小节长音」，但
+                # 音长一直被 `min(dur, bar_end - at)` 夹在小节线内——实测 200
+                # 份 / 4680 个音 / **0 颗**（.probe/v1239/scan_tie.py）。这一族
+                # 只有真出现在样本里才算覆盖，所以按概率造：尾巴落在下一小节
+                # 内，最多跨一条线，长度取「写得出休止符」与「写不出」两档。
+                cross = 0
+                if at + unit <= bar_end and rng.random() < 0.10:
+                    # 三档：1/16 拍与 1/8 拍写不出休止符（只能归位或忽略），
+                    # 1/4 拍写得出（谱面该用一个八分休止符如实表达）。刻意不取
+                    # 1/12 拍——那一档同时落在三连音判据的 TERNARY 集合里，会
+                    # 造出「单颗 1/12 拍被判成三连音组」的病态形状，测的就不再
+                    # 是跨小节长音而是三连音判据的已知边界（#40）。
+                    cross = rng.choice([div // 16, div // 8, div // 4])
+                if cross:
+                    dur = min(bar_end - at + cross, 2 * div)
+                    stats["crossbar"] += 1
+                else:
+                    dur = max(unit, min(dur, bar_end - at))
                 t1.note(0, pitch, rng.randint(60, 110), at, dur)
                 prevEnd = at + dur
                 stats["notes_made"] += 1
@@ -270,7 +302,8 @@ def measure_report(report, stats):
 
 def new_stats():
     return {"pieces": 0, "fixtures": 0, "notes": 0, "bars_checked": 0,
-            "bars": 0, "triplets": 0, "option_args": 0, "pieces_with_opts": 0,
+            "bars": 0, "triplets": 0, "crossbar": 0, "option_args": 0,
+            "pieces_with_opts": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
@@ -300,6 +333,9 @@ def coverage_errors(stats):
     if stats.get("meter_cmp", 0) < MIN_THREE_WAY_METER_CMP:
         out.append("逐小节名义拍号只比过 %d 处（下限 %d）"
                    % (stats.get("meter_cmp", 0), MIN_THREE_WAY_METER_CMP))
+    if stats.get("crossbar", 0) < MIN_CROSSBAR:
+        out.append("跨小节长音只有 %d 颗（下限 %d）：音尾越线这一族本次未覆盖"
+                   % (stats.get("crossbar", 0), MIN_CROSSBAR))
     if len(stats.get("divisions", ())) < 2:
         out.append("division 只出现过 %d 种（下限 2）"
                    % len(stats.get("divisions", ())))
@@ -326,6 +362,7 @@ def audit(exe, count=None, seed=None, keep=False, stats=None):
             stats["divisions"].add(div)
             stats["bars"] += gen["bars"]
             stats["triplets"] += gen["triplets"]
+            stats["crossbar"] += gen["crossbar"]
             stats["meters"] |= gen["meters"]
             stats["option_args"] += len(opts)
             if opts:
@@ -390,6 +427,12 @@ def self_test():
     _, s960 = build_piece(random.Random(11), 960)
     ck(isinstance(s960["triplets"], int) and s960["triplets"] >= 0,
        "三连音计数是真数出来的")
+    # 跨小节长音：docstring 从 v1.232 起就写着，实现直到 v1.239 才真造
+    # （夹在小节线内 → 200 份 0 颗）。生成器一旦又把它关掉，这里先红。
+    cross_total = sum(build_piece(random.Random(k), 480)[1]["crossbar"]
+                      for k in range(20))
+    ck(cross_total >= 5,
+       "20 份里必须真造出跨小节长音，实测 %d 颗" % cross_total)
 
     # 3) 报告判据：缺行 / 有 FAIL / 非零 rc 都必须报错
     good = "x.mid: 输出自检通过：1 个 part × 2 小节\nx.mid: 文本谱核对 1 行 / 2 小节"
@@ -419,11 +462,12 @@ def self_test():
     full.update(pieces=MIN_PIECES, fixtures=MIN_PIECES, notes=MIN_NOTES,
                 bars_checked=MIN_BARS, triplets=MIN_TRIPLET_GROUPS,
                 option_args=MIN_OPTION_ARGS, meter_cmp=MIN_THREE_WAY_METER_CMP,
+                crossbar=MIN_CROSSBAR,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
     ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
        % (coverage_errors(full),))
     for key in ("pieces", "notes", "bars_checked", "triplets", "option_args",
-                "html_tracks", "meter_cmp"):
+                "html_tracks", "meter_cmp", "crossbar"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
@@ -501,11 +545,11 @@ def main():
         print("随机小曲守卫未核：%s" % "；".join(cov))
         return 1
     print("随机小曲守卫通过：核过 %d 份 / %d 个音符 / %d 小节拍数守恒 / "
-          "%d 处逐小节拍号 / %d 组三连音 / %d 个小节 / %d 个选项实参 / "
-          "%d 种 division / %d 种拍号"
+          "%d 处逐小节拍号 / %d 组三连音 / %d 颗跨小节长音 / %d 个小节 / "
+          "%d 个选项实参 / %d 种 division / %d 种拍号"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
-             stats["meter_cmp"], stats["triplets"], stats["bars"],
-             stats["option_args"], len(stats["divisions"]),
+             stats["meter_cmp"], stats["triplets"], stats["crossbar"],
+             stats["bars"], stats["option_args"], len(stats["divisions"]),
              len(stats["meters"])))
     return 0
 
