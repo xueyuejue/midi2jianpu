@@ -14471,6 +14471,72 @@ int main() {
               "跨线组的谱面不出现 3(...)，谱面: " + sCross);
     }
 
+    std::cout << "\n测试 v1.243.0：小节线前的碎屑音头归位\n";
+    {
+        auto addQ = [](MidiData& d, long s, long dur, int p) {
+            NoteEvent n;
+            n.startTicks = s; n.durationTicks = dur; n.pitch = p;
+            n.track = 0; n.channel = 0;
+            d.notes.push_back(n);
+        };
+        // div=192、4/8（一小节 384 tick）。随机小曲守卫的 seed 121 第 38 份
+        // 就是这个形状：前几列 48 + 72 + 72 + 192 已经正好 384，末尾那颗落在
+        // 小节线前 16 tick、又要跨线续写的音再被印成 `%%`（24 tick），一小节
+        // 变成 2.125 拍。16 tick = 1/12 拍，时值表里没有这一档，写不出来。
+        auto makeData = [&](long sliverStart, bool withPrev) {
+            MidiData d;
+            d.division = 192;
+            d.timeSig = TimeSignature{4, 3, true};   // 4/8：一小节 384 tick
+            addQ(d, 0, 48, 60);
+            addQ(d, 48, 64, 62);                     // 1/3 拍：只在 1/24 网格上
+            addQ(d, 112, 64, 64);
+            addQ(d, 176, sliverStart - 176, 65);     // 收在碎屑音头上
+            if (withPrev || sliverStart != 368) { }
+            addQ(d, sliverStart, 24, 67);            // 碎屑音头：只剩 384-sliverStart
+            addQ(d, 448, 320, 69);                   // 下一小节的第一颗音
+            return d;
+        };
+
+        MidiData ok = makeData(368, true);
+        const QuantizeReport ro = quantizeTiming(ok);
+        long s67 = -1, d67 = 0, d65 = 0;
+        for (const auto& n : ok.notes) {
+            if (n.pitch == 67) { s67 = n.startTicks; d67 = n.durationTicks; }
+            if (n.pitch == 65) d65 = n.durationTicks;
+        }
+        check(s67 == 384,
+              "碎屑音头归到小节线（4/8 = 384 tick），实际 " + std::to_string(s67));
+        check(d67 == 8, "音尾不动、时值相应缩短，实际 " + std::to_string(d67));
+        check(d65 == 208, "上一颗收在同一点上的音补满到小节线，实际 " + std::to_string(d65));
+        check(ro.adjusted > 0, "修正记进了 QuantizeReport::adjusted");
+
+        // 端到端：归位之后这一小节正好 2 拍，自检不再报「印出 2.125 拍」。
+        const std::string txt = formatJianpu(ok, estimateKey(ok));
+        const TextVerifyReport vr = verifyTextScore(txt, ok, false);
+        check(vr.ok(), "归位后文本谱自检通过，报告: " + formatTextVerifyReport(vr, "t"));
+
+        // 负例①：碎屑本身能写成休止符（div/8 = 24 tick）时是**真休止**，
+        // 不许挪——挪了就把一小节开头的空拍印丢。
+        MidiData rest24 = makeData(360, true);
+        quantizeTiming(rest24);
+        long s67b = -1;
+        for (const auto& n : rest24.notes)
+            if (n.pitch == 67) s67b = n.startTicks;
+        check(s67b == 360, "能写成休止符的 24 tick 空档不动，实际 " + std::to_string(s67b));
+
+        // 负例②：本小节没有「正好收在碎屑音头上」的上一颗音时不动——
+        // 那种情形小节末尾本来就空着，是另一道判据（小节开头归位遍）的事。
+        MidiData alone = makeData(368, false);
+        alone.notes.erase(std::remove_if(alone.notes.begin(), alone.notes.end(),
+                                         [](const NoteEvent& n) { return n.pitch == 65; }),
+                          alone.notes.end());
+        quantizeTiming(alone);
+        long s67c = -1;
+        for (const auto& n : alone.notes)
+            if (n.pitch == 67) s67c = n.startTicks;
+        check(s67c == 368, "没有收在同一点上的上一颗音时不动，实际 " + std::to_string(s67c));
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

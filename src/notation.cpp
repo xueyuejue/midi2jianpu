@@ -1073,6 +1073,88 @@ QuantizeReport quantizeTiming(MidiData& data) {
         }
     }
 
+    // ---- 小节尾的碎屑音头归位（v1.243.0） ----
+    // 上一段处理「下一小节晚到」，这一段是它的镜像：**本小节末尾早到**。
+    // 一颗音头落在小节线前不足 1/8 拍的位置，而且它自己要跨过小节线续写，
+    // 那几 tick 既没有音符字形（时值表里没有 1/24 拍这一档，只能按最近的
+    // `%%` 记、凭空多印 1/8 拍），也写不出休止符——这一小节必然印多。
+    // 随机小曲守卫的 seed 121 第 38 份（div=192、4/8 小节）就是这样：
+    // 48 + 72 + 72 + 192 已经正好 384 tick，末尾那颗 8 tick 的碎屑再印成
+    // `%%` 就变成 2.125 拍（v1.241 登记成已知边界的那一处）。
+    //
+    // 做法：把这颗音头后移到小节线上（等于让它成为下一小节的第一列），音尾
+    // 不动、时值相应缩短；上一颗收在同一个 tick 上的音补满到小节线，于是本
+    // 小节正好满拍，碎屑不再被写成字形。音尾不变 = 听见的长度不变。
+    {
+        const BarGrid cGrid = barGridOf(data);
+        // 只有**写不出来**的碎屑才动：能写成休止符（1/8、1/4、3/8 拍）或者
+        // 本身就是一个可记谱档位的，谱面如实记出来即可，不需要归位。
+        auto writableSliver = [&](long ticks) {
+            return ticks <= 0 ||
+                   ticks == div / 8 || ticks == div / 4 || ticks == (div * 3) / 8 ||
+                   canNotateExactly(ticks, div);
+        };
+        std::map<int, std::vector<size_t>> byTrack3;
+        for (size_t i = 0; i < data.notes.size(); i++)
+            byTrack3[data.notes[i].track].push_back(i);
+        for (auto& tkv : byTrack3) {
+            const auto& idxs = tkv.second;
+            // 同一起音的音符（和弦 / 同轨叠音）必须一起挪，否则挪走一颗之后
+            // 另一颗在同一位置仍然跨线，判据会因为它不再是「碎屑」而放过。
+            std::map<long, std::vector<size_t>> byStart;
+            for (size_t j : idxs) byStart[data.notes[j].startTicks].push_back(j);
+            for (auto& skv : byStart) {
+                const long s = skv.first;
+                auto& same = skv.second;
+                const long bar = cGrid.barIndex(s);
+                const long barStart = cGrid.barStart(bar);
+                const long barEnd = cGrid.barEnd(bar);
+                const long sliver = barEnd - s;
+                if (sliver <= 0 || s <= barStart) continue;         // 不在本小节内部
+                if (sliver >= restGateTicks(div)) continue;         // 空档够大，另有判据
+                if (writableSliver(sliver)) continue;
+                if (cGrid.barIndex(barEnd) <= bar) continue;        // 小节线之外没有下一小节
+                bool crosses = false;
+                long endTick = 0;
+                for (size_t j : same) {
+                    const long e = data.notes[j].startTicks + data.notes[j].durationTicks;
+                    if (e > barEnd) crosses = true;
+                    endTick = std::max(endTick, e);
+                }
+                if (!crosses) continue;
+                // 挪过去之后不许紧贴着下一个音头：那正是 v1.239.0 立下的
+                // 「倚音」判据（前导音极短且紧贴主音头部）。真的紧贴时说明
+                // 这颗音本来就是下一个音的装饰前缀，挪到小节线后会被读成
+                // `(1)b6,` 这种倚音——v1.243 实测踩到过：cross_bar_grace
+                // 那份谱面本来印 `1%%` + `-%%` 续写，挪完变成了倚音。
+                // 这一支不挪，退回原来的记法（那一小节仍按近似记谱如实报）。
+                long nextOn = -1;
+                for (size_t j : idxs) {
+                    const long t = data.notes[j].startTicks;
+                    if (t <= s) continue;
+                    if (nextOn < 0 || t < nextOn) nextOn = t;
+                }
+                if (nextOn >= 0 && nextOn - endTick < div / 8) continue;
+                // 上一颗音必须正好收在这个 tick 上：它补满到小节线后，本小节
+                // 从头到尾不留洞。收得更早说明小节末尾本来就空着（真休止），
+                // 那段空白由上面的归位遍按休止符口径处理，不归这里管。
+                std::vector<size_t> prevs;
+                for (size_t j : idxs) {
+                    const NoteEvent& p = data.notes[j];
+                    if (p.startTicks >= s || p.startTicks < barStart) continue;
+                    if (p.startTicks + p.durationTicks == s) prevs.push_back(j);
+                }
+                if (prevs.empty()) continue;
+                for (size_t j : prevs) data.notes[j].durationTicks += sliver;
+                for (size_t j : same) {
+                    data.notes[j].startTicks = barEnd;
+                    data.notes[j].durationTicks -= sliver;   // 音尾不动
+                }
+                rep.adjusted += (int)(prevs.size() + same.size());
+            }
+        }
+    }
+
     // 音头被吸附后顺序可能变化，重新排一次
     std::stable_sort(data.notes.begin(), data.notes.end(),
                      [](const NoteEvent& a, const NoteEvent& b) {

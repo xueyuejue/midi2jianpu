@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2219 项）
+      - name: 单元测试（2226 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -125,7 +125,7 @@ jobs:
           python3 tests/check_three_way.py --self-test
           python3 tests/check_three_way.py
 
-      - name: 随机合法小曲三端守卫（40 项自测 + 32 份随机小曲 + 32 份同轨双声部 + 40 份已知边界）
+      - name: 随机合法小曲三端守卫（42 项自测 + 32 份随机小曲 + 32 份同轨双声部 + 40 份回归锚点）
         # 自带素材：随机生成 14 种拍号 / 弱起 / 跨小节长音 / 三连音 / 人性化
         # 抖动（只许晚到、不叠音）的合法小曲，再叠随机选项，三端结构判据
         # 与 --verify 一起核。v1.232.0 的 approxHole 就是它抓出来的：旧版把
@@ -224,7 +224,7 @@ jobs:
           python3 tests/check_lyric_sync.py --self-test
           python3 tests/check_lyric_sync.py
 
-      - name: CLI 端到端冒烟（195 组）
+      - name: CLI 端到端冒烟（196 组）
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 

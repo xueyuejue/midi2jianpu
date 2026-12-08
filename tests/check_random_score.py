@@ -79,20 +79,26 @@ MIN_CROSSBAR = 40
 MIN_POLY_PIECES = 32
 MIN_POLY_BASS = 60
 
-# ---- 已知边界登记册（v1.241.0）----
+# ---- 已知边界登记册（v1.241.0 立，v1.243.0 清空）----
 #
-# 1920 份随机小曲（seed 112~159）实测只剩这一处红：div=192 下 64 tick 与
+# 立册时的边界是 div=192 下「小节线前那颗写不出字形的碎屑音头」：64 tick 与
 # 8 tick 都不是能记的档（最近档 72 / 24），末小节的几列各上取整一次，攒起来
-# 就把 4/8 小节顶过拍号。修法试过一版「按小节记印出量、给每列设预算」，1920
-# 份里红从 1 涨到 42（超拍 18 行 / 少拍 67 行，预算把能记的列拆碎后洞无处
-# 可补），已整体回滚——见 INVARIANTS #49。
+# 就把 4/8 小节顶成 2.125 拍。v1.241 试过「按小节记印出量、给每列设预算」，
+# 1920 份里红从 1 涨到 42（超拍 18 行 / 少拍 67 行），已整体回滚（#49）。
 #
-# 登记册是**双向**判据：名单外的红 = 回归（判失败）；名单里的不再红 = 已修好
-# （也判失败，提示把这条删掉）。这样这条边界既不会被悄悄放大，也不会修好了
-# 还赖在名单里。取证的 40 份是 1920 份的子集，跑一次约 6 秒。
+# v1.243.0 换了个方向才修好：不动每列的取整，而是把**音头**从「小节线前不足
+# 1/8 拍」的位置挪到小节线上（音尾不动），上一颗收在同一点上的音补满到小节线。
+# 1920 份（seed 112~159）重扫 **0 处红**，于是这条登记按双向判据必须删掉。
+#
+# 登记册机制留着（空名单）：下一处修不动的边界仍按同一套记法登记，判据依旧
+# 双向——名单外的红 = 回归（判失败）；名单里的不再红 = 已修好（也判失败，
+# 提示把这条删掉）。这样边界既不会被悄悄放大，也不会修好了还赖在名单里。
+#
+# seed 121 的这 40 份现在是**常驻回归锚点**：名单空了也照跑，用来盯住 v1.243
+# 修好的那一份不许再红（它就是 1920 份里当初唯一的那处）。跑一次约 6 秒。
 KNOWN_BAD_SEED = 121
 KNOWN_BAD_PIECES = 40
-KNOWN_BAD = {(121, 38): "div=192 上取整累积顶过 4/8 小节线（INVARIANTS #48 尾注 / #49）"}
+KNOWN_BAD = {}
 
 METERS = [(2, 4), (3, 4), (4, 4), (5, 4), (2, 2), (3, 2),
           (5, 8), (6, 8), (7, 8), (9, 8), (12, 8), (3, 8), (2, 8), (4, 8)]
@@ -468,14 +474,17 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
     return bad, stats, (td if keep or bad else None)
 
 
-def known_boundary_errors(bad_keys):
+def known_boundary_errors(bad_keys, registry=None):
     """已知边界登记册的双向判据，返回违规列表。
 
     名单外的红是回归；名单里的不再红说明已经修好，必须把那条从 KNOWN_BAD
     删掉——否则下一处真回归会被一条过期的「已知边界」挡住。
+
+    registry 只为自测存在：真名单现在是空的，不自测就没法构造非空名单，
+    三条判据会全部空转（#32：数不出项数 = 判据空转）。
     """
     got = set(bad_keys)
-    reg = set(KNOWN_BAD)
+    reg = set(KNOWN_BAD) if registry is None else set(registry)
     out = []
     for sd, k in sorted(got - reg):
         out.append("回归：seed %d 第 %d 份变红，不在已知边界名单里" % (sd, k))
@@ -611,12 +620,22 @@ def self_test():
        "HTML 拍号被改掉必须报错（负向验证）")
 
     # 7) 已知边界登记册：名单外的红要报回归，名单里的不再红要报「已修好」
-    ck(known_boundary_errors(set(KNOWN_BAD)) == [],
-       "名单内全红时不报错：%r" % (known_boundary_errors(set(KNOWN_BAD)),))
-    ck(len(known_boundary_errors(set(KNOWN_BAD) | {(KNOWN_BAD_SEED, 0)})) == 1,
+    #
+    # 用合成名单（{7: 3}）而不是真名单：v1.243.0 把真名单清空之后，
+    # 拿真名单跑这三条全是空转（空集合减空集合永远是空）——判据看着还在，
+    # 其实一个方向都判不出来了（#32）。
+    SYNTH = {(7, 3)}
+    ck(known_boundary_errors(SYNTH, SYNTH) == [],
+       "名单内全红时不报错：%r" % (known_boundary_errors(SYNTH, SYNTH),))
+    ck(len(known_boundary_errors(SYNTH | {(7, 4)}, SYNTH)) == 1,
        "名单外新增一处红必须报回归")
-    ck(len(known_boundary_errors(set())) == len(KNOWN_BAD),
+    ck(len(known_boundary_errors(set(), SYNTH)) == 1,
        "名单里的那一份不再红时必须提示删掉这条（否则过期条目会挡住真回归）")
+    # 空名单 + 空名单不许报错（真名单现在是空的，这条是它的常态）
+    ck(known_boundary_errors(set(), set()) == [], "空名单不报错")
+    # 真名单为空时，任何红都必须是回归而不是「已知边界」
+    ck(len(known_boundary_errors({(121, 38)})) == 1 if not KNOWN_BAD else True,
+       "真名单为空时 seed 121 第 38 份再红就是回归")
 
     print("check_random_score self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
@@ -685,9 +704,14 @@ def main():
              stats["poly_bass"], stats["poly_pieces"], stats["bars"],
              stats["option_args"], len(stats["divisions"]),
              len(stats["meters"])))
-    print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
-          "名单外新增红即回归，名单内不再红即已修好"
-          % (len(KNOWN_BAD), KNOWN_BAD_SEED, KNOWN_BAD_PIECES))
+    if KNOWN_BAD:
+        print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
+              "名单外新增红即回归，名单内不再红即已修好"
+              % (len(KNOWN_BAD), KNOWN_BAD_SEED, KNOWN_BAD_PIECES))
+    else:
+        print("已知边界登记：0 处（名单为空）——seed %d 的 %d 份照跑，"
+              "作为 v1.243.0 修好那一处的常驻回归锚点，一处红都不许有"
+              % (KNOWN_BAD_SEED, KNOWN_BAD_PIECES))
     return 0
 
 
