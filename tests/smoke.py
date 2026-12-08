@@ -8031,6 +8031,65 @@ def main():
           "CC121 复位 Expression" in rp["html"],
           "CLI 与 HTML 面板说出两个复位信号（此前计数只写不读）", rp["so"][:220])
 
+    group("[193] v1.238.0 晚到的下一小节不许把上一小节的音尾拉过小节线")
+    # 取证样本（随机小曲守卫 seed 106 第 4 份，406 字节）原样入册：7/8 -> 6/8
+    # -> 2/8 -> 2/2 五小节，第二小节整体晚到 32 tick。旧版把第一小节最后一颗
+    # 音拉成 1/3 拍去补这个洞，音尾越过小节线：第一小节印出 3.583 拍、第二
+    # 小节 2.917 拍，--verify 报「拍数不守恒」并以 5 退出。
+    smf193 = bytes.fromhex(
+        "4d546864000000060001000201804d54726b0000004f00ff0309436f6e647563746f7200"
+        "ff51030927c000ff58040703180800ff5902fe018a40ff5804060318088900ff58040203"
+        "180800ff51030b71b08300ff58040201180800ff5103068a1b00ff2f004d54726b000001"
+        "2900ff03044c65616400c0000090485d810080484000904a508100804a4000904c4b8100"
+        "804c4000904a608100804a4000904a4b8100804a4000904b478100804b4000904b488100"
+        "804b4000904c618100804c4000904b6c8100804b4000904a3e60804a4000904b4c60804b"
+        "4018904a5f8100804a400090494581008049400090486b81008048400090486b84408048"
+        "40009049506080494000904a4948804a4000904a578140804a4000904b6a8140804b4000"
+        "904b428300804b4000904a6e8100804a4000904a4d8100804a4000904b658100804b4000"
+        "904c4060804c4000904b5b8300804b4000904b418140804b400090476760804740009049"
+        "3d810080494000904a418100804a4000904945810080494000904a548300804a4000904b"
+        "5a8600804b4000ff2f00"
+    )
+    mid193 = os.path.join(tmp, "late_downbeat.mid")
+    open(mid193, "wb").write(smf193)
+
+    def _triplet_sizes193(text):
+        """每个 3(...) 组里有几个音头。开口可能带在行首或音头之间。"""
+        sizes, cur, inside = [], 0, False
+        for tok in re.split(r"\s+", text):
+            if not tok:
+                continue
+            if tok.startswith("3("):
+                rest = tok[2:]
+                inside, cur = True, 0
+                if rest.endswith(")"):
+                    sizes.append(1)
+                    inside = False
+                elif rest:
+                    cur = 1
+                continue
+            if not inside:
+                continue
+            if tok == ")":
+                sizes.append(cur)
+                inside = False
+            elif tok.endswith(")"):
+                sizes.append(cur + 1)
+                inside = False
+            else:
+                cur += 1
+        return sizes
+
+    rc193, so193, se193 = run(exe, mid193, "--verify")
+    check(rc193 == 0, "归位后自检通过（旧版退出码 5）",
+          "%d %s" % (rc193, (so193 + se193)[-200:]))
+    check("[FAIL]" not in so193 and "每小节拍数守恒" in so193,
+          "文本谱每小节拍数守恒，没有失败行", so193[-260:])
+    sizes193 = _triplet_sizes193(so193)
+    check(len(sizes193) >= 3 and all(n == 3 for n in sizes193),
+          "三连音组整组三个音头，不在小节线处裂成单音组：%r" % (sizes193,),
+          so193[-260:])
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

@@ -5572,6 +5572,67 @@ check(r139.plain.t.includes('[ff]') && r139.plain.x.includes('<ff/>') &&
   r139.plain.lab);
 console.log('');
 console.log('');
+// ---- 140. v1.238.0 晚到的下一小节不许把上一小节的音尾拉过小节线 ----
+// 与 CLI 冒烟 [193] 共用同一份取证样本（随机小曲守卫 seed 106 第 4 份）：第二
+// 小节整体晚到 32 tick，旧版把第一小节最后一颗音 gate 合并拉过小节线，三连音
+// 组就在小节线处裂成单音组。字节取自 tests/smoke.py 的 smf193，不另造一份。
+const smf140 = new Uint8Array(Buffer.from(
+  '4d546864000000060001000201804d54726b0000004f00ff0309436f6e647563746f7200' +
+  'ff51030927c000ff58040703180800ff5902fe018a40ff5804060318088900ff58040203' +
+  '180800ff51030b71b08300ff58040201180800ff5103068a1b00ff2f004d54726b000001' +
+  '2900ff03044c65616400c0000090485d810080484000904a508100804a4000904c4b8100' +
+  '804c4000904a608100804a4000904a4b8100804a4000904b478100804b4000904b488100' +
+  '804b4000904c618100804c4000904b6c8100804b4000904a3e60804a4000904b4c60804b' +
+  '4018904a5f8100804a400090494581008049400090486b81008048400090486b84408048' +
+  '40009049506080494000904a4948804a4000904a578140804a4000904b6a8140804b4000' +
+  '904b428300804b4000904a6e8100804a4000904a4d8100804a4000904b658100804b4000' +
+  '904c4060804c4000904b5b8300804b4000904b418140804b400090476760804740009049' +
+  '3d810080494000904a418100804a4000904945810080494000904a548300804a4000904b' +
+  '5a8600804b4000ff2f00', 'hex'));
+const cc140 = makeCaller(mod);
+cc140.setMidi(smf140);
+cc140.setLyrics('');
+const t140 = cc140.call('midi2jianpu_parse', -1, 1) || '';
+
+/** 每个 3(...) 组里有几个音头（与 CLI 冒烟 [193] 同一套词法）。 */
+function tripletSizes140(text) {
+  const sizes = [];
+  let cur = 0;
+  let inside = false;
+  for (const tok of text.split(/\s+/)) {
+    if (!tok) continue;
+    if (tok.startsWith('3(')) {
+      const rest = tok.slice(2);
+      inside = true;
+      cur = 0;
+      if (rest.endsWith(')')) {
+        sizes.push(1);
+        inside = false;
+      } else if (rest) {
+        cur = 1;
+      }
+      continue;
+    }
+    if (!inside) continue;
+    if (tok === ')') {
+      sizes.push(cur);
+      inside = false;
+    } else if (tok.endsWith(')')) {
+      sizes.push(cur + 1);
+      inside = false;
+    } else {
+      cur += 1;
+    }
+  }
+  return sizes;
+}
+const sizes140 = tripletSizes140(t140);
+check(sizes140.length >= 3 && sizes140.every((n) => n === 3),
+  'WASM 同源归位：三连音组整组三个音头，不在小节线处裂开',
+  JSON.stringify(sizes140) + ' / ' + t140.slice(-200));
+check(t140.split('|').filter((s) => s.trim()).length === 5,
+  'WASM 文本谱仍按 5 小节分开（归位没有吞掉小节线）',
+  String(t140.split('|').length - 1));
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

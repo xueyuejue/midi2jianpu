@@ -994,6 +994,85 @@ QuantizeReport quantizeTiming(MidiData& data) {
         }
     }
 
+    // ---- 小节线归位：空档不许跨过小节线 ----
+    // 人只会晚到：上一颗音收在小节线上、下一小节的第一颗音又晚了一点点时，
+    // 这段空档是量化相位的错觉。上面的 gate 空档合并会把前一颗音拉过去补洞，
+    // 音尾于是越过小节线——前一小节凭空多出 1/12 拍、后一小节少同样多，
+    // --verify 只能报「印出 3.583 拍 / 拍号应 3.5 拍」。
+    //
+    // 归位放在**量化之后**：小节网格要按量化后的音长算，才与输出层
+    // barGridOf() 看到的是同一张（弱起判定依赖音长，量化前算会差一格）。
+    // 做法：把本小节起音的音头整体前移这段空档、本小节最后一颗音补回同样
+    // 多，上一小节那颗被拉长的音缩回小节线。小节两端都落在小节线上。
+    //
+    // 判据只认「写不出休止符的空档」：空档本身是 1/8 / 1/4 / 3/8 拍时，谱面
+    // 用 `0%%` `0=` 这类休止符就能如实写出来，那是**真休止**（弱起之后的
+    // 空拍、乐句呼吸），一律不许动。写不出来的空档（1/12、1/16 拍这种）反
+    // 正印不出来，只能归位，否则那几 tick 既没音符也没休止符。
+    {
+        const BarGrid aGrid = barGridOf(data);
+        auto writableRest = [&](long ticks) {
+            // 文本/HTML 的休止符字形：1/8、1/4、3/8、1/2 拍（更长的过不了
+            // restGate 那道门，不在这里列）。
+            return ticks == div / 8 || ticks == div / 4 || ticks == (div * 3) / 8;
+        };
+        std::map<int, std::vector<size_t>> byTrack2;
+        for (size_t i = 0; i < data.notes.size(); i++)
+            byTrack2[data.notes[i].track].push_back(i);
+        for (auto& tkv : byTrack2) {
+            auto& idxs = tkv.second;
+            std::map<long, std::vector<size_t>> barNotes;
+            for (size_t i : idxs)
+                barNotes[aGrid.barIndex(data.notes[i].startTicks)].push_back(i);
+            for (auto& bkv : barNotes) {
+                auto& group = bkv.second;
+                if (group.empty() || bkv.first == 0) continue;  // 首小节没有上一小节线
+                const long barStart = aGrid.barStart(bkv.first);
+                const long barEnd = aGrid.barEnd(bkv.first);
+                long minStart = -1;
+                long maxEnd = 0;
+                for (size_t i : group) {
+                    const long s = data.notes[i].startTicks;
+                    if (minStart < 0 || s < minStart) minStart = s;
+                    maxEnd = std::max(maxEnd, s + data.notes[i].durationTicks);
+                }
+                const long hole = minStart - barStart;
+                if (hole <= 0 || hole >= restGateTicks(div)) continue;
+                if (writableRest(hole)) continue;
+                // 上一小节必须是「满的」：最后一颗音正好收在小节线上（没被
+                // 拉过去补洞），或者已经被拉到了本小节第一颗音的音头上。
+                // 上一小节自己就提前收尾时，这段空白是小节开头的真休止。
+                long prevEnd = -1;
+                for (size_t i : idxs) {
+                    const long s = data.notes[i].startTicks;
+                    if (s >= barStart) continue;
+                    prevEnd = std::max(prevEnd,
+                                       s + data.notes[i].durationTicks);
+                }
+                if (prevEnd != barStart && prevEnd != minStart) continue;
+
+                // 被拉过小节线的那颗缩回小节线：本小节前移多少，它就短多少。
+                for (size_t i : idxs) {
+                    const long s = data.notes[i].startTicks;
+                    if (s >= barStart) continue;
+                    if (s + data.notes[i].durationTicks <= barStart) continue;
+                    data.notes[i].durationTicks = barStart - s;
+                }
+                for (size_t i : group) data.notes[i].startTicks -= hole;
+                // 本小节最后一颗音补回同样多，小节总长才不变；不许补过小节线。
+                for (size_t i : group) {
+                    if (data.notes[i].startTicks + data.notes[i].durationTicks != maxEnd - hole)
+                        continue;
+                    const long room = barEnd - data.notes[i].startTicks;
+                    if (room > 0 && data.notes[i].durationTicks + hole <= room)
+                        data.notes[i].durationTicks += hole;
+                    break;
+                }
+                rep.adjusted += (int)group.size() + 1;
+            }
+        }
+    }
+
     // 音头被吸附后顺序可能变化，重新排一次
     std::stable_sort(data.notes.begin(), data.notes.end(),
                      [](const NoteEvent& a, const NoteEvent& b) {

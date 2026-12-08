@@ -374,6 +374,65 @@ int main() {
         (void)rep;
     }
 
+    {
+        // v1.238.0：晚到的下一小节不许把上一小节的音尾拉过小节线。
+        // 4/4、div=480：第一小节四颗四分音符（最后一颗收在小节线上），第二
+        // 小节整体晚到 24 tick。旧实现把那颗音拉成 504 tick 去补这个洞，音尾
+        // 越过小节线——第一小节凭空多印、第二小节少印，--verify 报拍数不守恒。
+        MidiData qd;
+        qd.division = 480;
+        qd.timeSig = TimeSignature{4, 2, true};
+        qd.pickupTicks = 0;                 // 关掉弱起自动判定，固定小节线
+        long total = 0;
+        for (int bar = 0; bar < 2; bar++) {
+            for (int i = 0; i < 4; i++) {
+                NoteEvent n;
+                n.startTicks = bar * 1920 + i * 480 + (bar == 1 ? 24 : 0);
+                n.durationTicks = 480;
+                n.pitch = 60 + i;
+                n.track = 0;
+                total += n.durationTicks;
+                qd.notes.push_back(n);
+            }
+        }
+        quantizeTiming(qd);
+        long sum = 0, crossing = 0;
+        for (const auto& n : qd.notes) {
+            sum += n.durationTicks;
+            if (n.startTicks < 1920 && n.startTicks + n.durationTicks > 1920)
+                crossing++;
+        }
+        check(crossing == 0, "音尾不许跨过小节线");
+        check(qd.notes[4].startTicks == 1920, "晚到的音头归位到小节线");
+        check(sum == total, "归位不丢时值：全曲总 tick 不变");
+    }
+    {
+        // 负向：第二小节开头真是 1/8 拍休止（谱面写得出 `0%%`）时不许归位。
+        MidiData qd;
+        qd.division = 480;
+        qd.timeSig = TimeSignature{4, 2, true};
+        qd.pickupTicks = 0;
+        for (int i = 0; i < 4; i++) {       // 第一小节满
+            NoteEvent n;
+            n.startTicks = i * 480;
+            n.durationTicks = 480;
+            n.pitch = 60 + i;
+            n.track = 0;
+            qd.notes.push_back(n);
+        }
+        for (int i = 0; i < 3; i++) {       // 第二小节从 1980 起 = 1/8 拍休止
+            NoteEvent n;
+            n.startTicks = 1980 + i * 480;
+            n.durationTicks = 480;
+            n.pitch = 55 + i;
+            n.track = 0;
+            qd.notes.push_back(n);
+        }
+        quantizeTiming(qd);
+        check(qd.notes[4].startTicks == 1980,
+              "真休止不归位（1/8 拍休止谱面写得出）");
+    }
+
     std::cout << "\n测试弯音轮数据结构\n";
     MidiData testData;
     testData.pitchBends = {{0, 8192, 0}, {240, 12000, 0}, {480, 8192, 0}};

@@ -32,7 +32,7 @@ division 的分布由人挑；本脚本用固定种子现场生成一批「规�
 掉到下限以下，一律报「未核」，不印「通过」（#33 / #39）。
 
 用法：
-  python tests/check_random_score.py                 # 默认 3 个种子 × 8 份
+  python tests/check_random_score.py                 # 默认 4 个种子 × 8 份
   python tests/check_random_score.py --self-test     # 纯逻辑自测（不调 CLI）
   python tests/check_random_score.py --count 40 --seed 7
   python tests/check_random_score.py --exe PATH      # 指定可执行文件
@@ -54,16 +54,21 @@ import check_three_way as CT  # noqa: E402
 import make_fixture as MF  # noqa: E402
 
 # 固定种子：跑两次必须逐字节相同（确定性是本守卫能被当回归测试的前提）。
-SEEDS = (20261208, 1, 2)
+# 106 是 v1.238.0 的取证种子：它的第 5 份（idx=4）正是「晚到的下一小节把上一
+# 小节音尾拉过小节线」那个形状（div=384，上一小节 3.583 拍）。种子集就是判据
+# 的一部分——只留「跑得通」的种子，等于让守卫看不见这一类缺陷（#33）。
+SEEDS = (20261208, 1, 2, 106)
 PER_SEED = 8
 
-# 下限都落在实测值之下（见 CHANGELOG 的实测记录），只防「整段空转」。
-MIN_PIECES = 20
-MIN_NOTES = 300
-MIN_BARS = 60
-MIN_TRIPLET_GROUPS = 1
-MIN_OPTION_ARGS = 60
-MIN_THREE_WAY_METER_CMP = 60
+# 下限按 v1.238.0 的实测值往下留一成余量（32 份 / 1089 音符 / 281 小节守恒 /
+# 121 组三连音 / 183 小节 / 145 选项实参 / 162 处逐小节拍号）。份数是确定的
+# （4 个种子 × 8 份），少跑一份就报——「跑了几份」本身也是判据。
+MIN_PIECES = 32
+MIN_NOTES = 900
+MIN_BARS = 240
+MIN_TRIPLET_GROUPS = 90
+MIN_OPTION_ARGS = 120
+MIN_THREE_WAY_METER_CMP = 130
 
 METERS = [(2, 4), (3, 4), (4, 4), (5, 4), (2, 2), (3, 2),
           (5, 8), (6, 8), (7, 8), (9, 8), (12, 8), (3, 8), (2, 8), (4, 8)]
