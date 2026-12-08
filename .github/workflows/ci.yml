@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2215 项）
+      - name: 单元测试（2219 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -224,7 +224,7 @@ jobs:
           python3 tests/check_lyric_sync.py --self-test
           python3 tests/check_lyric_sync.py
 
-      - name: CLI 端到端冒烟（194 组）
+      - name: CLI 端到端冒烟（195 组）
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 
@@ -296,5 +296,5 @@ jobs:
         # navigator / document / 定时器跑真实函数，纯 Node、无第三方依赖。
         run: node tests/check_html_copy.mjs
 
-      - name: WASM 产物冒烟（141 组，含版本号守护）
+      - name: WASM 产物冒烟（142 组，含版本号守护）
         run: node tests/wasm_smoke.mjs

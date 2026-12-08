@@ -1104,7 +1104,8 @@ static std::string dynamicLevel(int val) {
 // 2/3 拍。漏掉 2/3 的后果不是"少标一个 3("，而是那组音被当成附点八分
 // （0.75 拍）写出去，一小节四拍的三连音变成 2.25 拍，整份谱每过一组就
 // 多出 0.25 拍——`--verify` 只能报「印出 4.25 拍 / 拍号应 4 拍」。
-std::vector<bool> detectTriplets(const std::vector<NoteEvent>& notes, int division) {
+std::vector<bool> detectTriplets(const std::vector<NoteEvent>& notes, int division,
+                                 const BarGrid* grid) {
     std::vector<bool> isTriplet(notes.size(), false);
     if (division <= 0 || notes.size() < 3) return isTriplet;
 
@@ -1138,6 +1139,22 @@ std::vector<bool> detectTriplets(const std::vector<NoteEvent>& notes, int divisi
                      - notes[i].durationTicks) > tol) continue;
         if (std::abs((notes[i + 2].startTicks - notes[i + 1].startTicks)
                      - notes[i + 1].durationTicks) > tol) continue;
+
+        // 一组三连音必须落在同一小节内（v1.240.0）。
+        // `3(...)` 的记账方式是「组内每个音头 = 1/3 拍」，只有三颗都在同一小节
+        // 里，一组的印出拍数才恰好等于它的真实 tick 数。组一旦被小节线切开，
+        // 前半截按 1/3 拍印、可它在本小节里只剩一部分 tick，本小节凭空多拍、
+        // 下一小节少同样的量，`--verify` 报「印出 5.083 拍 / 拍号应 5 拍」。
+        // 这种组本来也不是三连音：量化把音尾拉到下一音头之后，前后三颗「等长
+        // 且相接」的普通音就会凑出 1/3 拍的样子，跨不跨线只是巧合。判据与
+        // #46 同族——记谱表达与守恒判据打架时以小节线为准，别在字形层补括号。
+        // 拒绝这一组之后，越线那颗音会走普通长音的「先写满本小节再用延长线
+        // 续上」路径，按真实 tick 记账。
+        if (grid) {
+            const long gStart = notes[i].startTicks;
+            const long gEnd = notes[i + 2].startTicks + notes[i + 2].durationTicks;
+            if (grid->barIndex(gStart) != grid->barIndex(gEnd - 1)) continue;
+        }
 
         isTriplet[i] = isTriplet[i + 1] = isTriplet[i + 2] = true;
         i += 2;
@@ -1790,7 +1807,9 @@ static std::string formatTrack(
     //
     // 还要排除多声部：C 和弦的 5 与紧接的 G 和弦的 5 音高相同、时间也相接，
     // 合并后 G 和弦会凭空少一个音。只在两处都是单声部时才允许合并。
-    auto trip0 = detectTriplets(notes, data.division);
+    // 小节网格要早于三连音判定：一组 `3(...)` 不许跨小节线，判据需要小节号。
+    const BarGrid grid = barGridOf(data);
+    auto trip0 = detectTriplets(notes, data.division, &grid);
     std::map<long, int> onsetCount;
     for (const auto& n : notes) onsetCount[n.startTicks]++;
     auto isSingle = [&](long tick) {
@@ -1800,7 +1819,6 @@ static std::string formatTrack(
 
     std::vector<NoteEvent> merged;
     merged.reserve(notes.size());
-    const BarGrid grid = barGridOf(data);
     auto barIndexOf = [&](long tick) { return grid.barIndex(tick); };
     for (size_t i = 0; i < notes.size(); i++) {
         if (i > 0 && !trip0[i] && !trip0[i - 1] && !merged.empty() &&
@@ -1827,7 +1845,7 @@ static std::string formatTrack(
     // 报数：retrigger.mid 声明 8 颗、谱面只有 7 颗，HTML 用合并后的数目报 7，
     // 同一份文件两端就对不上。和 usedChords 同一个道理——声明由绘制方回报。
     if (usedNotes) *usedNotes = (int)merged.size();
-    auto triplets = detectTriplets(merged, data.division);
+    auto triplets = detectTriplets(merged, data.division, &grid);
     bool inTriplet = false;
     int tripCount = 0;   // 当前 3(...) 里已经写了几个三连音音头（每 3 音一组）
 

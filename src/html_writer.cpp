@@ -850,7 +850,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
         // MusicXML 也照样写满 N 个 <text>，只有 HTML 少一行里的一个字。
         // 一字多音（第二个音只是继续唱同一个字）不受影响：那时 `lyrics.at`
         // 里没有它自己的条目，合并后正好是这个字的长音。
-        auto triplets0 = detectTriplets(ns, data.division);
+        auto triplets0 = detectTriplets(ns, data.division, &grid);
         std::map<long, int> onsetCount;
         for (const auto& n : ns) onsetCount[n.startTicks]++;
         auto isSingle = [&](long tick) {

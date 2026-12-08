@@ -6644,23 +6644,29 @@ def main():
     check("[FAIL]" not in out and "每小节拍数守恒" in out,
           "跨小节的组不再被读成 4.667 拍", out[-300:])
     rows = [l for l in out.splitlines() if "3(" in l and "|" in l]
-    check(len(rows) == 4 and all(r.count("3(") == r.count(")") for r in rows),
+    # v1.240.0：跨过小节线的组不再判三连音——弱起行那两颗音改按真实 tick
+    # 记（`1=. #1%%` 正好 0.5 拍），带 3( 的谱行从 4 行降到 3 行；括号仍然
+    # 逐个谱行配对。旧版印 `3(1 #1 )` = 2/3 拍，把 0.5 拍的弱起小节多印 1/6。
+    check(len(rows) == 3 and all(r.count("3(") == r.count(")") for r in rows),
           "每行 3( 与 ) 配对（括号不跨行），实际 %r"
           % [(r.count("3("), r.count(")")) for r in rows])
-    check(any("3(1 #1 )" in r for r in rows),
-          "弱起行的小组就地闭合，不把 ) 甩到下一行")
+    check(all("3(1 #1 )" not in r for r in rows)
+          and any("1=. #1%%" in r for r in rows),
+          "弱起行按真实 tick 记（1=. #1%% = 0.5 拍），不再印跨线的 3(1 #1 )")
     with tempfile.TemporaryDirectory() as td:
         hp = os.path.join(td, "tcp.html")
         xp = os.path.join(td, "tcp.xml")
         rc, out2, err2 = run(exe, tc, "--pickup", "0.5", "--html", hp, "--musicxml", xp)
         html = open(hp, encoding="utf-8").read()
         xml = open(xp, encoding="utf-8").read()
-    check(html.count("class='trip'") == 12,
-          "HTML 三连音标记不受文本换行影响（实际 %d）" % html.count("class='trip'"))
-    # 半拍弱起让 MusicXML 按段记谱成 40 个 note（36 三连音 + 4 个弱起补位），
-    # 其中 39 个标三连音时值比；修复只动文本换行，不碰 XML 分段。
-    check(xml.count("<time-modification>") == 39,
-          "MusicXML 39 个音标三连音时值比（实际 %d）"
+    # 12 → 9：跨线组在文本 / HTML / MusicXML 三端用同一张网格判定，都不再算
+    # 三连音。三端若各自为政，同一份 MIDI 会得到不同的分组。
+    check(html.count("class='trip'") == 9,
+          "HTML 三连音标记与文本端同一判据（实际 %d）" % html.count("class='trip'"))
+    # 39 → 27：9 组（27 颗）仍是三连音，剩下 9 颗跨线组被拒后走普通时值，
+    # 不再写 <time-modification>。分段与 note 总数不变。
+    check(xml.count("<time-modification>") == 27,
+          "MusicXML 与文本端同一判据：27 颗标三连音时值比（实际 %d）"
           % xml.count("<time-modification>"))
 
     group("[157] v1.180.0 CC121 清空 RPN 选择器（孤立 CC6 不再改弯音范围）")
@@ -8135,6 +8141,78 @@ def main():
           so194[-260:])
     check("(1)b6," not in so194,
           "跨线音不再冒充下一小节主音的倚音 `(1)b6,`", so194[-260:])
+
+    group("[195] v1.240.0 一组三连音不许跨过小节线（半组按 1/3 拍记就多拍）")
+    # 取证样本（随机小曲守卫 seed 152 第 15 份，783 字节）：5/4 起头，第一小节
+    # 末尾一颗音被量化拉到下一音头（160 tick = 1/3 拍），于是它与后两颗凑成
+    # 「三音等长且相接」，被认成三连音组——可这一组跨过了小节线。`3(...)` 的
+    # 记账是「每个音头 1/3 拍」，越线那颗在本小节只剩 100 tick 却按 1/3 记，
+    # 第一小节印出 5.083 拍 / 应 5 拍、第二小节 4.792 / 5，--verify 以 5 退出。
+    # 修法：一组三音必须落在同一小节内才判三连音；拒绝之后越线那颗走「写满
+    # 本小节 + 延长线续上」，按真实 tick 记账（`3(7 )` 变成 `7=`）。
+    smf195 = bytes.fromhex(
+        "4d546864000000060001000201e04d54726b0000004800ff0309436f6e647563746f7200"
+        "ff510305161500ff58040502180800ff5902ff00b820ff580402011808ad00ff58040c03"
+        "180800ff5103068a1bc340ff58040203180800ff2f004d54726b000002a900ff03044c65"
+        "616400c01300904a3e8120804a400090484181208048400090483d81208048400090495e"
+        "81208049400090494a812080494000904b468120804b4000904d5c8120804d4000904b54"
+        "8120804b4000904c608120804c4000904b618120804b4000904b618120804b4000904d51"
+        "8120804d400990514081708051400b9050487880504005904c4a811b804c4000904a4281"
+        "20804a400090496681208049400090494d812080494006904d528b20804d4001904d4f78"
+        "804d4006904d498170804d400f90495120804940019045518b2080454004904159873b80"
+        "41400090426d812080424000904251812080424000904042812080404000903e5f812080"
+        "3e4000903e628120803e4000903d438120803d400d904141855080414008904152817980"
+        "414000903f658120803f4000903f448120803f4000903d608120803d4005903c5d817080"
+        "3c4009903b6678803b400e903b488360803b4003903f628170803f4006903b698170803b"
+        "4001903c64812c803c400390386a788038400090374685508037400c903b588731803b40"
+        "07903d638740803d4005903f608740803f400e90413f83608041400690414c7880414009"
+        "90405381708040400b9040484480404005903f6b8f00803f4000903d5a8120803d400090"
+        "3c6e8120803c4000903d548120803d400c903d3e78803d4002903e5d78803e4006903d48"
+        "8157803d4000903c518120803c4000903d488120803d4000903d4a8120803d400e903d66"
+        "8550803d4000903d3f8120803d4000903c5e8120803c4000903c618120803c4000903d67"
+        "8120803d4000903e4b8120803e4000904059812080404000903e5e8120803e4000903e3c"
+        "8120803e4000903c698120803c400a903d6e8158803d400990406b835780404000904452"
+        "812080444000904250812080424000904358812080434000ff2f00"
+    )
+    mid195 = os.path.join(tmp, "cross_bar_triplet.mid")
+    open(mid195, "wb").write(smf195)
+
+    def _triplet_sizes195(text):
+        """每个 3(...) 组里有几个音头。开口可能带在行首或音头之间。"""
+        sizes, cur, inside = [], 0, False
+        for tok in re.split(r"\s+", text):
+            if not tok:
+                continue
+            if tok.startswith("3("):
+                rest = tok[2:]
+                inside, cur = True, 0
+                if rest.endswith(")"):
+                    sizes.append(1)
+                    inside = False
+                elif rest:
+                    cur = 1
+                continue
+            if inside and tok == ")":
+                sizes.append(cur)
+                inside = False
+            elif inside and tok.endswith(")"):
+                sizes.append(cur + 1)
+                inside = False
+            elif inside:
+                cur += 1
+        return sizes
+
+    rc195, so195, se195 = run(exe, mid195, "--verify")
+    check(rc195 == 0, "跨小节线的三连音组不再让自检失败（旧版退出码 5）",
+          "%d %s" % (rc195, (so195 + se195)[-220:]))
+    check("[FAIL]" not in so195 + se195 and "拍数" in so195,
+          "文本谱核对通过，没有失败行", (so195 + se195)[-260:])
+    check("3(7 )" not in so195,
+          "行尾不再挂单颗 `3(7 )`（那一颗在本小节只剩 100 tick）", so195[-260:])
+    sizes195 = _triplet_sizes195(so195)
+    check(len(sizes195) >= 8 and set(sizes195) == {3},
+          "每一支 3(...) 组都恰 3 个音头（旧版出现 1 颗、2 颗的半组），实测 %s"
+          % sizes195, so195[-300:])
 
     if failures:
         print(f"失败 {len(failures)} 项")

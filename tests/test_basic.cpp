@@ -13512,15 +13512,21 @@ int main() {
             pos = e + 1;
         }
         check(balanced, "三连音组跨小节线时每行 3( 与 ) 配对（括号不跨行）");
-        check(pj.find("3(1 #1 ) ") != std::string::npos,
-              "弱起行的小组就地闭合，不把 ) 甩到下一行");
+        // v1.240.0：跨过小节线的组不再标三连音，弱起小节里那两颗音改
+        // 成按真实 tick 记。旧版印 `3(1 #1 )` = 2/3 拍，可这一小节只有
+        // 0.5 拍——跨线那颗在本小节里只剩 80 tick，却按 1/3 拍记账。
+        check(pj.find("3(1 #1 )") == std::string::npos &&
+                  pj.find("3(2 1 #1 )") != std::string::npos,
+              "跨线的小组不再当三连音（越线那颗按真实 tick 记），本小节内的组照旧");
         const TextVerifyReport pr = verifyTextScore(pj, pd, false);
         check(pr.ok() && pr.issues.empty(),
               "半拍弱起+三连音的真实输出不再被自检误报「4.667 拍 / 应 4 拍」");
         // HTML 的「3」标记贴在音符列上，不受文本换行分组影响，仍是 12 组。
         const std::string ph = renderHtml(pd, estimateKey(pd), "p");
-        check(countSub(ph, "class='trip'") == 12,
-              "HTML 三连音标记仍逐组对齐（实际 " +
+        // 12 → 9：三组跨过小节线的组在三端都不再算三连音。文本 / HTML /
+        // MusicXML 必须用同一张网格判，否则同一份 MIDI 在三端会分叉。
+        check(countSub(ph, "class='trip'") == 9,
+              "HTML 三连音标记与文本端同一判据（实际 " +
                   std::to_string(countSub(ph, "class='trip'")) + "）");
     }
 
@@ -14407,6 +14413,62 @@ int main() {
                   std::to_string(ro.issues.size()) + " approxHole=" +
                   std::to_string(ro.approxHole.size()) + " 谱面: " + over +
                   "）");
+    }
+
+
+    std::cout << "\n测试 v1.240.0：一组三连音不许跨小节线\n";
+    {
+        auto addQ = [](MidiData& d, long s, long dur, int p) {
+            NoteEvent n;
+            n.startTicks = s; n.durationTicks = dur; n.pitch = p;
+            n.track = 0; n.channel = 0;
+            d.notes.push_back(n);
+        };
+        // `3(...)` 的记账方式是「组内每个音头 = 1/3 拍」：只有三颗都在同一
+        // 小节里，这一组印出来的拍数才恰好等于真实 tick 数。组被小节线切开
+        // 时前半截只剩一部分 tick，本小节凭空多拍、下一小节少同样多。
+        //
+        // 这种组本来也不是三连音：量化把音尾拉到下一个音头之后，前后三颗
+        // 「等长且相接」的普通音就会凑出 1/3 拍的样子，跨不跨线只是巧合。
+        // 随机小曲守卫实测（1920 份 / 8 处 `--verify` 红）：拒绝跨线组之后，
+        // seed 129/132/137/144/147/152/158 的七份全部回到 rc=0。
+        auto makeData = [&](long base) {
+            MidiData d;
+            d.division = 480;
+            d.timeSig = TimeSignature{4, 4, true};
+            for (int i = 0; i < 3; i++) addQ(d, (long)i * 480, 480, 60 + i);
+            for (int i = 0; i < 3; i++)          // 三颗 1/3 拍，首尾相接
+                addQ(d, base + (long)i * 160, 160, 72 + i);
+            return d;
+        };
+
+        // ① 整组落在第 1 小节内（1440 = 3 拍，1440..1920）：仍然判三连音。
+        const MidiData inside = makeData(1440);
+        const BarGrid gi = barGridOf(inside);
+        const std::vector<bool> ti = detectTriplets(inside.notes, 480, &gi);
+        check(ti.size() == 6 && !ti[2] && ti[3] && ti[4] && ti[5],
+              "整组落在同一小节内仍判三连音（否则真三连音会被写成三个附点）");
+
+        // ② 同一组整体后移 80 tick（1520..2000），末音越过小节线 80 tick：
+        //    不许再判三连音——第 1 小节只装得下这一组的 400 tick，按 1/3 拍
+        //    记账就多印 1/12 拍，--verify 报「印出 4.083 拍 / 拍号应 4 拍」。
+        const MidiData cross = makeData(1520);
+        const BarGrid gc = barGridOf(cross);
+        const std::vector<bool> tc = detectTriplets(cross.notes, 480, &gc);
+        bool anyCross = false;
+        for (bool v : tc) anyCross = anyCross || v;
+        check(!anyCross,
+              "组跨过小节线不判三连音（拒绝后越线那颗走「写满本小节 + 延长线续上」）");
+
+        // ③ 不传网格 = 旧口径：默认参数保证其余调用方（以及旧调用点）不受影响。
+        const std::vector<bool> tn = detectTriplets(cross.notes, 480);
+        check(tn[3] && tn[4] && tn[5], "不传网格时保持旧口径，向后兼容");
+
+        // ④ 端到端：跨线的那份谱面里一颗 `3(` 都不该出现（曾经的形态是行尾
+        //    挂一个单颗 `3(7 )`，读出来正好 1/3 拍，可它在小节里只剩 100 tick）。
+        const std::string sCross = formatJianpu(cross, estimateKey(cross));
+        check(sCross.find("3(") == std::string::npos,
+              "跨线组的谱面不出现 3(...)，谱面: " + sCross);
     }
 
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "

@@ -533,7 +533,7 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             std::vector<NoteEvent> seq;
             seq.reserve(rowSpan->notes.size());
             for (const NoteEvent* n : rowSpan->notes) seq.push_back(*n);
-            const std::vector<bool> trip0 = detectTriplets(seq, division);
+            const std::vector<bool> trip0 = detectTriplets(seq, division, &grid);
             std::map<long, int> onsetCount;
             for (const auto& n : seq) onsetCount[n.startTicks]++;
             auto isSingle = [&](long tick) {
@@ -553,7 +553,7 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
                 }
                 merged.push_back(seq[i]);
             }
-            const std::vector<bool> triplets = detectTriplets(merged, division);
+            const std::vector<bool> triplets = detectTriplets(merged, division, &grid);
             std::vector<Col> cols;
             for (size_t idx = 0; idx < merged.size(); ) {
                 size_t grpEnd = idx + 1;

@@ -202,9 +202,6 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
 // MIDI 音号 -> 音名字符串 (60 -> "C4")
 std::string midiNoteName(int pitch);
 
-// 检测三连音: 返回每个音符是否属于三连音组
-std::vector<bool> detectTriplets(const std::vector<NoteEvent>& notes, int division);
-
 // 同轨复调拆分：把一条轨的音符贪心分到若干「互不重叠」的声部，返回每个音符
 // 的声部号（按入参下标，0 = 最高的那个声部）。
 //
@@ -743,6 +740,16 @@ struct BarGrid {
 };
 
 BarGrid barGridOf(const MidiData& data);
+
+// 检测三连音: 返回每个音符是否属于三连音组
+//
+// grid 非空时要求一组三音落在**同一小节**内（v1.240.0）：`3(...)` 的记账是
+// 「组内每个音头 = 1/3 拍」，组被小节线切开时前半截只剩一部分 tick，印出
+// 拍数必然多算。四端（文本 / HTML / MusicXML / 文本自检）必须传同一张网格，
+// 否则同一份 MIDI 在三端会得到不同的三连音分组。
+std::vector<bool> detectTriplets(const std::vector<NoteEvent>& notes, int division,
+                                const BarGrid* grid = nullptr);
+
 
 // ---- 调性 map（中途转调） ----
 // 简谱是首调记谱：调一变，同一段旋律的唱名就得整体重算。旧实现全曲只有

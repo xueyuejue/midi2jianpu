@@ -523,7 +523,7 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
         // 单声部素材的 voiceNotes[0] 与 ns 顺序一致，输出逐字节不变。
         std::vector<bool> triplets(ns.size(), false);
         for (int v = 0; v < voiceCount; ++v) {
-            auto vt = detectTriplets(voiceNotes[v], division);
+            auto vt = detectTriplets(voiceNotes[v], division, &grid);
             for (size_t k = 0; k < vt.size() && k < voiceSlots[v].size(); ++k)
                 if (vt[k]) triplets[voiceSlots[v][k]] = true;
         }
