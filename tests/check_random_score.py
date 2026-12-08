@@ -9,7 +9,8 @@ division 的分布由人挑；本脚本用固定种子现场生成一批「规�
     途中可变拍号，每段 1~3 小节；
   - 时值取全 / 附点二分 / 二分 / 附点四分 / 四分 / 八分 / 十六分，另有
     **三连音**（一拍三等分，只在 division 能被 3 整除时生成）；
-  - 弱起（小节开头留空）、跨小节长音、和弦（同拍多音）；跨小节长音直到
+  - 弱起（小节开头留空）、跨小节长音、和弦（同拍多音，**另开一条轨**）、
+    同轨双声部（v1.242.0 起：左右手挤进同一条轨，与旋律交叠）；跨小节长音直到
     v1.239.0 才真造出来：此前音长被 `min(dur, bar_end - at)` 夹在小节线内，
     实测 200 份 / 4680 个音 / **0 颗**（`.probe/v1239/scan_tie.py`），docstring
     写着覆盖、判据其实空转（#33）；
@@ -74,6 +75,9 @@ MIN_OPTION_ARGS = 120
 MIN_THREE_WAY_METER_CMP = 130
 # 跨小节长音（v1.239.0 起才真造）：默认 32 份实测 55 颗，下限留余量。
 MIN_CROSSBAR = 40
+# 同轨双声部（v1.242.0 起才真造）：另跑一趟 4 个种子 × 8 份，下限按实测留余量。
+MIN_POLY_PIECES = 32
+MIN_POLY_BASS = 60
 
 # ---- 已知边界登记册（v1.241.0）----
 #
@@ -121,7 +125,7 @@ def key_meta(sharps, minor):
     return MF.meta(0x59, bytes([sharps & 0xFF, 1 if minor else 0]))
 
 
-def build_piece(rng, div, jitter=0):
+def build_piece(rng, div, jitter=0, poly=False):
     """生成一份随机小曲，返回 (SMF 字节, 统计字典)。
 
     统计字典记的是**生成侧**的事实（小节数 / 三连音组数 / 拍号种类 / division），
@@ -155,7 +159,7 @@ def build_piece(rng, div, jitter=0):
                 [500000, 600000, 750000, 428571]).to_bytes(3, "big")))
 
     stats = {"bars": 0, "triplets": 0, "meters": set(), "notes_made": 0,
-             "crossbar": 0}
+             "crossbar": 0, "poly_bass": 0}
     t1 = MF.Track()
     t1.add(0, MF.meta(0x03, b"Lead"))
     t1.program(0, rng.choice([0, 40, 73, 19]), 0)
@@ -172,6 +176,38 @@ def build_piece(rng, div, jitter=0):
                 gap = rng.choice([unit, unit * 2])
                 if gap < bt // 2:
                     tick += gap
+            # 同轨双声部（v1.242.0）：**在同一条轨里**压一条左手低音。六种
+            # 形状都是真实钢琴织体，不是探针自造的病态输入：
+            #   1 半小节 / 整小节的低音压在本小节拍头上（长音叠短音）
+            #   2 低音从半小节处起、尾巴越过下一条小节线（踩延音踏板）
+            #   3 低音错拍后进（切分低音，与右手不同步）
+            #   4 与右手同拍同起、时值不同（真和弦，<chord/> 时值不一致）
+            #   5 低音跨两小节（尾巴撞上再下一条小节线）
+            #   6 三声部同起（低音 + 五度 + 右手旋律）
+            # 只有 poly=True 才抽这些随机数：默认路径逐字节不变。
+            if poly and rng.random() < 0.7:
+                bar_at = tick
+                shape = rng.randint(1, 6)
+                bp = 40 + rng.choice([0, 3, 5, 7])
+                if shape == 1:
+                    at, bd = bar_at, rng.choice([bt // 2, bt])
+                elif shape == 2:
+                    at, bd = bar_at + bt // 2, bt // 2 + bt
+                elif shape == 3:
+                    at, bd = bar_at + bt // 4, rng.choice([bt // 4, bt // 2])
+                elif shape == 4:
+                    at, bd = bar_at, bt // 2
+                    bp -= 12
+                elif shape == 5:
+                    at, bd = bar_at, bt * 2
+                else:
+                    at, bd = bar_at, bt
+                    if at + bt // 2 <= bar_end:
+                        t1.note(0, bp + 7, rng.randint(50, 90), at, bt // 2)
+                        stats["poly_bass"] += 1
+                if at < bar_end:
+                    t1.note(0, bp, rng.randint(50, 90), at, bd)
+                    stats["poly_bass"] += 1
             while tick < bar_end:
                 remain = bar_end - tick
                 # 三连音：一拍三等分，凑得下的概率约三成。整组不许跨小节线
@@ -318,7 +354,7 @@ def measure_report(report, stats):
 def new_stats():
     return {"pieces": 0, "fixtures": 0, "notes": 0, "bars_checked": 0,
             "bars": 0, "triplets": 0, "crossbar": 0, "option_args": 0,
-            "pieces_with_opts": 0,
+            "pieces_with_opts": 0, "poly_pieces": 0, "poly_bass": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
@@ -351,13 +387,20 @@ def coverage_errors(stats):
     if stats.get("crossbar", 0) < MIN_CROSSBAR:
         out.append("跨小节长音只有 %d 颗（下限 %d）：音尾越线这一族本次未覆盖"
                    % (stats.get("crossbar", 0), MIN_CROSSBAR))
+    if stats.get("poly_pieces", 0) < MIN_POLY_PIECES:
+        out.append("同轨双声部只有 %d 份（下限 %d）：同轨叠音这一族本次未覆盖"
+                   % (stats.get("poly_pieces", 0), MIN_POLY_PIECES))
+    if stats.get("poly_bass", 0) < MIN_POLY_BASS:
+        out.append("同轨低音只有 %d 颗（下限 %d）：叠音这一族本次未造出来"
+                   % (stats.get("poly_bass", 0), MIN_POLY_BASS))
     if len(stats.get("divisions", ())) < 2:
         out.append("division 只出现过 %d 种（下限 2）"
                    % len(stats.get("divisions", ())))
     return out
 
 
-def audit(exe, count=None, seed=None, keep=False, stats=None, known=()):
+def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
+          poly=False):
     """跑若干份随机小曲，返回 (违规列表, 统计, 保留目录或 None)。
 
     `known` 是「已知边界」的 (seed, 份内序号) 集合：命中的那一份仍然进违规
@@ -377,12 +420,16 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=()):
                 [96, 192, 240, 384, 960, 1024])
             # 半数素材加人性化抖动：只晚到 0~15 tick（真实演奏的提前量）。
             data, gen = build_piece(rng, div,
-                                    jitter=15 if rng.random() < 0.5 else 0)
+                                    jitter=15 if rng.random() < 0.5 else 0,
+                                    poly=poly)
             opts = random_opts(rng)
             stats["divisions"].add(div)
             stats["bars"] += gen["bars"]
             stats["triplets"] += gen["triplets"]
             stats["crossbar"] += gen["crossbar"]
+            stats["poly_bass"] += gen["poly_bass"]
+            if poly:
+                stats["poly_pieces"] += 1
             stats["meters"] |= gen["meters"]
             stats["option_args"] += len(opts)
             if opts:
@@ -475,6 +522,18 @@ def self_test():
     ck(cross_total >= 5,
        "20 份里必须真造出跨小节长音，实测 %d 颗" % cross_total)
 
+    # 同轨双声部：poly=False 时一颗都不许有（默认路径的样本要逐字节稳定，
+    # 已知边界登记册认的就是那几份的具体字节）；poly=True 时必须真叠上。
+    plain_bass = sum(build_piece(random.Random(k), 480)[1]["poly_bass"]
+                     for k in range(20))
+    ck(plain_bass == 0,
+       "poly=False 时不许造同轨低音（默认样本必须逐字节不变），实测 %d 颗"
+       % plain_bass)
+    poly_bass = sum(build_piece(random.Random(k), 480, poly=True)[1]["poly_bass"]
+                    for k in range(20))
+    ck(poly_bass >= 20,
+       "poly=True 时 20 份里必须真造出同轨叠音，实测 %d 颗" % poly_bass)
+
     # 3) 报告判据：缺行 / 有 FAIL / 非零 rc 都必须报错
     good = "x.mid: 输出自检通过：1 个 part × 2 小节\nx.mid: 文本谱核对 1 行 / 2 小节"
     ck(report_errors(0, good) == [], "完整报告 + rc=0 应无错：%r"
@@ -503,12 +562,14 @@ def self_test():
     full.update(pieces=MIN_PIECES, fixtures=MIN_PIECES, notes=MIN_NOTES,
                 bars_checked=MIN_BARS, triplets=MIN_TRIPLET_GROUPS,
                 option_args=MIN_OPTION_ARGS, meter_cmp=MIN_THREE_WAY_METER_CMP,
-                crossbar=MIN_CROSSBAR,
+                crossbar=MIN_CROSSBAR, poly_pieces=MIN_POLY_PIECES,
+                poly_bass=MIN_POLY_BASS,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
     ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
        % (coverage_errors(full),))
     for key in ("pieces", "notes", "bars_checked", "triplets", "option_args",
-                "html_tracks", "meter_cmp", "crossbar"):
+                "html_tracks", "meter_cmp", "crossbar", "poly_pieces",
+                "poly_bass"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
@@ -580,6 +641,16 @@ def main():
     bad, stats, keep_dir = audit(exe, count, seed, "--keep" in sys.argv)
     for line in bad:
         print("[FAIL] " + line)
+
+    # 第二趟：同一批种子，但旋律轨里压一条左手低音（同轨双声部，v1.242.0）。
+    # 单独一趟而不是混进主趟，是因为主趟的样本要逐字节稳定——已知边界登记册
+    # 认的就是那几份的具体字节（#49 的登记册是双向判据，样本一变就整册失效）。
+    #
+    # 趟次跟着 --seed / --count 走：取证时用 `--count 40 --seed 7` 也要求这一趟
+    # 有样本，否则覆盖判据会把「探针用法」判成未核。
+    poly_bad, _, _ = audit(exe, count, seed, False, stats, (), poly=True)
+    for line in poly_bad:
+        print("[FAIL] " + line)
     if keep_dir:
         print("失败/保留样本目录：" + keep_dir)
 
@@ -597,19 +668,22 @@ def main():
     cov = coverage_errors(stats)
     for c in cov:
         print("[未核] " + c)
-    if bad or kb:
+    if bad or poly_bad or kb:
         print("随机小曲自检失败：%d 份（核过 %d 份 / %d 个音符）"
-              % (len(bad) + len(kb), stats["pieces"], stats["notes"]))
+              % (len(bad) + len(poly_bad) + len(kb), stats["pieces"],
+                 stats["notes"]))
         return 1
     if cov:
         print("随机小曲守卫未核：%s" % "；".join(cov))
         return 1
     print("随机小曲守卫通过：核过 %d 份 / %d 个音符 / %d 小节拍数守恒 / "
-          "%d 处逐小节拍号 / %d 组三连音 / %d 颗跨小节长音 / %d 个小节 / "
-          "%d 个选项实参 / %d 种 division / %d 种拍号"
+          "%d 处逐小节拍号 / %d 组三连音 / %d 颗跨小节长音 / %d 个同轨低音 / "
+          "%d 份同轨双声部 / %d 个小节 / %d 个选项实参 / %d 种 division / "
+          "%d 种拍号"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
-             stats["bars"], stats["option_args"], len(stats["divisions"]),
+             stats["poly_bass"], stats["poly_pieces"], stats["bars"],
+             stats["option_args"], len(stats["divisions"]),
              len(stats["meters"])))
     print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
           "名单外新增红即回归，名单内不再红即已修好"

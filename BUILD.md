@@ -84,7 +84,7 @@ python tests/check_html_rests.py --self-test        # 93 项 HTML 休止符自�
 python tests/check_html_rests.py                   # 全部 130 份素材 HTML 休止符精确性
 python tests/check_three_way.py --self-test         # 19 项三端结构守卫自测
 python tests/check_three_way.py                    # 全部 130 份素材三端结构一致性
-python tests/check_random_score.py --self-test    # 36 项随机小曲守卫自测（不编译也能跑）
+python tests/check_random_score.py --self-test    # 40 项随机小曲守卫自测（不编译也能跑）
 python tests/check_random_score.py                 # 随机生成 24 份合法小曲：三端结构一致且 --verify 不误判
 python tests/check_pitch_truth.py --self-test      # 34 项源音高守卫自测（不编译也能跑）
 python tests/check_pitch_truth.py                  # 谱面音高 vs 源 MIDI 音高（独立 SMF 读入器）
@@ -306,7 +306,7 @@ python3 tests/check_wasm_sync.py --changed docs/wasm/midi2jianpu.wasm \
 
 | job | 步骤 |
 | --- | --- |
-| `cpp` | CMake 编译 CLI 与单测 → `ctest`（2219 项）→ 全量重生成 130 份 `.mid` 并要求零 diff、无未跟踪素材 → `smoke.py --self-test` 28 项 → `check_xml_durations.py` 27 项自测 + 130 份素材 → `check_xml_beams.py` 39 项自测 + 130 份素材 → `check_xml_staff.py` 43 项自测 + 130 份素材 → `check_bar_beats.py` 35 项自测 + 130 份素材 → `check_html_dots.py` 44 项自测 + 130 份素材 → `check_html_rests.py` 93 项自测 + 130 份素材 → `check_html_bars.py` 20 项自测 + 130 份素材 → `check_xml_tempo.py` 15 项自测 + 130 份素材 → `check_xml_parts.py` 26 项自测 + 130 份素材 → `check_three_way.py` 19 项自测 + 130 份素材 → `check_random_score.py` 36 项自测 + 32 份随机小曲 + 40 份已知边界 → `check_pitch_truth.py` 34 项自测 + 130 份素材 → `check_xml_structure.py` 41 项自测 + 130 份素材 → `check_html_player.py` 47 项自测 + 130 份素材 + 组合矩阵 → `check_xml_player_pitch.py` 26 项自测 + 130 份素材 + edge/ 3 份 → `check_utf8.py` 28 项自测 + 130 份素材 → `check_cli_matrix.py` 44 项自测 + 130 份素材 → `check_lyric_sync.py` 13 项自测 + 14 组素材 → `check_html_hints.py` 16 项自测 + 28 组规则 → `smoke.py` 195 组 → `fuzz_parse.py` 53 项自测 + 12 类突变 × 3 种子 × 200 次 → `check_doc_counts.py` 43 项自测（README / BUILD / ci.yml 三处计数与产物核对）|
+| `cpp` | CMake 编译 CLI 与单测 → `ctest`（2219 项）→ 全量重生成 130 份 `.mid` 并要求零 diff、无未跟踪素材 → `smoke.py --self-test` 28 项 → `check_xml_durations.py` 27 项自测 + 130 份素材 → `check_xml_beams.py` 39 项自测 + 130 份素材 → `check_xml_staff.py` 43 项自测 + 130 份素材 → `check_bar_beats.py` 35 项自测 + 130 份素材 → `check_html_dots.py` 44 项自测 + 130 份素材 → `check_html_rests.py` 93 项自测 + 130 份素材 → `check_html_bars.py` 20 项自测 + 130 份素材 → `check_xml_tempo.py` 15 项自测 + 130 份素材 → `check_xml_parts.py` 26 项自测 + 130 份素材 → `check_three_way.py` 19 项自测 + 130 份素材 → `check_random_score.py` 40 项自测 + 32 份随机小曲 + 32 份同轨双声部 + 40 份已知边界 → `check_pitch_truth.py` 34 项自测 + 130 份素材 → `check_xml_structure.py` 41 项自测 + 130 份素材 → `check_html_player.py` 47 项自测 + 130 份素材 + 组合矩阵 → `check_xml_player_pitch.py` 26 项自测 + 130 份素材 + edge/ 3 份 → `check_utf8.py` 28 项自测 + 130 份素材 → `check_cli_matrix.py` 44 项自测 + 130 份素材 → `check_lyric_sync.py` 13 项自测 + 14 组素材 → `check_html_hints.py` 16 项自测 + 28 组规则 → `smoke.py` 195 组 → `fuzz_parse.py` 53 项自测 + 12 类突变 × 3 种子 × 200 次 → `check_doc_counts.py` 43 项自测（README / BUILD / ci.yml 三处计数与产物核对）|
 | `wasm` | `check_wasm_sync.py --self-test`（16 组）+ 实跑（含反向版本守护）→ `check_wasm_exports.py` → `wasm_smoke.mjs` 142 组（含产物版本号与 `version.hpp` 比对） |
 
 客户端可以忘了跑测试，这里在服务端兜底；**升过版本号却忘了重编 `docs/wasm/`，
