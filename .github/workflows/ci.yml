@@ -125,7 +125,7 @@ jobs:
           python3 tests/check_three_way.py --self-test
           python3 tests/check_three_way.py
 
-      - name: 随机合法小曲三端守卫（61 项自测 + 40 份随机小曲 + 40 份同轨双声部 + 40 份回归锚点）
+      - name: 随机合法小曲三端守卫（67 项自测 + 40 份随机小曲 + 40 份同轨双声部 + 40 份回归锚点）
         # 自带素材：随机生成 14 种拍号 / 弱起 / 跨小节长音 / 三连音 / 人性化
         # 抖动（只许晚到、不叠音）的合法小曲，再叠随机选项，三端结构判据
         # 与 --verify 一起核。v1.232.0 的 approxHole 就是它抓出来的：旧版把
@@ -184,7 +184,7 @@ jobs:
           python3 tests/check_html_player.py --self-test
           python3 tests/check_html_player.py
 
-      - name: 跨端音高一致性（26 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 跨端音高一致性（28 项自测 + 130 份素材 + edge/ 3 份）
         # 谱面（MusicXML <pitch>）与试听（网页 PLAY 的 notes[i][2]）是两条
         # 独立代码路径，各自都对、合起来却可能对不上：v1.213.0 的倚音缺陷就是
         # 谱面写弯后 E4、试听播 D4，当时没有任何常驻守护在看这件事。这里比

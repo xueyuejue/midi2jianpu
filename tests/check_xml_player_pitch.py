@@ -158,8 +158,18 @@ def coverage_errors(files, checked, skipped, stats=None):
     return errs
 
 
-def audit_pair(name, xml_text, html_text, stats=None):
-    """比对一份文件的谱面与试听，返回错误列表（空 = 一致）。"""
+def audit_pair(name, xml_text, html_text, stats=None, allow_fold=None):
+    """比对一份文件的谱面与试听，返回错误列表（空 = 一致）。
+
+    `allow_fold` 决定「只差整八度」怎么办，两种调用方各有一条口径：
+
+      * `None`（默认，fixture 口径）：按名字查 `OCTAVE_FOLD_ALLOWED`。素材是
+        手写的，谁需要折回、为什么需要，人说得清，所以只放行点名的那些；
+      * `False`（随机小曲口径）：一律不放行。那边的音域由生成器圈定（旋律
+        60~72、低音根音再低两个八度），**够不到**低于 C0 或越界折回的条件，
+        真出现整八度差就只能是三端分叉——这时候给「把它加进放行表」的建议是
+        错的，会把一处真分叉糊成设计。
+    """
     errs = []
     notated, xe = xml_pitches(xml_text)
     sounding, he = play_pitches(html_text)
@@ -173,12 +183,18 @@ def audit_pair(name, xml_text, html_text, stats=None):
     if notated == sounding:
         return errs
     if is_octave_fold(notated, sounding):
-        if name in OCTAVE_FOLD_ALLOWED:
+        if allow_fold is None and name in OCTAVE_FOLD_ALLOWED:
             return errs                              # 设计内：整八度折回
-        errs.append("%s: 谱面与试听只差整八度（%d 音）。整八度折回本身是设计（低于 "
-                    "C0 / 弯音修正越界按整八度记谱），但这份素材不在放行表里——"
-                    "确属设计就把名字加进 OCTAVE_FOLD_ALLOWED 并写清理由，"
-                    "否则这就是三端音高分叉" % (name, sum(notated.values())))
+        if allow_fold is False:
+            errs.append("%s: 谱面与试听只差整八度（%d 音）。这一份是生成出来的"
+                        "小曲，音域由生成器圈定、够不到折回的条件，只差整八度"
+                        "就是三端音高分叉" % (name, sum(notated.values())))
+        else:
+            errs.append("%s: 谱面与试听只差整八度（%d 音）。整八度折回本身是设计"
+                        "（低于 C0 / 弯音修正越界按整八度记谱），但这份素材不在"
+                        "放行表里——确属设计就把名字加进 OCTAVE_FOLD_ALLOWED 并"
+                        "写清理由，否则这就是三端音高分叉"
+                        % (name, sum(notated.values())))
         return errs
     errs.append("%s: 音高多重集不一致（谱面 %d 音 / 试听 %d 音）；只在谱面有 %s；"
                 "只在试听有 %s"
@@ -332,6 +348,13 @@ def self_test():
     errs = audit_pair("x.mid", xml(xnote("C", 4), xnote("E", 4)), html(60, 65))
     ck(len(errs) == 1 and "音高多重集不一致" in errs[0] and "只在试听有 65" in errs[0],
        "真实分叉要指出多出来的是哪个音: %r" % (errs,))
+    # v1.248.0：随机小曲口径（allow_fold=False）连点名素材也不放行，且不给
+    # 「把它加进放行表」的建议——那边的音域由生成器圈定，折回不可能是设计。
+    errs = audit_pair("pitch0.mid", xml(xnote("C", 4)), html(48), allow_fold=False)
+    ck(len(errs) == 1 and "只差整八度" in errs[0] and "OCTAVE_FOLD_ALLOWED" not in errs[0],
+       "不放行口径下点名素材差整八度也要报错，且不提放行表: %r" % (errs,))
+    ck(not audit_pair("pitch0.mid", xml(xnote("C", 4)), html(60), allow_fold=False),
+       "不放行口径不影响真正一致的样本")
 
     # ⑨ 素材清单：顶层 + edge/ 都要在，且放行表里的名字真的存在
     names = {os.path.basename(p) for p in fixtures()}

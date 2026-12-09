@@ -235,18 +235,22 @@ def coverage_errors(stats):
 
 
 def render_three_ends(exe, mid, extra_args=()):
-    """跑三次 CLI，返回 (文本谱行, HTML 文本, MusicXML 文本)。"""
+    """跑一次 CLI 同时产出三端，返回 (文本谱行, HTML 文本, MusicXML 文本)。
+
+    v1.248.0 把三次调用合成一次：三个输出标志可以在同一次调用里一起给，
+    产物**逐字节相同**（`.probe/v1248/combined.py` 对 133 份素材三端全比对，
+    133/133 相同；带 `--player` 的 20 份也 20/20 相同）。Windows 上每次进程
+    启动约 0.08 秒，随机小曲那趟每份要出四次产物，合起来就是十几秒——省的是
+    守卫自己的启动开销，不是判据强度。改成三次调用「更保险」是错觉：三条
+    路径本来就共享同一份解析结果，真正的守卫在产物比对那一步。
+    """
     args = list(extra_args)
     with tempfile.TemporaryDirectory() as td:
         t = os.path.join(td, "t.txt")
         h = os.path.join(td, "h.html")
         x = os.path.join(td, "x.xml")
-        subprocess.run([exe, mid, "--output", t] + args, capture_output=True,
-                       timeout=120, check=True)
-        subprocess.run([exe, mid, "--html", h] + args, capture_output=True,
-                       timeout=120, check=True)
-        subprocess.run([exe, mid, "--musicxml", x] + args, capture_output=True,
-                       timeout=120, check=True)
+        subprocess.run([exe, mid, "--output", t, "--html", h, "--musicxml", x]
+                       + args, capture_output=True, timeout=120, check=True)
         tl = open(t, encoding="utf-8", errors="replace").read().splitlines()
         hh = open(h, encoding="utf-8", errors="replace").read()
         xx = open(x, encoding="utf-8", errors="replace").read()

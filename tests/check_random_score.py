@@ -49,6 +49,7 @@ division 的分布由人挑；本脚本用固定种子现场生成一批「规�
   python tests/check_random_score.py --keep          # 保留失败样本目录
 """
 import collections
+import json
 import os
 import random
 import re
@@ -63,6 +64,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures"))
 
 import check_three_way as CT  # noqa: E402
 import check_pitch_truth as PT  # noqa: E402
+import check_xml_player_pitch as PP  # noqa: E402
 import make_fixture as MF  # noqa: E402
 
 # 固定种子：跑两次必须逐字节相同（确定性是本守卫能被当回归测试的前提）。
@@ -102,6 +104,11 @@ MIN_PITCH_TRANSPOSED = 12
 # `<pitch>` 对账。下限按实测定，掉下去就是「这一轴本次没核到」。
 MIN_TEXT_PIECES = 72
 MIN_TEXT_NOTES = 3000
+# 试听那一腿（v1.248.0）：网页 PLAY JSON 的音高必须与同一份 MusicXML 的
+# `<pitch>` 逐个相等。两趟共 80 份，实测谱面 3167 音 == 试听 3167 音，下限
+# 按实测留余量（主趟 40 份实测 1555 音，同轨双声部 40 份 1612 音）。
+MIN_PLAYER_PIECES = 72
+MIN_PLAYER_NOTES = 2800
 
 # ---- 已知边界登记册（v1.241.0 立，v1.243.0 清空）----
 #
@@ -433,6 +440,26 @@ def pitch_truth_errors(tag, mid, xml_text, opts, stats):
                              extra, miss)]
 
 
+def player_pitch_errors(tag, xml_text, html_text, stats):
+    """试听那一腿（v1.248.0）：网页 PLAY JSON 的音高 == 同一份 MusicXML 的 `<pitch>`。
+
+    判据整份复用 `check_xml_player_pitch.audit_pair`（连音线续段只算一次、
+    音高按「(octave+1)*12 + 音级 + alter」换算、坏 `<pitch>` 单独报），不在这里
+    另写一份——同一事实两处必然漂（#21）。唯一的差别是 `allow_fold=False`：
+    随机小曲的音域由生成器圈定（旋律 60~72、低音根音再低两个八度），够不到
+    「低于 C0 / 弯音修正越界」这两条折回条件，只差整八度就只能是三端分叉。
+
+    `player_pieces` 只在**真读出音高**时才加一：读不到 PLAY 的份数进不了
+    「核过几份」，否则 parse 全挂时下限照样满足（#39：核到几项才是实测量）。
+    """
+    ps = PP.new_stats()
+    errs = PP.audit_pair(tag, xml_text, html_text, ps, allow_fold=False)
+    if ps["sounding_notes"] > 0:
+        stats["player_pieces"] += 1
+        stats["player_notes"] += ps["sounding_notes"]
+    return errs
+
+
 def measure_report(report, stats):
     """从报告里取输出侧实测量：音符数、守恒小节数。"""
     m = re.search(r"共提取 (\d+) 个音符", report)
@@ -451,7 +478,7 @@ def new_stats():
             "pieces_with_opts": 0, "poly_pieces": 0, "poly_bass": 0,
             "pitch_pieces": 0, "pitch_notes": 0, "pitch_transposed": 0,
             "pitch_clipped": 0, "text_pieces": 0, "text_notes": 0,
-            "text_skip": 0,
+            "text_skip": 0, "player_pieces": 0, "player_notes": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
@@ -505,6 +532,12 @@ def coverage_errors(stats):
     if stats.get("text_skip", 0):
         out.append("有 %d 份文本谱因各声部小节数不一致且谱中有转调而未核"
                    % stats["text_skip"])
+    if stats.get("player_pieces", 0) < MIN_PLAYER_PIECES:
+        out.append("试听 PLAY 音高只核过 %d 份（下限 %d）：网页试听这一轴本次未覆盖"
+                   % (stats.get("player_pieces", 0), MIN_PLAYER_PIECES))
+    if stats.get("player_notes", 0) < MIN_PLAYER_NOTES:
+        out.append("试听 PLAY 只读出 %d 个音高（下限 %d）"
+                   % (stats.get("player_notes", 0), MIN_PLAYER_NOTES))
     if stats.get("pitch_transposed", 0) < MIN_PITCH_TRANSPOSED:
         out.append("带 --transpose 的样本只有 %d 份（下限 %d）"
                    % (stats.get("pitch_transposed", 0), MIN_PITCH_TRANSPOSED))
@@ -512,6 +545,20 @@ def coverage_errors(stats):
         out.append("division 只出现过 %d 种（下限 2）"
                    % len(stats.get("divisions", ())))
     return out
+
+
+def render_player_html(exe, mid, opts):
+    """只渲染一份**带播放数据**的 HTML（`--player`）。
+
+    三端那次刻意不带 `--player`：主趟的 HTML 要逐字节保持原样，新加的判据
+    不许改变已有判据看到的产物（#50：新的一趟不混进主趟）。这份产物只服务
+    「试听音高」这一条判据，跑一次约 0.1 秒。
+    """
+    with tempfile.TemporaryDirectory() as td:
+        h = os.path.join(td, "h.html")
+        subprocess.run([exe, mid, "--html", h, "--player"] + list(opts),
+                       capture_output=True, timeout=120, check=True)
+        return open(h, encoding="utf-8", errors="replace").read()
 
 
 def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
@@ -580,6 +627,15 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
             if tskip:
                 stats["text_skip"] += 1
                 errs.append("%s: 文本谱未核（%s）" % (tag, tskip))
+            # v1.248.0：试听那一腿。网页 PLAY JSON 的音高与同一份 MusicXML
+            # 的 `<pitch>` 逐个对账——三条路径（文本谱 / 谱面 / 试听）都从同一
+            # 份解析结果长出来，但分摊在两套 writer 里，分叉只有逐条比才看得见。
+            try:
+                ph = render_player_html(exe, mid, opts)
+            except subprocess.CalledProcessError as e:
+                errs.append("%s: --player 渲染失败 %s" % (tag, e))
+            else:
+                errs += player_pitch_errors(tag, xx, ph, stats)
             stats["pieces"] += 1
             stats["fixtures"] += 1
             if errs:
@@ -695,6 +751,7 @@ def self_test():
                 poly_bass=MIN_POLY_BASS, pitch_pieces=MIN_PITCH_PIECES,
                 pitch_notes=MIN_PITCH_NOTES,
                 text_pieces=MIN_TEXT_PIECES, text_notes=MIN_TEXT_NOTES,
+                player_pieces=MIN_PLAYER_PIECES, player_notes=MIN_PLAYER_NOTES,
                 pitch_transposed=MIN_PITCH_TRANSPOSED,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
     ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
@@ -702,7 +759,8 @@ def self_test():
     for key in ("pieces", "notes", "bars_checked", "triplets", "option_args",
                 "html_tracks", "meter_cmp", "crossbar", "poly_pieces",
                 "poly_bass", "pitch_pieces", "pitch_notes",
-                "text_pieces", "text_notes", "pitch_transposed"):
+                "text_pieces", "text_notes", "pitch_transposed",
+                "player_pieces", "player_notes"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
@@ -714,7 +772,9 @@ def self_test():
     # 那正是提醒：新判据要连同它的负向用例一起进来。
     # 18 条 = 本趟自己的 15 条 + 从 check_three_way 借来的三条（素材 / 文本谱
     # ↔HTML / 逐小节名义拍号候选），同源不各写一份（#22）。
-    EMPTY_ERR_ITEMS = 18
+    # v1.248.0 加了试听音高的两条下限，18 → 20（#57 的教训：判据加了，这个数
+    # 也得跟着加，否则「空统计」那条判据就少报两条还照样绿）。
+    EMPTY_ERR_ITEMS = 20
     ck(len(coverage_errors(new_stats())) == EMPTY_ERR_ITEMS,
        "空统计必须把 %d 条判据全部报出来，实报 %d 条：%r"
        % (EMPTY_ERR_ITEMS, len(coverage_errors(new_stats())),
@@ -737,6 +797,34 @@ def self_test():
     one_div["divisions"] = {480}
     ck(any("division" in e for e in coverage_errors(one_div)),
        "division 只有一种要报未核：%r" % (coverage_errors(one_div),))
+
+    # 5b) 试听那一腿（v1.248.0）：判据本身在 check_xml_player_pitch（同源，
+    # 那边有 28 项自测守着），这里只核**接线**——统计口径与「读不到 PLAY 就
+    # 不算核过一份」这两件事，正是新判据最容易空转的地方（#39）。
+    xml1 = ('<score-partwise><part id="P1"><measure number="1">'
+            '<note><pitch><step>C</step><octave>4</octave></pitch>'
+            '<duration>1</duration></note>'
+            '<note><pitch><step>E</step><octave>4</octave></pitch>'
+            '<duration>1</duration></note>'
+            '</measure></part></score-partwise>')
+
+    def play(*ps):
+        return ('<script>var M2J_PLAY = {"notes": %s};</script>'
+                % json.dumps([[0, 1, p, 0, 96] for p in ps]))
+
+    st3 = new_stats()
+    ck(player_pitch_errors("p000", xml1, play(60, 64), st3) == [],
+       "谱面与试听一致时不报错")
+    ck(st3["player_pieces"] == 1 and st3["player_notes"] == 2,
+       "试听实测量按谱面条数累加：%r" % ({k: st3[k] for k in
+                                        ("player_pieces", "player_notes")},))
+    errs = player_pitch_errors("p000", xml1, play(60, 65), new_stats())
+    ck(len(errs) == 1 and "音高多重集不一致" in errs[0],
+       "试听听错一颗要报出来：%r" % (errs,))
+    st4 = new_stats()
+    ck(player_pitch_errors("p000", xml1, "<html>没有播放器</html>", st4) != []
+       and st4["player_pieces"] == 0,
+       "读不到 PLAY 数据时不算「核过一份」：%r" % (st4["player_pieces"],))
 
     # 6) 三端判据真的会响：同一份谱把 HTML 拍号改掉，compare_outputs 必须报
     tl = ["拍号=4/4", "[Lead] (4 音符)", "1 2 3 4  |", "5 6 7 1  |",
@@ -888,14 +976,15 @@ def main():
           "%d 处逐小节拍号 / %d 组三连音 / %d 颗跨小节长音 / %d 个同轨低音 / "
           "%d 份同轨双声部 / %d 个小节 / %d 个选项实参 / %d 种 division / "
           "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）/ "
-          "文本谱音高 %d 份 %d 颗"
+          "文本谱音高 %d 份 %d 颗 / 试听音高 %d 份 %d 颗"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
              stats["poly_bass"], stats["poly_pieces"], stats["bars"],
              stats["option_args"], len(stats["divisions"]),
              len(stats["meters"]), stats["pitch_pieces"],
              stats["pitch_notes"], stats["pitch_transposed"],
-             stats["pitch_clipped"], stats["text_pieces"], stats["text_notes"]))
+             stats["pitch_clipped"], stats["text_pieces"], stats["text_notes"],
+             stats["player_pieces"], stats["player_notes"]))
     if KNOWN_BAD:
         print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
               "名单外新增红即回归，名单内不再红即已修好"
