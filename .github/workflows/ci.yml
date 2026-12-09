@@ -125,7 +125,7 @@ jobs:
           python3 tests/check_three_way.py --self-test
           python3 tests/check_three_way.py
 
-      - name: 随机合法小曲三端守卫（57 项自测 + 40 份随机小曲 + 40 份同轨双声部 + 40 份回归锚点）
+      - name: 随机合法小曲三端守卫（61 项自测 + 40 份随机小曲 + 40 份同轨双声部 + 40 份回归锚点）
         # 自带素材：随机生成 14 种拍号 / 弱起 / 跨小节长音 / 三连音 / 人性化
         # 抖动（只许晚到、不叠音）的合法小曲，再叠随机选项，三端结构判据
         # 与 --verify 一起核。v1.232.0 的 approxHole 就是它抓出来的：旧版把
@@ -228,7 +228,7 @@ jobs:
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 
-      - name: 文档计数与产物一致（43 项自测）
+      - name: 文档计数与产物一致（45 项自测）
         # README 两处「当前总数」+ ci.yml 的步骤名都要跟产物对得上。历史上：
         # v1.192→v1.197 只改了文首徽章，「测试」段停在 1891/167 报了五个版本；
         # ci.yml 的 14 个步骤名同时写着「122 份素材」而实际已是 128 份。

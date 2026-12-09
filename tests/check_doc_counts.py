@@ -133,30 +133,44 @@ MIN_CHECKED = 6
 
 
 def read_selftest_count(script, timeout=300):
-    """跑一次 `tests/<script> --self-test`，取它自报的项数；取不到返回 None。
+    """跑一次 `tests/<script> --self-test`，返回 `(项数, 失败说明)`。
 
-    这些自测都是纯逻辑（不需要构建产物），所以 CI 里可以直接跑。返回 None 的
-    情形有两类，都进「未核」而不是「通过」：脚本起不来，或它的输出里没有可数
-    的项数（v1.223.0 之前 check_html_hints 只说「…全过」，之后改印项数）。
+    这些自测都是纯逻辑（不需要构建产物），所以 CI 里可以直接跑。
+
+    项数为 None 的**两种**情形要分开（v1.247.1）：
+
+      * 「取不到」——脚本不在 / 起不来 / 输出里没有可数的项数（v1.223.0 之前
+        check_html_hints 只说「…全过」，之后改印项数）。这类进「未核」并点名。
+      * 「自测自己红了」——输出里有项数、退出码非 0。这一种**不能**记成未核：
+        v1.247.0 给 check_random_score 加了两条覆盖下限，`full` 字典没跟着补，
+        「覆盖齐全时不许报未核」当场红；而那时 `read_selftest_count` 把
+        `rc != 0` 一律折成 None，于是这处红在本地全电池里只显示成一句
+        「check_random_score.py 的项数未核」，整体结论仍是「文档计数与产物一致」、
+        rc=0——推上去才被 CI 的 `--self-test` 那一步抓出来。**红的自测必须让
+        文档计数一起红**（#36：跳过与通过要分开说；红与未核也是两件事）。
     """
     path = os.path.join(ROOT, "tests", script)
     if not os.path.exists(path):
-        return None
+        return None, ""
     try:
         r = subprocess.run([sys.executable, path, "--self-test"],
                            capture_output=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, ""
     out = ((r.stdout or b"") + (r.stderr or b"")).decode("utf-8", "replace")
     for pat in P_SELFTEST_OUT:
         found = pat.findall(out)
         if found:
-            # 自测自己红了就不是「项数对上」了：宁可报未核，也不许拿红的结果
-            # 去核文案（与单测数那条同口径）。
             if r.returncode != 0:
-                return None
-            return int(found[-1])
-    return None
+                # 红的结果不许拿来核文案，也不许降级成「未核」：原样报出来。
+                # 优先报那条 [FAIL]（自测自己会说是哪一条），没有就报汇总行。
+                lines = [l.strip() for l in out.splitlines() if l.strip()]
+                fail = [l for l in lines if "[FAIL]" in l]
+                note = (fail[0] if fail
+                        else (lines[0] if lines else "退出码 %d" % r.returncode))
+                return None, note[:200]
+            return int(found[-1]), ""
+    return None, ""
 
 
 def selftest_anchors(readme_text, ci_text, build_text=None):
@@ -217,7 +231,7 @@ def read_unit_count(exe):
 
 
 def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=None,
-          build_text=None):
+          build_text=None, selftest_red=None):
     """返回 (errors, checked, skipped)。
 
     errors  : 需要让 CI 变红的文案列表
@@ -228,6 +242,10 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=Non
               None 表示本调用不涉及（--self-test 的纯逻辑用例就不涉及）。
     build_text: BUILD.md 的内容。给了就一并核它的「全部 N 份素材」与自测项数
               ——同一类数字它也有 20 多处，没有理由只盯 README。
+    selftest_red: {脚本名: 失败说明}——`--self-test` 自己报了失败的那些。它们
+              不是「未核」，是**这条自测没通过**，必须进 errors（见
+              read_selftest_count 的注释：v1.247.0 就是这样把一处红藏成一句
+              「未核」的）。
     """
     errors, checked, skipped = [], [], []
 
@@ -362,9 +380,15 @@ def audit(readme_text, ci_text, smoke_groups, unit_count, fixtures, selftest=Non
         bad = []
         agree = 0
         unknowns = {}
+        red = selftest_red or {}
+        for script, note in sorted(red.items()):
+            errors.append("%s 的 --self-test 自己报了失败（%s）——这不是「未核」，"
+                          "是这条自测没通过" % (script, note))
         for src, script, claimed in anchors:
             actual = selftest.get(script)
             if actual is None:
+                if script in red:      # 已经按「红」报过，不再记「未核」
+                    continue
                 unknowns[script] = src
                 continue
             if actual != claimed:
@@ -584,6 +608,15 @@ def self_test():
     ck(not e and any("check_x.py" in x and "未核" in x for x in s),
        "取不到实跑项数时进「未核」并点名脚本: %r" % (s,))
 
+    # 自测**自己红了**不是「未核」：v1.247.0 就是这样把一处红藏成一句
+    # 「check_random_score.py 的项数未核」的——本地全电池照绿，CI 的那一步才红。
+    e, c, s = audit(readme_ok, ci_ok, 7, 90, 128, {"check_x.py": None},
+                    None, {"check_x.py": "[FAIL] 覆盖齐全时不许报未核"})
+    ck(any("check_x.py" in x and "自己报了失败" in x for x in e),
+       "自测红了必须进 errors 而不是「未核」: %r" % (e,))
+    ck(not any("check_x.py" in x and "未核" in x for x in s),
+       "同一个脚本不许既报红又报未核: %r" % (s,))
+
     # selftest=None（--no-selftest）时不核这一项，也不冤枉旧数字。
     e, c, s = audit(readme(90, 7, 90, selftest="`tests/check_x.py --self-test` 38 项自测\n"),
                     ci_ok, 7, 90, 128, None)
@@ -714,13 +747,20 @@ def main():
     # 文档里提到项数的每个守卫脚本都实跑一次 --self-test（纯逻辑，不需要产物）。
     want_selftest = "--no-selftest" not in sys.argv
     selftest = None
+    selftest_red = None
     if want_selftest:
         scripts = sorted({s for _, s, _ in
                           selftest_anchors(readme_text, ci_text, build_text)})
-        selftest = {s: read_selftest_count(s) for s in scripts}
+        selftest = {}
+        selftest_red = {}
+        for s in scripts:
+            n, red = read_selftest_count(s)
+            selftest[s] = n
+            if red:
+                selftest_red[s] = red
 
     errors, checked, skipped = audit(readme_text, ci_text, smoke, unit, fixtures,
-                                     selftest, build_text)
+                                     selftest, build_text, selftest_red)
     if not want_selftest:
         skipped.append("各处写的自测项数未核：显式给了 --no-selftest")
     # 核查面本身的判据（v1.231.0）：核成几项、BUILD.md 在不在、自测项数有没有

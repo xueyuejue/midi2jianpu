@@ -694,6 +694,7 @@ def self_test():
                 crossbar=MIN_CROSSBAR, poly_pieces=MIN_POLY_PIECES,
                 poly_bass=MIN_POLY_BASS, pitch_pieces=MIN_PITCH_PIECES,
                 pitch_notes=MIN_PITCH_NOTES,
+                text_pieces=MIN_TEXT_PIECES, text_notes=MIN_TEXT_NOTES,
                 pitch_transposed=MIN_PITCH_TRANSPOSED,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
     ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
@@ -701,12 +702,30 @@ def self_test():
     for key in ("pieces", "notes", "bars_checked", "triplets", "option_args",
                 "html_tracks", "meter_cmp", "crossbar", "poly_pieces",
                 "poly_bass", "pitch_pieces", "pitch_notes",
-                "pitch_transposed"):
+                "text_pieces", "text_notes", "pitch_transposed"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
-    ck(len(coverage_errors(new_stats())) >= 6,
-       "空统计必须把六条以上判据都报出来：%r" % (coverage_errors(new_stats()),))
+    # 空统计必须把**每一条**判据都报出来，所以这里数的是确切条数而不是
+    # 「六条以上」：v1.247 给这道守卫加了文本谱音高的两条下限，原来那句
+    # 「六条以上」照旧成立、`full` 里却没补这两项，于是「覆盖齐全时不许
+    # 报未核」当场红——判据加了、自测的名单没跟着加，自测就成了空转
+    # （#32：数不出项数就是判据空转）。确切条数还会在下次加判据时红一次，
+    # 那正是提醒：新判据要连同它的负向用例一起进来。
+    # 18 条 = 本趟自己的 15 条 + 从 check_three_way 借来的三条（素材 / 文本谱
+    # ↔HTML / 逐小节名义拍号候选），同源不各写一份（#22）。
+    EMPTY_ERR_ITEMS = 18
+    ck(len(coverage_errors(new_stats())) == EMPTY_ERR_ITEMS,
+       "空统计必须把 %d 条判据全部报出来，实报 %d 条：%r"
+       % (EMPTY_ERR_ITEMS, len(coverage_errors(new_stats())),
+          coverage_errors(new_stats())))
+    # 转调跳过是「未核」不是「通过」(#36)：只要有一份被跳过就要说一声
+    skipped = dict(full)
+    skipped["text_skip"] = 1
+    ck(any("转调" in e for e in coverage_errors(skipped)),
+       "有一份文本谱因转调未核时必须报：%r" % (coverage_errors(skipped),))
+    ck(not any("转调" in e for e in coverage_errors(full)),
+       "一份都没跳过时不许报转调：%r" % (coverage_errors(full),))
     # 三端那三条判据必须来自 check_three_way（同源，不是各写一份）
     only_tw = dict(full)
     only_tw["fixtures"] = 0
