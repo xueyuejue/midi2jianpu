@@ -161,6 +161,7 @@ MEASURE_RE = re.compile(r"<measure\b[^>]*>(.*?)</measure>", re.S)
 PART_RE = re.compile(r"<part\b[^>]*>(.*?)</part>", re.S)
 DURATION_RE = re.compile(r"<duration>([^<]+)</duration>")
 DIVISIONS_RE = re.compile(r"<divisions>([^<]+)</divisions>")
+VOICE_RE = re.compile(r"<voice>([^<]+)</voice>")
 MEAS_TOKEN_RE = re.compile(
     r"<note(?:\s[^>]*)?>(.*?)</note>|<backup>(.*?)</backup>|<forward>(.*?)</forward>",
     re.S)
@@ -177,7 +178,8 @@ def decimal(text):
 def xml_spans(text):
     """MusicXML → (spans, divisions, errors)。
 
-    spans 的每一项是 (起点 tick, 时值 tick, MIDI 音高, tie_start, tie_stop, grace)，
+    spans 的每一项是 (起点 tick, 时值 tick, MIDI 音高, tie_start, tie_stop,
+    grace, voice)。voice 是第 7 位：连音线按声部配对，缺 <voice> 的片段用空串。
     起点是**绝对** tick：按 `<measure>` 逐小节累加，小节内按文档顺序走时间游标
     （`<chord/>` 不推进、`<grace/>` 不推进、`<backup>` 回退、`<forward>` 前进）。
     小节长度取这个小节游标到达的**最大值**——多声部用 `<backup>` 回到小节头，
@@ -248,9 +250,11 @@ def xml_spans(text):
                     errs.append("<octave> 越出 0~9：%d" % octave)
                     continue
                 pitch = (octave + 1) * 12 + STEP[ms.group(1)] + int(alter)
+                vm = VOICE_RE.search(body)
                 spans.append((base + onset, dur, pitch,
                               '<tie type="start"/>' in body,
-                              '<tie type="stop"/>' in body, grace))
+                              '<tie type="stop"/>' in body, grace,
+                              vm.group(1).strip() if vm else ""))
             base += maxcur
     return spans, divisions, errs
 
@@ -258,24 +262,32 @@ def xml_spans(text):
 def merge_spans(spans):
     """把 tie start → stop 合成一段：时值相加，只留起点。
 
-    配对键是 **(音高, 期望结束 tick)**——连音线首尾相接，stop 的起点必须等于
-    某个开着的段的终点。只按音高配对不够：同轨双声部里同一个低音可能同时开着
-    两条 tie（比如「7200 起 1440」与「9000 起 720」），而续段在文档里可能晚于
-    后一条，按音高只存一个下标就会把续段加到错的那一段上（v1.250 取证时实测
-    两份样本因此报假红）。
+    配对键是 **(voice, 音高, 期望结束 tick)**——连音线首尾相接，stop 的起点必须
+    等于某个开着的段的终点。只按音高配对不够：同轨双声部里同一个低音可能同时
+    开着两条 tie（比如「7200 起 1440」与「9000 起 720」），而续段在文档里可能
+    晚于后一条，按音高只存一个下标就会把续段加到错的那一段上（v1.250 取证时
+    实测两份样本因此报假红）。
+
+    v1.251 再补 voice：两条**不同声部**的 tie 链可能同音高、且恰好在同一 tick
+    收尾（CI 的 poly p016：声部 1 的 344/136 → 480/144 → 624/8 与声部 3 的
+    504/96 → 600/24 → 624/12 都在 624 收尾）。不带 voice 的键会让后开的那条
+    覆盖先开的，前一条的续段无人认领——谱面凭空多一颗短音，判据报假红。
+    没有 <voice> 的合成片段用空串，老用例的形状不变。
     """
     merged, open_at = [], {}
-    for (onset, dur, pitch, ts, te, grace) in spans:
-        key = (pitch, onset)
+    for span in spans:
+        onset, dur, pitch, ts, te, grace = span[:6]
+        voice = span[6] if len(span) > 6 else ""
+        key = (voice, pitch, onset)
         if te and key in open_at:
             idx = open_at.pop(key)
             merged[idx][1] += dur
             if ts:
-                open_at[(pitch, onset + dur)] = idx
+                open_at[(voice, pitch, onset + dur)] = idx
             continue
         merged.append([onset, dur, pitch])
         if ts:
-            open_at[(pitch, onset + dur)] = len(merged) - 1
+            open_at[(voice, pitch, onset + dur)] = len(merged) - 1
     return merged
 
 
@@ -646,10 +658,12 @@ def self_test():
                 "</attributes>" + "".join(notes) +
                 "</measure></part></score-partwise>")
 
-    def nt(step, octave, dur, tie=None, chord=False, grace=False):
+    def nt(step, octave, dur, tie=None, chord=False, grace=False, voice=None):
         inner = "<grace/>" if grace else ""
         inner += "<chord/>" if chord else ""
         inner += "<pitch><step>%s</step><octave>%d</octave></pitch>" % (step, octave)
+        if voice is not None:
+            inner += "<voice>%d</voice>" % voice
         if not grace:
             inner += "<duration>%d</duration>" % dur
         if tie == "start":
@@ -707,6 +721,33 @@ def self_test():
        == [(0, 600, 60), (600, 120, 60)],
        "同音高两条 tie 交错时续段按终点配对: %r"
        % (sorted((o, int(d), p) for (o, d, p) in merge_spans(ov)),))
+
+    # ⑪-5b v1.251：两条不同声部的 tie 链，同音高、在同一 tick 收尾。
+    # CI 的 poly p016 就是这个形状（声部 1 与 3 都是 A5，都在 624 接上续段）；
+    # 只按 (音高, 终点) 配对时后开的那条会顶掉前一条，前一条的续段变成一颗
+    # 凭空多出来的短音。这里用带 <voice> 的 XML 走完整 xml_spans → merge_spans。
+    def ntv(dur, voice, ties=""):
+        inner = "<pitch><step>A</step><octave>5</octave></pitch>"
+        inner += "<voice>%d</voice><duration>%d</duration>" % (voice, dur)
+        for t in ties.split("+"):
+            if t:
+                inner += '<tie type="%s"/>' % t
+        return "<note>%s</note>" % inner
+
+    two_voices = (
+        "<?xml version=\"1.0\"?><score-partwise><part id=\"P1\">"
+        "<measure number=\"1\"><attributes><divisions>96</divisions></attributes>"
+        + ntv(144, 1, "start") + "<backup><duration>144</duration></backup>"
+        + ntv(96, 3, "start") + ntv(48, 3, "stop+start") +
+        "</measure><measure number=\"2\">"
+        + ntv(48, 1, "stop") + "<backup><duration>48</duration></backup>"
+        + ntv(24, 3, "stop") +
+        "</measure></part></score-partwise>")
+    sp, _d, _e = xml_spans(two_voices)
+    ck(sorted((o, int(d), p) for (o, d, p) in merge_spans(sp))
+       == [(0, 168, 81), (0, 192, 81)],
+       "同音高、同收尾 tick 的两条声部连音线各自合成: %r"
+       % (sorted((o, int(d), p) for (o, d, p) in merge_spans(sp)),))
 
     # ⑪-6 一致时不报错，且实测量真的加上了（否则覆盖率判据看不出空转）
     st2 = new_stats()

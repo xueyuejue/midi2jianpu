@@ -817,8 +817,17 @@ QuantizeReport quantizeTiming(MidiData& data) {
     std::vector<char> laneOnlyNotes(data.notes.size(), 0);
     for (auto& kv : byTrack) {
         auto& idxs = kv.second;
+        // 同刻多音必须有全序：只比 startTicks 时，等价元素的先后由标准库实现
+        // 自行决定。libstdc++ 与 MSVC STL 在 poly p016（同一 tick 上低音与旋律
+        // 同起）给出的次序不同，下面的 buildLaneLayout() 分道随之不同，门限
+        // 还原便把同一份 MIDI 写成不同音长（CI 红、本机绿的根因，v1.251）。
+        // 与第二遍排序同口径，末尾再按原始下标定序。
         std::sort(idxs.begin(), idxs.end(), [&](size_t a, size_t b) {
-            return data.notes[a].startTicks < data.notes[b].startTicks;
+            if (data.notes[a].startTicks != data.notes[b].startTicks)
+                return data.notes[a].startTicks < data.notes[b].startTicks;
+            if (data.notes[a].pitch != data.notes[b].pitch)
+                return data.notes[a].pitch < data.notes[b].pitch;
+            return a < b;
         });
         std::vector<long> onsets;
         for (size_t i : idxs) {
@@ -878,7 +887,9 @@ QuantizeReport quantizeTiming(MidiData& data) {
         std::sort(idxs.begin(), idxs.end(), [&](size_t a, size_t b) {
             if (data.notes[a].startTicks != data.notes[b].startTicks)
                 return data.notes[a].startTicks < data.notes[b].startTicks;
-            return data.notes[a].pitch < data.notes[b].pitch;
+            if (data.notes[a].pitch != data.notes[b].pitch)
+                return data.notes[a].pitch < data.notes[b].pitch;
+            return a < b;
         });
 
         for (size_t i : idxs) {

@@ -184,7 +184,7 @@ jobs:
           python3 tests/check_html_player.py --self-test
           python3 tests/check_html_player.py
 
-      - name: 跨端音高一致性（42 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 跨端音高一致性（43 项自测 + 130 份素材 + edge/ 3 份）
         # 谱面（MusicXML <pitch>）与试听（网页 PLAY 的 notes[i][2]）是两条
         # 独立代码路径，各自都对、合起来却可能对不上：v1.213.0 的倚音缺陷就是
         # 谱面写弯后 E4、试听播 D4，当时没有任何常驻守护在看这件事。这里比
