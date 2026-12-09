@@ -109,6 +109,12 @@ MIN_TEXT_NOTES = 3000
 # 按实测留余量（主趟 40 份实测 1555 音，同轨双声部 40 份 1612 音）。
 MIN_PLAYER_PIECES = 72
 MIN_PLAYER_NOTES = 2800
+# 弯音那一趟（v1.249.0）：主趟与同轨双声部那趟里一颗 0xE0 都没有，弯音修正
+# 后的音高在随机样本上从没核过。第三趟专造弯音，判据是「模型算出的谱面音高
+# 多重集 == `<pitch>` 多重集」（`check_pitch_truth.audit_bend`，比不弯那类更严：
+# 既不许凭空多、也不许少）。下限按实测定。
+MIN_BEND_PIECES = 32
+MIN_BEND_NOTES = 900
 
 # ---- 已知边界登记册（v1.241.0 立，v1.243.0 清空）----
 #
@@ -162,7 +168,7 @@ def key_meta(sharps, minor):
     return MF.meta(0x59, bytes([sharps & 0xFF, 1 if minor else 0]))
 
 
-def build_piece(rng, div, jitter=0, poly=False):
+def build_piece(rng, div, jitter=0, poly=False, bend=False):
     """生成一份随机小曲，返回 (SMF 字节, 统计字典)。
 
     统计字典记的是**生成侧**的事实（小节数 / 三连音组数 / 拍号种类 / division），
@@ -196,13 +202,14 @@ def build_piece(rng, div, jitter=0, poly=False):
                 [500000, 600000, 750000, 428571]).to_bytes(3, "big")))
 
     stats = {"bars": 0, "triplets": 0, "meters": set(), "notes_made": 0,
-             "crossbar": 0, "poly_bass": 0}
+             "crossbar": 0, "poly_bass": 0, "bends": 0}
     t1 = MF.Track()
     t1.add(0, MF.meta(0x03, b"Lead"))
     t1.program(0, rng.choice([0, 40, 73, 19]), 0)
     pitch = rng.randint(60, 72)
     tick = 0
     prevEnd = 0
+    made = []          # (起点, 时长, 音高)：弯音那一趟要按音符区间挂事件
     for num, den, bars, _start in sections:
         bt = bar_ticks(num, den, whole)
         stats["meters"].add((num, den))
@@ -259,6 +266,7 @@ def build_piece(rng, div, jitter=0, poly=False):
                         at = max(prevEnd, tick)
                         t1.note(0, pitch, rng.randint(60, 110), at,
                                 max(1, triplet_len))
+                        made.append((at, max(1, triplet_len), pitch))
                         prevEnd = at + triplet_len
                         tick += triplet_len
                     stats["triplets"] += 1
@@ -310,10 +318,44 @@ def build_piece(rng, div, jitter=0, poly=False):
                 else:
                     dur = max(unit, min(dur, bar_end - at))
                 t1.note(0, pitch, rng.randint(60, 110), at, dur)
+                made.append((at, dur, pitch))
                 prevEnd = at + dur
                 stats["notes_made"] += 1
                 tick += dur
             tick = bar_end
+
+    # 弯音（v1.249.0）。主趟造出来的 80 份里一颗 0xE0 都没有，于是「弯音修正
+    # 后的音高」这条路径在随机样本上从没跑过——130 份素材里带弯音的只有 11 份
+    # （105 颗音），全是手写的小样本。#47 说的就是这件事：docstring 里写着覆盖
+    # 不算覆盖，生成器真造出来才算。
+    #
+    # 造法按「产品模型能算准」的形状来（不是照着产品实现反推，而是照着真实
+    # 演奏会出现的形状）：
+    #   * 每颗音**至多一条** 0xE0，落在音符内部（起点往后 1/4 处），不落在
+    #     音符边界上——`bend_offset()` 的区间是 [start, end]，正好落在 end 上
+    #     的那条会被前后两颗音各算一次，测的就不再是弯音而是边界约定；
+    #   * 偏移取整数半音（±1 / ±2），远在 0.5 半音门槛之外，不测「刚好卡在
+    #     门槛上」这种模型与产品可以各说各话的边界（#40：探针只造真实形状）；
+    #   * 范围用 RPN 0x0000 显式给（2 或 12 半音），不给就走默认 2；
+    #   * 只在值变化时发事件——0xE0 是电平，一条消息保持到下一条，这正是
+    #     「没有事件 ≠ 没有弯音」那条判据要覆盖的形状。
+    if bend:
+        bend_range = rng.choice([2, 12])
+        t1.bend_range(0, bend_range, 0)
+        cur = 8192
+        for (at, dur, _p) in made:
+            if rng.random() < 0.45:
+                semis = rng.choice([1, -1] if bend_range <= 2 else [1, -1, 2, -2])
+                target = 8192 + int(round(8192.0 * semis / bend_range))
+                target = max(0, min(16383, target))
+            else:
+                target = 8192
+            if target == cur:
+                continue
+            off = min(max(1, dur // 4), max(1, dur - 1))
+            t1.bend(0, target, at + off)
+            cur = target
+            stats["bends"] += 1
 
     tracks = [t0, t1]
     if rng.random() < 0.45:                   # 和弦轨（同拍多音）
@@ -440,6 +482,23 @@ def pitch_truth_errors(tag, mid, xml_text, opts, stats):
                              extra, miss)]
 
 
+def bend_pitch_errors(tag, mid, xml_text, stats):
+    """弯音那一趟的音高对账（v1.249.0）：模型算的谱面音高 == `<pitch>`。
+
+    判据整份复用 `check_pitch_truth.audit_bend()`：那一条从 v1.233.0 起就在
+    130 份素材上守着「端口隔离 → RPN 范围 → 区间均值 / 保持值回落 → 整八度
+    折回 → `<octave>` 下界」这一串推导，随机小曲没有理由另写一份（#21：同一
+    事实两处必然漂）。这里只负责把「独立读入结果」递过去。
+    """
+    try:
+        sc = PT.parse_midi(mid)
+    except OSError as e:
+        return ["%s: 独立读入器打不开源文件（%s）" % (tag, e)]
+    if sc["err"]:
+        return ["%s: 独立读入器读不出（%s）" % (tag, sc["err"])]
+    return PT.audit_bend(tag, sc, xml_text, "", stats)
+
+
 def player_pitch_errors(tag, xml_text, html_text, stats):
     """试听那一腿（v1.248.0）：网页 PLAY JSON 的音高 == 同一份 MusicXML 的 `<pitch>`。
 
@@ -479,6 +538,7 @@ def new_stats():
             "pitch_pieces": 0, "pitch_notes": 0, "pitch_transposed": 0,
             "pitch_clipped": 0, "text_pieces": 0, "text_notes": 0,
             "text_skip": 0, "player_pieces": 0, "player_notes": 0,
+            "bend_pieces": 0, "bend_notes": 0, "bends_made": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
@@ -538,6 +598,14 @@ def coverage_errors(stats):
     if stats.get("player_notes", 0) < MIN_PLAYER_NOTES:
         out.append("试听 PLAY 只读出 %d 个音高（下限 %d）"
                    % (stats.get("player_notes", 0), MIN_PLAYER_NOTES))
+    if stats.get("bend_pieces", 0) < MIN_BEND_PIECES:
+        out.append("弯音素材只核过 %d 份（下限 %d）：弯音修正这一轴本次未覆盖"
+                   % (stats.get("bend_pieces", 0), MIN_BEND_PIECES))
+    if stats.get("bend_notes", 0) < MIN_BEND_NOTES:
+        out.append("弯音素材只核到 %d 颗音（下限 %d）"
+                   % (stats.get("bend_notes", 0), MIN_BEND_NOTES))
+    if stats.get("bends_made", 0) <= 0:
+        out.append("这一趟一颗 0xE0 都没造出来：样本里没有弯音，判据在空转")
     if stats.get("pitch_transposed", 0) < MIN_PITCH_TRANSPOSED:
         out.append("带 --transpose 的样本只有 %d 份（下限 %d）"
                    % (stats.get("pitch_transposed", 0), MIN_PITCH_TRANSPOSED))
@@ -562,7 +630,7 @@ def render_player_html(exe, mid, opts):
 
 
 def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
-          poly=False):
+          poly=False, bend=False):
     """跑若干份随机小曲，返回 (违规列表, 统计, 保留目录或 None)。
 
     `known` 是「已知边界」的 (seed, 份内序号) 集合：命中的那一份仍然进违规
@@ -583,15 +651,23 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
             # 半数素材加人性化抖动：只晚到 0~15 tick（真实演奏的提前量）。
             data, gen = build_piece(rng, div,
                                     jitter=15 if rng.random() < 0.5 else 0,
-                                    poly=poly)
-            opts = random_opts(rng)
+                                    poly=poly, bend=bend)
+            # 弯音那一趟固定用默认选项：`--transpose` 会把音高整体平移，而源侧
+            # 的弯音模型（`bend_pitches`）算的是「原调 + 弯音修正」，两者叠在
+            # 一起时先平移还是先修正由产品内部的先后决定——那是另一条轴，不该
+            # 混进「弯音修正对不对」这条判据里（#18：一计数器一成因）。
+            opts = [] if bend else random_opts(rng)
             stats["divisions"].add(div)
             stats["bars"] += gen["bars"]
             stats["triplets"] += gen["triplets"]
             stats["crossbar"] += gen["crossbar"]
             stats["poly_bass"] += gen["poly_bass"]
+            stats["bends_made"] += gen["bends"]
+            bends_here = gen["bends"]
             if poly:
                 stats["poly_pieces"] += 1
+            if bend:
+                stats["bend_pieces"] += 1
             stats["meters"] |= gen["meters"]
             stats["option_args"] += len(opts)
             if opts:
@@ -613,12 +689,23 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
             report = (p.stdout or "") + (p.stderr or "")
             errs = report_errors(p.returncode, report)
             errs += measure_report(report, stats)
+            if bend and bends_here <= 0:
+                errs.append("%s: 这一份一颗弯音都没造出来——判据在空样本上"
+                            "「通过」说明不了任何事（#28）" % tag)
             errs += ["%s / %s" % b
                      for b in CT.compare_outputs(os.path.basename(mid),
                                                  tl, hh, xx, stats)]
             # v1.246.0：音高真值。用的是同一批产物里的 MusicXML 文本，不另
             # 外多跑一次 CLI——判据换尺子，不是换样本。
-            errs += pitch_truth_errors(tag, mid, xx, opts, stats)
+            #
+            # v1.249.0：弯音那一趟换成 `audit_bend`。谱面记的是**弯音修正后**的
+            # 音高，音号本来就不等于源文件的音号，拿原始音高去比必然全红；模型
+            # 独立可算（端口隔离 → RPN 范围 → 区间均值/保持值回落 → 整八度折回），
+            # 所以这一类的要求比不弯那类更严：**逐个相等**，不许凭空多也不许少。
+            if bend:
+                errs += bend_pitch_errors(tag, mid, xx, stats)
+            else:
+                errs += pitch_truth_errors(tag, mid, xx, opts, stats)
             # v1.247.0：文本谱那一腿。`tl` 是同一批产物里的文本谱，不另跑一次
             # CLI——判据换尺子，不是换样本。颗数不比（同音合并 + 量化两级会让
             # 颗数变化），比的是音高多重集方向、音高集合、以及小标题声明数。
@@ -752,6 +839,8 @@ def self_test():
                 pitch_notes=MIN_PITCH_NOTES,
                 text_pieces=MIN_TEXT_PIECES, text_notes=MIN_TEXT_NOTES,
                 player_pieces=MIN_PLAYER_PIECES, player_notes=MIN_PLAYER_NOTES,
+                bend_pieces=MIN_BEND_PIECES, bend_notes=MIN_BEND_NOTES,
+                bends_made=MIN_BEND_PIECES,
                 pitch_transposed=MIN_PITCH_TRANSPOSED,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
     ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
@@ -760,7 +849,8 @@ def self_test():
                 "html_tracks", "meter_cmp", "crossbar", "poly_pieces",
                 "poly_bass", "pitch_pieces", "pitch_notes",
                 "text_pieces", "text_notes", "pitch_transposed",
-                "player_pieces", "player_notes"):
+                "player_pieces", "player_notes",
+                "bend_pieces", "bend_notes", "bends_made"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
@@ -774,7 +864,10 @@ def self_test():
     # ↔HTML / 逐小节名义拍号候选），同源不各写一份（#22）。
     # v1.248.0 加了试听音高的两条下限，18 → 20（#57 的教训：判据加了，这个数
     # 也得跟着加，否则「空统计」那条判据就少报两条还照样绿）。
-    EMPTY_ERR_ITEMS = 20
+    # v1.249.0 又加了弯音那一趟的三条（份数 / 颗数 / 一条 0xE0 都没造出来），
+    # 20 → 23；三条都是「这一轴本次未覆盖」的不同说法，缺一条就等于默认
+    # 「弯音那趟没跑也算通过」。
+    EMPTY_ERR_ITEMS = 23
     ck(len(coverage_errors(new_stats())) == EMPTY_ERR_ITEMS,
        "空统计必须把 %d 条判据全部报出来，实报 %d 条：%r"
        % (EMPTY_ERR_ITEMS, len(coverage_errors(new_stats())),
@@ -947,6 +1040,13 @@ def main():
     poly_bad, _, _ = audit(exe, count, seed, False, stats, (), poly=True)
     for line in poly_bad:
         print("[FAIL] " + line)
+
+    # 第三趟（v1.249.0）：同一条旋律轨上挂弯音（0xE0 + RPN 范围）。单独一趟、
+    # 且只用默认选项——弯音修正与 `--transpose` 的先后是另一条轴，混进来就
+    # 分不清红的是哪一条（与同轨双声部那趟同一个理由）。
+    bend_bad, _, _ = audit(exe, count, seed, False, stats, (), bend=True)
+    for line in bend_bad:
+        print("[FAIL] " + line)
     if keep_dir:
         print("失败/保留样本目录：" + keep_dir)
 
@@ -964,10 +1064,10 @@ def main():
     cov = coverage_errors(stats)
     for c in cov:
         print("[未核] " + c)
-    if bad or poly_bad or kb:
+    if bad or poly_bad or bend_bad or kb:
         print("随机小曲自检失败：%d 份（核过 %d 份 / %d 个音符）"
-              % (len(bad) + len(poly_bad) + len(kb), stats["pieces"],
-                 stats["notes"]))
+              % (len(bad) + len(poly_bad) + len(bend_bad) + len(kb),
+                 stats["pieces"], stats["notes"]))
         return 1
     if cov:
         print("随机小曲守卫未核：%s" % "；".join(cov))
@@ -976,7 +1076,8 @@ def main():
           "%d 处逐小节拍号 / %d 组三连音 / %d 颗跨小节长音 / %d 个同轨低音 / "
           "%d 份同轨双声部 / %d 个小节 / %d 个选项实参 / %d 种 division / "
           "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）/ "
-          "文本谱音高 %d 份 %d 颗 / 试听音高 %d 份 %d 颗"
+          "文本谱音高 %d 份 %d 颗 / 试听音高 %d 份 %d 颗 / "
+          "弯音 %d 份 %d 颗（挂了 %d 条 0xE0）"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
              stats["poly_bass"], stats["poly_pieces"], stats["bars"],
@@ -984,7 +1085,8 @@ def main():
              len(stats["meters"]), stats["pitch_pieces"],
              stats["pitch_notes"], stats["pitch_transposed"],
              stats["pitch_clipped"], stats["text_pieces"], stats["text_notes"],
-             stats["player_pieces"], stats["player_notes"]))
+             stats["player_pieces"], stats["player_notes"],
+             stats["bend_pieces"], stats["bend_notes"], stats["bends_made"]))
     if KNOWN_BAD:
         print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
               "名单外新增红即回归，名单内不再红即已修好"

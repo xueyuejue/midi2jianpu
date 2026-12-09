@@ -53,6 +53,15 @@ struct NoteEvent {
     // 邻音。两者都必须在量化之前留下的原始读数，否则谱面全变成连奏。
     int velocity = 96;        // 1..127
     long rawDurationTicks = 0;
+
+    // 量化之前的**发声**区间（v1.249.0）：含踏板延长、CC120 截尾，不含记谱
+    // 吸附。弯音修正按它取平均——`startTicks` / `durationTicks` 会被
+    // quantizeTiming() 改写（门限还原、小节末补齐），把音尾拉到下一个记谱
+    // 位置；那条尾巴并不发声，用它当窗口会把下一颗音的弯音算进来。
+    // 与 rawDurationTicks 的区别：后者是「按键时长」，不含踏板共鸣，断奏 /
+    // 倚音判据要的是它。两者都留，因为问的是两件事。
+    long soundStartTicks = -1;     // -1 = 未记录（走 startTicks 兜底）
+    long soundDurationTicks = 0;
 };
 
 // 拍号（从 MIDI 0x58 meta 事件解析）

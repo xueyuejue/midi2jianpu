@@ -243,10 +243,10 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
     std::map<int, std::vector<NoteEvent>> byTrack;
     for (auto n : data.notes) {
         bool folded = false;
+        long bs = 0, be = 0;
+        bendWindow(n, &bs, &be);
         n.pitch = foldBendPitch(n.pitch,
-                                pitchBendOffset(data, n.startTicks,
-                                                n.startTicks + n.durationTicks,
-                                                n.channel),
+                                pitchBendOffset(data, bs, be, n.channel),
                                 &folded);
         if (folded) ++bendFoldedLocal;
         byTrack[n.track].push_back(n);

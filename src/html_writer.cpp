@@ -709,10 +709,10 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
         // 加了偏移后必须折回 MIDI 音域（v1.210.0）——RPN 弯音范围最大 48
         // 半音，C8+48=156 会让八度点数与 <octave> 一起越界。
         bool folded = false;
+        long bs = 0, be = 0;
+        bendWindow(n, &bs, &be);
         n.pitch = foldBendPitch(n.pitch,
-                                pitchBendOffset(data, n.startTicks,
-                                                n.startTicks + n.durationTicks,
-                                                n.channel),
+                                pitchBendOffset(data, bs, be, n.channel),
                                 &folded);
         if (folded) ++bendFolded;
         byTrack[n.track].push_back(n);

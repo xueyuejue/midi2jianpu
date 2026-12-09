@@ -934,10 +934,11 @@ const char* midi2jianpu_get_notes_json(const uint8_t* midiData, int size) {
     // 抄同一段取平均逻辑。加了偏移后同样要折回 MIDI 音域（v1.210.0）：
     // 不折的话试听会去合成 pitch 156 这种谱面上并不存在的音。
     for (auto& n : data.notes) {
+        long bs = 0, be = 0;
+        m2j::bendWindow(n, &bs, &be);
         n.pitch = m2j::foldBendPitch(
             n.pitch,
-            m2j::pitchBendOffset(data, n.startTicks,
-                                 n.startTicks + n.durationTicks, n.channel));
+            m2j::pitchBendOffset(data, bs, be, n.channel));
     }
 
     // 生成JSON: [{time, pitch, duration, velocity}]

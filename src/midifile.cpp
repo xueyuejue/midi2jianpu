@@ -485,6 +485,16 @@ static void applyControllerSemantics(MidiData& out,
             out.allNotesOffTrimmed++;
         }
     }
+    // 发声区间（v1.249.0）：量化之前的「听起来有多长」——含踏板延长与 CC120
+    // 截尾，但不含 quantizeTiming() 的记谱吸附。弯音修正必须按它取平均：
+    // 量化会把音尾拉长到下一个记谱位置（门限还原 / 小节末补齐），那段拉长的
+    // 尾巴并不发声，却会把下一颗音的弯音算进这一颗（实测整颗音高差一个半音）。
+    // 与 rawDurationTicks 口径不同：那个是「按键时长」（不含踏板共鸣），
+    // 断奏 / 倚音判据要的是它；弯音要的是**听得见**的长度。
+    for (auto& n : out.notes) {
+        n.soundStartTicks = n.startTicks;
+        n.soundDurationTicks = n.durationTicks;
+    }
 }
 
 // Roland GS / Yamaha XG 允许把**任意** part 指定为节奏声部，也可以发

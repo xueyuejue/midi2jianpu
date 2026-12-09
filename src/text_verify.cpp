@@ -533,6 +533,28 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             std::vector<NoteEvent> seq;
             seq.reserve(rowSpan->notes.size());
             for (const NoteEvent* n : rowSpan->notes) seq.push_back(*n);
+            // v1.249.0：音高先折回弯音，与 writer 同口径。
+            //
+            // 下面第一步就是「同音相邻合并」，判的是 `seq[i].pitch ==
+            // merged.back().pitch`；而 writer（formatJianpu / html / musicxml
+            // 三处）都是先 `foldBendPitch(pitch, pitchBendOffset(...))` 再合并。
+            // 这里若拿**未折回**的音高去比，模型与谱面就会在「两个音的弯音
+            // 修正后到底同不同音」上分叉：
+            //   `.probe/v1249/bend_p027.mid` 第 1 小节有两颗原音高都是 62 的
+            //   相邻音（1840 tick / 80 tick），后一颗带 +1 半音弯音 → 谱面把
+            //   它们当成 61 与 62 分开写（`b7,` + `7,%%`），模型却按 62 与 62
+            //   合成一颗 560 tick 的音，于是 dev 多记了整整一档（120 vs 谱面
+            //   实际的 60 tick），三连音小节又不吃「方向 + 量级」那层豁免，
+            //   直接判成拍数不守恒——谱面一个记号都没写错（#6：派生视图不许
+            //   重拍上游判断；上游已经把弯音折进音高了）。
+            // 折回只影响「同不同音」，不改任何时值，所以无弯音的素材逐 tick
+            // 不变（pitchBendOffset 返回 0 时 foldBendPitch 原样返回）。
+            for (auto& n : seq) {
+                long bs = 0, be = 0;
+                bendWindow(n, &bs, &be);
+                n.pitch = foldBendPitch(n.pitch,
+                                        pitchBendOffset(data, bs, be, n.channel));
+            }
             const std::vector<bool> trip0 = detectTriplets(seq, division, &grid);
             std::map<long, int> onsetCount;
             for (const auto& n : seq) onsetCount[n.startTicks]++;

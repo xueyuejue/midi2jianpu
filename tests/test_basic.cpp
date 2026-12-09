@@ -4553,6 +4553,95 @@ int main() {
                       std::string::npos,
                   "没有 Expression 回满的样本不印那句话");
         }
+
+        // 13) v1.249.0: 弯音取平均的窗口是**发声区间**，不是量化后的记谱区间。
+        //     量化会把音尾拉到下一个记谱位置（门限还原 / 小节末补齐），那段
+        //     尾巴并不发声；拿它当窗口，下一颗音的弯音会算到这一颗头上——实测
+        //     一颗 84 被记成 85，而同一份文件加 `--no-quantize` 时是 84。
+        std::cout << "\n测试 弯音取平均用发声区间（量化拉长的尾巴不算）\n";
+        {
+            // 纯算术：发声区间优先；没有发声记录时退回记谱区间（老行为不变）。
+            NoteEvent n;
+            n.startTicks = 7300;        // 量化后的记谱起点
+            n.durationTicks = 1440;     // 量化后的记谱时长（尾巴被拉长）
+            n.soundStartTicks = 7284;   // 按键那一刻
+            n.soundDurationTicks = 1356;
+            long s = 0, e = 0;
+            bendWindow(n, &s, &e);
+            check(s == 7284 && e == 8640,
+                  "发声区间优先：7284..8640，不是 7300..8740，实际 " +
+                      std::to_string(s) + ".." + std::to_string(e));
+            NoteEvent raw;
+            raw.startTicks = 100;
+            raw.durationTicks = 200;
+            bendWindow(raw, &s, &e);
+            check(s == 100 && e == 300,
+                  "没有发声记录时退回记谱区间（单测直接构造的 MidiData）");
+
+            // 端到端：0..480 这颗音发声期间只有一条「归中」事件；480 之后才落的
+            // +1 弯音属于下一颗音。量化把上一颗的记谱时长拉到 800 之后，旧口径
+            // 会在 0..800 里取平均（0 与 +1 平均成 +0.5，够 0.5 门槛 → 修成 +1）。
+            SmfTrack t;
+            rpn(t, 0, 0, 2, -1);
+            t.at(0, ev({0x90, 84, 96}));
+            t.at(480, ev({0x80, 84, 0x40}));
+            bend(t, 0, 400, 8192);                 // 发声期间：归中
+            bend(t, 0, 600, 12288);                // 上一颗已收声，属于下一颗
+            t.at(480, ev({0x90, 93, 96}));
+            t.at(960, ev({0x80, 93, 0x40}));
+            const auto bytes = buildSmf(1, 480, {t});
+            MidiData md;
+            check(parse(bytes, md), "带尾随弯音的素材解析成功");
+            check(std::abs(pitchBendOffset(md, 0, 800, 0) - 0.5) < 0.01,
+                  "记谱区间 0..800 的均值是 +0.5（旧口径据此修正半音），实际 " +
+                      std::to_string(pitchBendOffset(md, 0, 800, 0)));
+            // 模拟 quantizeTiming() 把记谱时长拉长（发声区间不动）。
+            md.notes[0].startTicks = 0;
+            md.notes[0].durationTicks = 800;
+            const std::string mx = renderMusicXml(md, estimateKey(md), nullptr,
+                                                  nullptr, nullptr);
+            check(mx.find("<step>C</step><octave>6</octave>") != std::string::npos,
+                  "第一颗音仍是 C6（84）：下一颗音的 +1 弯音不许算到它头上");
+            check(mx.find("<step>C</step><alter>") == std::string::npos,
+                  "谱面没有凭空出现 C#6（85）：C 音不带升降号");
+
+            // 第二处（同一版修出来的）：text_verify 复刻 writer 的「同音相邻
+            // 合并」时，也必须用**折回后**的音高比。形状取自真实随机小曲
+            // `.probe/v1249/bend_p027.mid` 第 1 小节——倒数第二颗 480 tick 与
+            // 最后一颗 80 tick 的原音高相同（62），但后一颗带 -1 半音弯音，
+            // 折回后是 61：谱面必须分开写（`b7,` + `7,%%`）。模型若拿未折回
+            // 的音高去比，会把它们并成一颗 560 tick 的音，dev 多记整整一档
+            // （120 tick），而三连音小节又不吃「方向 + 量级」那层豁免，
+            // 于是判成拍数不守恒——谱面一个记号都没写错。
+            SmfTrack vt;
+            rpn(vt, 0, 0, 2, -1);                    // 弯音范围 ±2 半音
+            const long vshape[][3] = {               // {音头, 时长, 原音高}
+                {0, 720, 62},    {720, 160, 63}, {880, 160, 62},
+                {1040, 160, 59}, {1200, 120, 62}, {1360, 480, 62},
+                {1840, 80, 62}};
+            for (const auto& s : vshape) {
+                vt.at(s[0], ev({0x90, (int)s[2], 96}));
+                vt.at(s[0] + s[1], ev({0x80, (int)s[2], 0x40}));
+            }
+            vt.at(1500, ev({0xE0, 0x00, 0x20}));     // 4096 = -1 半音（范围 2）
+            // 80 tick 那颗音里再落一条归中：0xE0 是电平，只写一条 -1 会让后
+            // 一颗音也按保持值折成 61，两颗又变回同音（原音高本来就相同）。
+            vt.at(1900, ev({0xE0, 0x00, 0x40}));     // 8192 = 归中
+            vt.at(1920, ev({0x90, 60, 96}));         // 第二小节：整小节一个音
+            vt.at(3840, ev({0x80, 60, 0x40}));
+            MidiData vd;
+            check(parse(buildSmf(1, 480, {vt}), vd) && vd.notes.size() == 8,
+                  "同音分叉素材解析出 8 颗音");
+            const std::string vtxt = formatJianpu(vd, estimateKey(vd), false);
+            check(vtxt.find("%%") != std::string::npos,
+                  "谱面把 80 tick 的尾巴按 32 分音符写出来（`%%`）："
+                  "两颗音没有合并");
+            const TextVerifyReport tvr = verifyTextScore(vtxt, vd, false);
+            check(tvr.bars > 0, "文本谱核到了可比对的小节（不是整篇跳过）");
+            check(tvr.issues.empty(),
+                  "text_verify 的列模型按折回后的音高判合并：拍数账对得上"
+                  "（判出 " + std::to_string(tvr.issues.size()) + " 处）");
+        }
     }
     // ---- running status    }
     // ---- running status：系统事件取消、实时消息不改变、省略字节宽容补回 ----

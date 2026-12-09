@@ -268,6 +268,18 @@ std::string normalizeLyricFileBytes(const std::string& raw);
 // MusicXML / 网页试听共用这一份，避免四地各写一份漂移（v1.176.0）。
 double pitchBendOffset(const MidiData& data, long start, long end, int channel);
 
+// 弯音取平均的窗口（v1.249.0）：**发声**区间，不是记谱区间。
+//
+// quantizeTiming() 会把音尾拉长到下一个记谱位置（门限还原、小节末补齐），
+// 也会把音头吸到网格上；但那段拉长的尾巴并不发声。用记谱区间当窗口，下一颗
+// 音的弯音会落进上一颗音的区间里——实测一颗 84 被记成 85（半音差），而
+// `--no-quantize` 下同一颗音是 84。
+//
+// 发声区间由解析层在应用踏板 / CC120 之后、量化之前记下（soundStartTicks /
+// soundDurationTicks），四处渲染（文本谱 / HTML / MusicXML / 网页试听）共用
+// 这一个函数取窗口，避免各写一份（#21）。
+void bendWindow(const NoteEvent& n, long* start, long* end);
+
 // 弯音修正后的音高：pitch + 偏移，然后折回 MIDI 音域 0~127。
 //
 // 为什么必须折：RPN 0x0000（弯音范围）的规范上限是 **48 半音**，而音符本身

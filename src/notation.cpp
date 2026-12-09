@@ -2599,6 +2599,21 @@ double pitchBendOffset(const MidiData& data, long start, long end, int channel) 
     return held;
 }
 
+void bendWindow(const NoteEvent& n, long* start, long* end) {
+    // soundStartTicks < 0 表示这份数据没有走过解析层（单测直接构造的 MidiData，
+    // 或走的是不经过 applyControllerSemantics 的入口）：退回记谱区间，与
+    // v1.248 及以前完全一致，不会把老调用点的行为改掉。
+    if (n.soundStartTicks >= 0) {
+        *start = n.soundStartTicks;
+        *end = n.soundStartTicks +
+               (n.soundDurationTicks > 0 ? n.soundDurationTicks
+                                         : std::max<long>(n.durationTicks, 1));
+        return;
+    }
+    *start = n.startTicks;
+    *end = n.startTicks + n.durationTicks;
+}
+
 int foldBendPitch(int pitch, double off, bool* folded) {
     if (folded) *folded = false;
     // NaN 安全：std::abs(NaN) >= 0.5 为假，直接原样返回——绝不能落到
@@ -2636,10 +2651,10 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
     std::map<int, std::vector<NoteEvent>> byTrack;
     for (auto n : data.notes) {
         bool folded = false;
+        long bs = 0, be = 0;
+        bendWindow(n, &bs, &be);
         n.pitch = foldBendPitch(n.pitch,
-                                pitchBendOffset(data, n.startTicks,
-                                                n.startTicks + n.durationTicks,
-                                                n.channel),
+                                pitchBendOffset(data, bs, be, n.channel),
                                 &folded);
         if (folded) ++bendFolded;
         byTrack[n.track].push_back(n);
