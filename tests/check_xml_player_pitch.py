@@ -16,7 +16,11 @@
 本脚本把这条不变量钉死：**同一份文件，MusicXML 里每个音的起点的音高多重集，
 必须等于 PLAY JSON 的音高多重集**。
 
-两处必须绕开的「看起来像不一致、其实是设计」：
+v1.250.0 起同一条腿上看**第二列**：PLAY 的 `[起点 tick, 时值 tick]` 与 MusicXML
+每个音的 `<duration>`（连音线续段合成一段后）必须逐个相等。两列分开记实测量、
+分开报未核——音高对了不等于时值对了，反过来也一样。
+
+两处必须绕开的「看起来像不一致、其实是设计」（时值那一列还有第三处，见下文）：
 
   1. **连音线续段**：一个跨小节的长音会被写成「`<tie type="start">` 的正段 +
      `<tie type="stop">` 的续段」，续段是同一个音的后半截，不是新音。不跳过它，
@@ -53,6 +57,11 @@ OCTAVE_FOLD_ALLOWED = {"bend_octave.mid", "pitch0.mid"}
 # 顶层素材的规模硬约束（edge/ 另算）。空清单时「0 份一致 / 0 份未核」
 # 两边都为空，比较本身成立却什么都没核——v1.230 起直接报未核（#33）。
 MIN_FIXTURES = 130
+
+# 时值那一列的下限（v1.250.0）：130 份里 5 份带倚音不核（口径不同，见上文），
+# 实测 125 份 / 1832 颗。下限留出余量，但必须挡住「一份都没核也照样通过」。
+MIN_TIMING_PIECES = 120
+MIN_TIMING_NOTES = 1750
 
 NOTE_RE = re.compile(r"<note(?:\s[^>]*)?>(.*?)</note>", re.S)
 PITCH_RE = re.compile(r"<pitch>(.*?)</pitch>", re.S)
@@ -130,6 +139,226 @@ def play_pitches(text):
     return counter, errs
 
 
+# ---------------------------------------------------------------------------
+# 时值那一列（v1.250.0）：谱面每个音的「起点 + 时值」vs 试听 PLAY 的 [起点, 时值]
+#
+# 音高那一列已经钉住了「唱哪个音」，但 PLAY 的第 1、2 位（起点 tick / 时值 tick）
+# 一直没有尺子：它们与 MusicXML 的 `<duration>` 是同一次量化结果的两个出口，
+# 一处改了另一处没改（跨小节拆段、门限还原、小节末补齐、同轨分声部），谱面照样
+# 好看、听起来却与谱上写的不是一回事。判据是**逐个相等**，口径三条：
+#
+#   * **连音线合成一段**：跨小节的长音被写成「正段 + tie stop 续段」，试听是
+#     一整颗；不合成的话每颗长音都差一截。
+#   * **音高只按音级参与**：整八度折回（低于 C0 / 弯音越界）会改音高但不改
+#     起点与时值，而绝对值那一轴由同一条腿的音高判据管——一条判据只管一件事
+#     （#57）。所以配对键是 (起点, 时值, 音高 % 12)。
+#   * **带倚音的份不核**：倚音在谱面上画在主音位置（`<grace/>` 没有
+#     `<duration>`），试听按它自己的音头播（差 1/24 拍），两条口径本来就不同
+#     ——这不是缺陷，是记谱表达与发声时刻的差别（#59）。跳过的份数与原因要
+#     单独报，不能混进「通过」（#36）。
+# ---------------------------------------------------------------------------
+MEASURE_RE = re.compile(r"<measure\b[^>]*>(.*?)</measure>", re.S)
+PART_RE = re.compile(r"<part\b[^>]*>(.*?)</part>", re.S)
+DURATION_RE = re.compile(r"<duration>([^<]+)</duration>")
+DIVISIONS_RE = re.compile(r"<divisions>([^<]+)</divisions>")
+MEAS_TOKEN_RE = re.compile(
+    r"<note(?:\s[^>]*)?>(.*?)</note>|<backup>(.*?)</backup>|<forward>(.*?)</forward>",
+    re.S)
+
+
+def decimal(text):
+    """MusicXML 的十进制数（`<duration>` / `<divisions>` 可能是 "480.0"）。"""
+    try:
+        return float(text.strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def xml_spans(text):
+    """MusicXML → (spans, divisions, errors)。
+
+    spans 的每一项是 (起点 tick, 时值 tick, MIDI 音高, tie_start, tie_stop, grace)，
+    起点是**绝对** tick：按 `<measure>` 逐小节累加，小节内按文档顺序走时间游标
+    （`<chord/>` 不推进、`<grace/>` 不推进、`<backup>` 回退、`<forward>` 前进）。
+    小节长度取这个小节游标到达的**最大值**——多声部用 `<backup>` 回到小节头，
+    终值才是真长度。
+
+    两处**必须**按文档顺序、按 part 分开算（v1.250 取证时各错了一版）：
+      * `<backup>` 不能在「先把所有 `<note>` 加起来」之后再减，那样每遇到
+        一次 backup 就多算一整段，后面的小节起点整段前移；
+      * 每个 `<part>` 的小节起点各自从 0 开始：MusicXML 是并行声部，不是
+        接续的曲子，混在一起算第二轨会整段偏移。
+    """
+    dm = DIVISIONS_RE.search(text)
+    divisions = decimal(dm.group(1)) if dm else None
+    spans, errs = [], []
+    bodies = PART_RE.findall(text) or [text]
+    for pbody in bodies:
+        base = 0
+        for mbody in MEASURE_RE.findall(pbody):
+            cur = 0
+            last_onset = 0
+            maxcur = 0
+            for m in MEAS_TOKEN_RE.finditer(mbody):
+                body = m.group(1)
+                if body is None:
+                    inner = m.group(2) if m.group(2) is not None else m.group(3)
+                    dd = DURATION_RE.search(inner)
+                    step = decimal(dd.group(1)) if dd else None
+                    if step is None:
+                        errs.append("<backup>/<forward> 缺 <duration>：%s"
+                                    % inner.strip()[:40])
+                        continue
+                    cur += -step if m.group(2) is not None else step
+                    maxcur = max(maxcur, cur)
+                    continue
+                dd = DURATION_RE.search(body)
+                grace = "<grace" in body
+                if dd is None and not grace:
+                    errs.append("音缺 <duration> 也不是倚音：%s" % body.strip()[:60])
+                    continue
+                dur = 0.0 if dd is None else decimal(dd.group(1))
+                if dur is None:
+                    errs.append("<duration> 不是十进制数：%s" % dd.group(1)[:20])
+                    continue
+                pm = PITCH_RE.search(body)
+                if "<chord/>" in body:
+                    onset = last_onset
+                else:
+                    onset = cur
+                    if not grace:
+                        cur += dur
+                    last_onset = onset
+                maxcur = max(maxcur, cur)
+                if not pm:
+                    continue                     # 休止符，不是音
+                blk = pm.group(1)
+                ms, mo = STEP_RE.search(blk), OCTAVE_RE.search(blk)
+                if not ms or not mo:
+                    errs.append("<pitch> 缺 <step> 或 <octave>：%s" % blk.strip()[:60])
+                    continue
+                ma = ALTER_RE.search(blk)
+                alter = ma.group(1) if ma else "0"
+                if "." in alter:
+                    errs.append("非整数 <alter>（换算不成 MIDI 音号）：%s"
+                                % blk.strip()[:60])
+                    continue
+                octave = int(mo.group(1))
+                if not 0 <= octave <= 9:
+                    errs.append("<octave> 越出 0~9：%d" % octave)
+                    continue
+                pitch = (octave + 1) * 12 + STEP[ms.group(1)] + int(alter)
+                spans.append((base + onset, dur, pitch,
+                              '<tie type="start"/>' in body,
+                              '<tie type="stop"/>' in body, grace))
+            base += maxcur
+    return spans, divisions, errs
+
+
+def merge_spans(spans):
+    """把 tie start → stop 合成一段：时值相加，只留起点。
+
+    配对键是 **(音高, 期望结束 tick)**——连音线首尾相接，stop 的起点必须等于
+    某个开着的段的终点。只按音高配对不够：同轨双声部里同一个低音可能同时开着
+    两条 tie（比如「7200 起 1440」与「9000 起 720」），而续段在文档里可能晚于
+    后一条，按音高只存一个下标就会把续段加到错的那一段上（v1.250 取证时实测
+    两份样本因此报假红）。
+    """
+    merged, open_at = [], {}
+    for (onset, dur, pitch, ts, te, grace) in spans:
+        key = (pitch, onset)
+        if te and key in open_at:
+            idx = open_at.pop(key)
+            merged[idx][1] += dur
+            if ts:
+                open_at[(pitch, onset + dur)] = idx
+            continue
+        merged.append([onset, dur, pitch])
+        if ts:
+            open_at[(pitch, onset + dur)] = len(merged) - 1
+    return merged
+
+
+def play_notes(text):
+    """网页 PLAY JSON 的音 → (list 或 None, divisions, errors)。
+
+    每一项留 [起点 tick, 时值 tick, 音高]。`play_pitches()` 只关心第 3 位；
+    时值判据要前两位，所以两处共用同一段 JSON 校验，不各写一份（#21）。
+    """
+    m = PLAY_RE.search(text)
+    if not m:
+        return None, None, ["网页里找不到 M2J_PLAY 播放数据（--player 没生效？）"]
+    try:
+        data = json.loads(m.group(1))
+    except ValueError as e:
+        return None, None, ["M2J_PLAY 解析失败：%s" % e]
+    notes = data.get("notes") or []
+    if not notes:
+        return None, None, ["PLAY 的 notes 为空（点播放会没声音）"]
+    div = data.get("division")
+    if not isinstance(div, int) or div <= 0:
+        div = None
+    errs, out = [], []
+    for n in notes:
+        if not isinstance(n, list) or len(n) < 3 or not isinstance(n[2], int):
+            errs.append("播放数据里有缺音高的音：%r" % (n,))
+            continue
+        if not isinstance(n[0], int) or not isinstance(n[1], int):
+            errs.append("播放数据里的起点 / 时值不是整数 tick：%r" % (n,))
+            continue
+        out.append([n[0], n[1], n[2]])
+    return out, div, errs
+
+
+def fmt_spans(items, limit=3):
+    """把 (起点, 时值, 音级) 印成短串，够定位就行。"""
+    shown = sorted(items)[:limit]
+    if not shown:
+        return "无"
+    return ", ".join("起%d/值%d/级%d" % (o, d, p) for (o, d, p) in shown)
+
+
+def timing_pair(name, xml_text, html_text, stats=None):
+    """谱面的「起点 + 时值」vs 试听的「起点 + 时值」→ (错误列表, 未核原因)。
+
+    未核原因不是错误：它是「这一份的两条口径本来就不同，判据不该在这里下结论」。
+    调用方要把它单独报出来，并让覆盖率判据看见（否则全都没核也照样印通过）。
+    """
+    errs = []
+    spans, divisions, xe = xml_spans(xml_text)
+    errs.extend("%s: %s" % (name, e) for e in xe)
+    notes, pdiv, he = play_notes(html_text)
+    errs.extend("%s: %s" % (name, e) for e in he)
+    if notes is None:
+        return errs, None
+    if divisions is None:
+        errs.append("%s: MusicXML 没有 <divisions>，谱面时值的单位不明" % name)
+        return errs, None
+    if pdiv is not None and abs(pdiv - divisions) > 1e-9:
+        errs.append("%s: division 不一致（谱面 %s / 试听 %s），两份的时间单位不同，"
+                    "时值不可比" % (name, divisions, pdiv))
+        return errs, None
+    graces = [s for s in spans if s[5]]
+    if graces:
+        return errs, "带 %d 颗倚音（谱面画在主音上、试听按自己的音头，两条口径不同）" \
+            % len(graces)
+    want = [(int(round(o)), int(round(d)), int(p) % 12)
+            for (o, d, p) in merge_spans(spans)]
+    got = [(n[0], n[1], n[2] % 12) for n in notes]
+    if stats is not None:
+        stats["timing_notes"] = stats.get("timing_notes", 0) + len(want)
+    if sorted(want) == sorted(got):
+        if stats is not None:
+            stats["timing_pieces"] = stats.get("timing_pieces", 0) + 1
+        return errs, None
+    a, b = collections.Counter(want), collections.Counter(got)
+    errs.append("%s: 试听与谱面的起点 / 时值不一致（谱面 %d 颗 / 试听 %d 颗）；"
+                "只在谱面 %s；只在试听 %s"
+                % (name, len(want), len(got), fmt_spans((a - b).elements()),
+                   fmt_spans((b - a).elements())))
+    return errs, None
+
+
 def pitch_classes(counter):
     return collections.Counter(k % 12 for k in counter.elements())
 
@@ -141,8 +370,13 @@ def is_octave_fold(notated, sounding):
 
 
 def new_stats():
-    """真核过多少颗音：通过行与空转判据都按这个数说话。"""
-    return {"xml_notes": 0, "sounding_notes": 0}
+    """真核过多少颗音：通过行与空转判据都按这个数说话。
+
+    `timing_*` 是 v1.250.0 加的那一列（起点 / 时值），与音高那两格分开计——
+    同一份文件的两条判据各有各的实测量，混在一个计数器里归因就会错（#18）。
+    """
+    return {"xml_notes": 0, "sounding_notes": 0,
+            "timing_pieces": 0, "timing_notes": 0, "timing_skipped": 0}
 
 
 def coverage_errors(files, checked, skipped, stats=None):
@@ -153,8 +387,15 @@ def coverage_errors(files, checked, skipped, stats=None):
                     % (len(files), MIN_FIXTURES))
     if not checked:
         errs.append("没有核过任何素材（未核 %d 份），本次未核" % len(skipped))
-    if stats is not None and stats.get("xml_notes", 0) == 0:
-        errs.append("MusicXML 里一颗可换算的音都没有，本次未核音高")
+    if stats is not None:
+        if stats.get("xml_notes", 0) == 0:
+            errs.append("MusicXML 里一颗可换算的音都没有，本次未核音高")
+        if stats.get("timing_pieces", 0) < MIN_TIMING_PIECES:
+            errs.append("时值只核过 %d 份（下限 %d）：起点 / 时值这一列本次未覆盖"
+                        % (stats.get("timing_pieces", 0), MIN_TIMING_PIECES))
+        if stats.get("timing_notes", 0) < MIN_TIMING_NOTES:
+            errs.append("时值只核到 %d 颗音（下限 %d）"
+                        % (stats.get("timing_notes", 0), MIN_TIMING_NOTES))
     return errs
 
 
@@ -229,8 +470,12 @@ def render(exe, mid, tmp, tag):
 
 
 def audit(exe, stats=None):
-    """返回 (errors, checked, skipped)；stats 记两侧真核到的音数。"""
-    errors, checked, skipped = [], [], []
+    """返回 (errors, checked, skipped, timing_skipped)。
+
+    `skipped` 是整份未核（没提取到音符 / 导出失败）；`timing_skipped` 只表示
+    **时值那一列**未核——音高还是核过的，两种情况不能混成一句话（#36）。
+    """
+    errors, checked, skipped, timing_skipped = [], [], [], []
     stats = new_stats() if stats is None else stats
     tmp = tempfile.mkdtemp(prefix="m2j-pitch-")
     files = fixtures()
@@ -245,8 +490,13 @@ def audit(exe, stats=None):
             errors.append("%s: 导出失败（rc=%r）" % (name, rc))
             continue
         errors.extend(audit_pair(name, xml_text, html_text, stats))
+        terr, tskip = timing_pair(name, xml_text, html_text, stats)
+        errors.extend(terr)
+        if tskip:
+            stats["timing_skipped"] += 1
+            timing_skipped.append("%s: 时值未核——%s" % (name, tskip))
         checked.append(name)
-    return errors, checked, skipped
+    return errors, checked, skipped, timing_skipped
 
 
 # ---------------------------------------------------------------------------
@@ -363,17 +613,141 @@ def self_test():
     ck(not missing, "放行表里的素材名都真实存在（缺: %r）" % (missing,))
 
     # ⑩ v1.230：零样本不能算通过。空清单 / 空核过 / 两侧一个音都没有。
+    # v1.250 起时值那一列各有两条下限，空统计要报 3 + 2 = 5 条——判据加了，
+    # 这个数也得跟着加，否则「空统计」那条判据就少报两条还照样绿（#57 的教训）。
     st = new_stats()
-    ck(len(coverage_errors([], [], [], st)) == 3,
-       "空清单 / 零核过 / 零音高都报未核: %r" % (coverage_errors([], [], [], st),))
+    empty = coverage_errors([], [], [], st)
+    ck(len(empty) == 5,
+       "空清单 / 零核过 / 零音高 / 时值两条下限都报未核，实报 %d 条: %r"
+       % (len(empty), empty))
+    ck(any("时值只核过" in e for e in empty) and any("时值只核到" in e for e in empty),
+       "空统计里时值那两条要在（不能只说音高）: %r" % (empty,))
     ck(coverage_errors(["x.mid"] * MIN_FIXTURES, ["x.mid"], [], st),
        "谱面一颗音都没有时报未核")
     st["xml_notes"] = 1
     st["sounding_notes"] = 1
+    st["timing_pieces"] = MIN_TIMING_PIECES
+    st["timing_notes"] = MIN_TIMING_NOTES
     ck(coverage_errors(["x.mid"] * MIN_FIXTURES, ["x.mid"], [], st) == [],
        "有样本且清单足量时 coverage 不误报")
     ck(coverage_errors(["x.mid"] * (MIN_FIXTURES - 1), ["x.mid"], [], st),
        "素材清单缩水到阈值以下报未核")
+    short = dict(st)
+    short["timing_pieces"] = MIN_TIMING_PIECES - 1
+    ck(any("时值只核过" in e for e in coverage_errors(
+        ["x.mid"] * MIN_FIXTURES, ["x.mid"], [], short)),
+       "时值核过的份数掉到下限以下要报未核，不许用音高那列的成绩冒充")
+
+    # ⑪ v1.250.0：时值那一列（起点 / 时值）。上面 ①~⑩ 都只看音高。
+    def mx(*notes):
+        """一份单声部谱（divisions 与 duration 由调用方写死）。"""
+        return ("<?xml version=\"1.0\"?><score-partwise><part id=\"P1\">"
+                "<measure number=\"1\"><attributes><divisions>480</divisions>"
+                "</attributes>" + "".join(notes) +
+                "</measure></part></score-partwise>")
+
+    def nt(step, octave, dur, tie=None, chord=False, grace=False):
+        inner = "<grace/>" if grace else ""
+        inner += "<chord/>" if chord else ""
+        inner += "<pitch><step>%s</step><octave>%d</octave></pitch>" % (step, octave)
+        if not grace:
+            inner += "<duration>%d</duration>" % dur
+        if tie == "start":
+            inner += '<tie type="start"/>'
+        elif tie == "stop":
+            inner += '<tie type="stop"/>'
+        return "<note>%s</note>" % inner
+
+    def rest(dur):
+        return "<note><rest/><duration>%d</duration></note>" % dur
+
+    def playn(*items, division=480):
+        return ('<script>var M2J_PLAY = {"division": %d, "notes": %s, "tempo": []};'
+                '</script>' % (division, json.dumps([list(i) for i in items])))
+
+    # ⑪-1 多声部靠 <backup> 回小节头：第二声部的起点必须回到小节开头
+    sp, div, e = xml_spans(mx(nt("C", 5, 480), "<backup><duration>480</duration></backup>",
+                              nt("C", 3, 480)))
+    ck(not e and sorted((s[0], s[2]) for s in sp) == [(0, 48), (0, 72)],
+       "<backup> 之后第二声部回到小节头（起点都是 0）: %r" % ([s[:3] for s in sp],))
+
+    # ⑪-2 和弦不推进游标（小节长度按游标最大值算，不是各音时值相加）
+    sp, _d, _e = xml_spans(mx(nt("C", 5, 480), nt("E", 5, 480, chord=True),
+                              rest(480)))
+    ck(sorted((s[0], s[1]) for s in sp) == [(0, 480), (0, 480)]
+       and sp[0][0] == sp[1][0],
+       "和弦两个音同起点、小节长度 480（不按 960 算）: %r" % ([s[:3] for s in sp],))
+
+    # ⑪-3 倚音不占时值、不推进游标，且被标出来（判据要靠这个标记跳过整份）
+    sp, _d, _e = xml_spans(mx(nt("C", 5, 480, grace=True), nt("D", 5, 480)))
+    ck(len(sp) == 2 and sp[0][1] == 0 and sp[0][5] and sp[1][0] == 0,
+       "倚音时值 0、不推进游标、带 grace 标记: %r" % ([s[:3] + (s[5],) for s in sp],))
+
+    # ⑪-4 连音线：和弦里两条 tie 交错（C start、E start、C stop、E stop）也要各自合成
+    two = ("<?xml version=\"1.0\"?><score-partwise><part id=\"P1\">"
+           "<measure number=\"1\">" + nt("C", 4, 480, tie="start") +
+           nt("E", 4, 480, tie="start", chord=True) + "</measure>"
+           "<measure number=\"2\">" + nt("C", 4, 480, tie="stop") +
+           nt("E", 4, 480, tie="stop", chord=True) + "</measure>"
+           "</part></score-partwise>")
+    sp, _d, _e = xml_spans(two)
+    ck(sorted((o, int(d), p) for (o, d, p) in merge_spans(sp))
+       == [(0, 960, 60), (0, 960, 64)],
+       "和弦里交错的连音线各自合到 960: %r"
+       % (sorted((o, int(d), p) for (o, d, p) in merge_spans(sp)),))
+
+    # ⑪-5 同音高两条 tie 交错（同轨双声部里实测到的形状）：续段要按「终点 == 起点」
+    # 配对，不能按音高只存一个下标——那样续段会被加到后开的那一条上。
+    # 这里直接在 span 层构造：真实产物的文档顺序不是按时间排的（续段可能晚于
+    # 同音高的另一条起段），用 XML 拼不出这个形状——拼出来的反而是合法连音线。
+    ov = [(0, 480, 60, True, False, False),
+          (600, 120, 60, True, False, False),        # 同音高、后开，文档里在前
+          (480, 120, 60, False, True, False)]        # 续段：终点接第一段
+    ck(sorted((o, int(d), p) for (o, d, p) in merge_spans(ov))
+       == [(0, 600, 60), (600, 120, 60)],
+       "同音高两条 tie 交错时续段按终点配对: %r"
+       % (sorted((o, int(d), p) for (o, d, p) in merge_spans(ov)),))
+
+    # ⑪-6 一致时不报错，且实测量真的加上了（否则覆盖率判据看不出空转）
+    st2 = new_stats()
+    ok_xml = mx(nt("C", 5, 480), nt("D", 5, 480))
+    errs, skip = timing_pair("x.mid", ok_xml, playn([0, 480, 72], [480, 480, 74]), st2)
+    ck(not errs and skip is None and st2["timing_pieces"] == 1
+       and st2["timing_notes"] == 2,
+       "起点与时值逐个相等时不报错并计入实测量: %r / %r" % (errs, st2))
+
+    # ⑪-7 时值被改：要报出来，且指出是哪一颗（起点/时值/音级）
+    errs, _s = timing_pair("x.mid", ok_xml, playn([0, 480, 72], [480, 240, 74]))
+    ck(len(errs) == 1 and "起点 / 时值不一致" in errs[0] and "值240" in errs[0],
+       "时值被改要报错并指出那一颗: %r" % (errs,))
+
+    # ⑪-8 起点被改：同样报错（音高没动，音高判据看不出来），这一条只有本判据能抓
+    errs, _s = timing_pair("x.mid", ok_xml, playn([0, 480, 72], [720, 480, 74]))
+    ck(len(errs) == 1 and "起720" in errs[0],
+       "起点被改要报错（音高一致时这是唯一会红的判据）: %r" % (errs,))
+
+    # ⑪-9 带倚音：返回「未核」而不是错误，也不许计入核过的份数
+    st3 = new_stats()
+    errs, skip = timing_pair("x.mid", mx(nt("C", 5, 480, grace=True), nt("D", 5, 480)),
+                             playn([0, 40, 72], [0, 480, 74]), st3)
+    ck(not errs and skip and "倚音" in skip and st3["timing_pieces"] == 0,
+       "带倚音的份报未核、不当错误、不计入核过: %r / %r" % (errs, skip))
+
+    # ⑪-10 division 不同 / 缺 divisions：时值不可比，要说清是哪一种
+    errs, _s = timing_pair("x.mid", ok_xml, playn([0, 480, 72], [480, 480, 74],
+                                                  division=960))
+    ck(len(errs) == 1 and "division 不一致" in errs[0],
+       "division 不同要报不可比: %r" % (errs,))
+    no_div = ok_xml.replace("<divisions>480</divisions>", "")
+    errs, _s = timing_pair("x.mid", no_div, playn([0, 480, 72], [480, 480, 74]))
+    ck(len(errs) == 1 and "没有 <divisions>" in errs[0],
+       "缺 <divisions> 要报未核而不是当成 0: %r" % (errs,))
+
+    # ⑪-11 PLAY 里起点/时值不是整数 tick：单独报，不许当成 0 参与比较
+    _n, _d, e = play_notes('<script>var M2J_PLAY = {"division":480,"notes":'
+                           '[[0.5, 480, 72]]};</script>')
+    ck(len(e) == 1 and "不是整数 tick" in e[0],
+       "PLAY 起点不是整数 tick 要报错: %r" % (e,))
 
     print("自测 %d 项，失败 %d 项" % (total, fails))
     return fails
@@ -390,22 +764,29 @@ def main():
         print("找不到可执行文件：%s（先构建，或用 --exe 指定）" % exe)
         return 2
     stats = new_stats()
-    errors, checked, skipped = audit(exe, stats)
+    errors, checked, skipped, timing_skipped = audit(exe, stats)
     coverage = coverage_errors(fixtures(), checked, skipped, stats)
     for line in skipped:
+        print("[未核] " + line)
+    for line in timing_skipped:
         print("[未核] " + line)
     for line in coverage:
         print("[未核] " + line)
     for line in errors:
         print("[FAIL] " + line)
     if errors or coverage:
-        print("跨端音高不一致 / 未核：%d 处（核过 %d 份素材 / %d 个谱面音，"
-              "未核 %d 份）" % (len(errors) + len(coverage), len(checked),
-                              stats["xml_notes"], len(skipped)))
+        print("跨端音高 / 时值不一致或未核：%d 处（核过 %d 份素材 / %d 个谱面音，"
+              "时值 %d 份 %d 颗，未核 %d 份 + %d 份时值）"
+              % (len(errors) + len(coverage), len(checked), stats["xml_notes"],
+                 stats["timing_pieces"], stats["timing_notes"], len(skipped),
+                 len(timing_skipped)))
         return 1
     print("跨端音高一致：核过 %d 份素材 / %d 个谱面音（<pitch> 多重集 == 试听 "
-          "PLAY 音高多重集），未核 %d 份" % (len(checked), stats["xml_notes"],
-                                        len(skipped)))
+          "PLAY 音高多重集），未核 %d 份；时值一致：核过 %d 份 / %d 颗"
+          "（连音线合成后起点与时值逐个相等），因倚音未核 %d 份"
+          % (len(checked), stats["xml_notes"], len(skipped),
+             stats["timing_pieces"], stats["timing_notes"],
+             len(timing_skipped)))
     return 0
 
 

@@ -116,6 +116,11 @@ MIN_PLAYER_NOTES = 2800
 MIN_BEND_PIECES = 32
 MIN_BEND_NOTES = 900
 
+# 试听时值那一列（v1.250.0）：120 份里带倚音的份不核（谱面画在主音上、试听按
+# 自己的音头，两条口径不同），实测 115 份 / 4254 颗。下限挡住「一份都没核也通过」。
+MIN_TIMING_PIECES = 100
+MIN_TIMING_NOTES = 3500
+
 # ---- 已知边界登记册（v1.241.0 立，v1.243.0 清空）----
 #
 # 立册时的边界是 div=192 下「小节线前那颗写不出字形的碎屑音头」：64 tick 与
@@ -519,6 +524,21 @@ def player_pitch_errors(tag, xml_text, html_text, stats):
     return errs
 
 
+def player_timing_errors(tag, xml_text, html_text, stats):
+    """试听那一腿的第二列（v1.250.0）：PLAY 的 [起点, 时值] == 谱面的起始 / 时值。
+
+    判据整份复用 `check_xml_player_pitch.timing_pair`（连音线续段合成一段、音高
+    只按音级参与、division 不同就报不可比），不在这里另写一份（#21）。
+
+    返回的是错误；「未核」由 stats 单独记（带倚音的份两条口径本来就不同，
+    判据不该在那里下结论，#36）——但份数下限照样管着，不然全都没核也印通过。
+    """
+    errs, skip = PP.timing_pair(tag, xml_text, html_text, stats)
+    if skip:
+        stats["timing_grace"] += 1
+    return errs
+
+
 def measure_report(report, stats):
     """从报告里取输出侧实测量：音符数、守恒小节数。"""
     m = re.search(r"共提取 (\d+) 个音符", report)
@@ -539,6 +559,7 @@ def new_stats():
             "pitch_clipped": 0, "text_pieces": 0, "text_notes": 0,
             "text_skip": 0, "player_pieces": 0, "player_notes": 0,
             "bend_pieces": 0, "bend_notes": 0, "bends_made": 0,
+            "timing_pieces": 0, "timing_notes": 0, "timing_grace": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
@@ -606,6 +627,12 @@ def coverage_errors(stats):
                    % (stats.get("bend_notes", 0), MIN_BEND_NOTES))
     if stats.get("bends_made", 0) <= 0:
         out.append("这一趟一颗 0xE0 都没造出来：样本里没有弯音，判据在空转")
+    if stats.get("timing_pieces", 0) < MIN_TIMING_PIECES:
+        out.append("试听时值只核过 %d 份（下限 %d）：起点 / 时值这一列本次未覆盖"
+                   % (stats.get("timing_pieces", 0), MIN_TIMING_PIECES))
+    if stats.get("timing_notes", 0) < MIN_TIMING_NOTES:
+        out.append("试听时值只核到 %d 颗音（下限 %d）"
+                   % (stats.get("timing_notes", 0), MIN_TIMING_NOTES))
     if stats.get("pitch_transposed", 0) < MIN_PITCH_TRANSPOSED:
         out.append("带 --transpose 的样本只有 %d 份（下限 %d）"
                    % (stats.get("pitch_transposed", 0), MIN_PITCH_TRANSPOSED))
@@ -723,6 +750,9 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
                 errs.append("%s: --player 渲染失败 %s" % (tag, e))
             else:
                 errs += player_pitch_errors(tag, xx, ph, stats)
+                # v1.250.0：同一条腿的第二列（起点 / 时值）。两份产物都已经在手，
+                # 判据只多读几个字段——不另跑 CLI，也不改主趟看到的产物（#50）。
+                errs += player_timing_errors(tag, xx, ph, stats)
             stats["pieces"] += 1
             stats["fixtures"] += 1
             if errs:
@@ -841,6 +871,7 @@ def self_test():
                 player_pieces=MIN_PLAYER_PIECES, player_notes=MIN_PLAYER_NOTES,
                 bend_pieces=MIN_BEND_PIECES, bend_notes=MIN_BEND_NOTES,
                 bends_made=MIN_BEND_PIECES,
+                timing_pieces=MIN_TIMING_PIECES, timing_notes=MIN_TIMING_NOTES,
                 pitch_transposed=MIN_PITCH_TRANSPOSED,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
     ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
@@ -850,7 +881,8 @@ def self_test():
                 "poly_bass", "pitch_pieces", "pitch_notes",
                 "text_pieces", "text_notes", "pitch_transposed",
                 "player_pieces", "player_notes",
-                "bend_pieces", "bend_notes", "bends_made"):
+                "bend_pieces", "bend_notes", "bends_made",
+                "timing_pieces", "timing_notes"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
@@ -867,7 +899,8 @@ def self_test():
     # v1.249.0 又加了弯音那一趟的三条（份数 / 颗数 / 一条 0xE0 都没造出来），
     # 20 → 23；三条都是「这一轴本次未覆盖」的不同说法，缺一条就等于默认
     # 「弯音那趟没跑也算通过」。
-    EMPTY_ERR_ITEMS = 23
+    # v1.250.0 又加了试听时值的两条（份数 / 颗数），23 → 25。
+    EMPTY_ERR_ITEMS = 25
     ck(len(coverage_errors(new_stats())) == EMPTY_ERR_ITEMS,
        "空统计必须把 %d 条判据全部报出来，实报 %d 条：%r"
        % (EMPTY_ERR_ITEMS, len(coverage_errors(new_stats())),
@@ -918,6 +951,44 @@ def self_test():
     ck(player_pitch_errors("p000", xml1, "<html>没有播放器</html>", st4) != []
        and st4["player_pieces"] == 0,
        "读不到 PLAY 数据时不算「核过一份」：%r" % (st4["player_pieces"],))
+
+    # 5c) 试听时值那一列（v1.250.0）：同样只核接线——判据本身在
+    # check_xml_player_pitch（那边 42 项自测），这里核「统计怎么走」与
+    # 「带倚音的份算未核、不算核过」这两件最容易空转的事（#36 / #39）。
+    xml2 = ('<score-partwise><part id="P1"><measure number="1">'
+            '<attributes><divisions>480</divisions></attributes>'
+            '<note><pitch><step>C</step><octave>5</octave></pitch>'
+            '<duration>480</duration></note>'
+            '<note><pitch><step>D</step><octave>5</octave></pitch>'
+            '<duration>480</duration></note>'
+            '</measure></part></score-partwise>')
+
+    def play2(*items, div=480):
+        return ('<script>var M2J_PLAY = {"division": %d, "notes": %s};</script>'
+                % (div, json.dumps([list(i) for i in items])))
+
+    st5 = new_stats()
+    ck(player_timing_errors("p000", xml2, play2([0, 480, 72], [480, 480, 74]),
+                            st5) == [],
+       "起点与时值逐个相等时不报错")
+    ck(st5["timing_pieces"] == 1 and st5["timing_notes"] == 2
+       and st5["timing_grace"] == 0,
+       "时值实测量按谱面颗数累加：%r"
+       % ({k: st5[k] for k in ("timing_pieces", "timing_notes", "timing_grace")},))
+    # 音高没动、只挪起点：音高判据看不出来，这一条必须红（否则这一列等于没接）
+    errs = player_timing_errors("p000", xml2, play2([0, 480, 72], [720, 480, 74]),
+                                new_stats())
+    ck(len(errs) == 1 and "起点 / 时值不一致" in errs[0],
+       "只挪起点也要报出来：%r" % (errs,))
+    st6 = new_stats()
+    grace_xml = xml2.replace(
+        '<note><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration></note>',
+        '<note><grace/><pitch><step>C</step><octave>5</octave></pitch></note>')
+    errs = player_timing_errors("p000", grace_xml,
+                                play2([0, 40, 72], [0, 480, 74]), st6)
+    ck(errs == [] and st6["timing_pieces"] == 0 and st6["timing_grace"] == 1,
+       "带倚音的份报未核（不当错误、不计入核过）：%r / %r"
+       % (errs, {k: st6[k] for k in ("timing_pieces", "timing_grace")},))
 
     # 6) 三端判据真的会响：同一份谱把 HTML 拍号改掉，compare_outputs 必须报
     tl = ["拍号=4/4", "[Lead] (4 音符)", "1 2 3 4  |", "5 6 7 1  |",
@@ -1077,6 +1148,7 @@ def main():
           "%d 份同轨双声部 / %d 个小节 / %d 个选项实参 / %d 种 division / "
           "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）/ "
           "文本谱音高 %d 份 %d 颗 / 试听音高 %d 份 %d 颗 / "
+          "试听时值 %d 份 %d 颗（%d 份带倚音未核）/ "
           "弯音 %d 份 %d 颗（挂了 %d 条 0xE0）"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
@@ -1086,6 +1158,7 @@ def main():
              stats["pitch_notes"], stats["pitch_transposed"],
              stats["pitch_clipped"], stats["text_pieces"], stats["text_notes"],
              stats["player_pieces"], stats["player_notes"],
+             stats["timing_pieces"], stats["timing_notes"], stats["timing_grace"],
              stats["bend_pieces"], stats["bend_notes"], stats["bends_made"]))
     if KNOWN_BAD:
         print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
