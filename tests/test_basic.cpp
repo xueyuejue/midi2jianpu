@@ -14413,6 +14413,36 @@ int main() {
                   std::to_string(ro.issues.size()) + " approxHole=" +
                   std::to_string(ro.approxHole.size()) + " 谱面: " + over +
                   "）");
+
+        // v1.244.0：--no-quantize 下也按成因分桶。同一份谱面、同一份数据，
+        // 只把 allowApprox 打开——差额与模型逐 tick 对上账的那一小节必须
+        // 进「记谱极限」桶。旧版把它整块倒进 approx，报告于是只剩一句
+        // 「记谱只能吸附到最近档」，而成因根本不是吸附。
+        const TextVerifyReport rhnq = verifyTextScore(hole, hd, true);
+        check(rhnq.ok() && rhnq.approxHole.size() == 1 && rhnq.approx.empty(),
+              "--no-quantize 下逐 tick 对上账的仍进「记谱极限」桶（approxHole=" +
+                  std::to_string(rhnq.approxHole.size()) + " approx=" +
+                  std::to_string(rhnq.approx.size()) + "）");
+        const std::string hnq = formatTextVerifyReport(rhnq, "hole.mid");
+        check(hnq.find("印不出来的空档") != std::string::npos &&
+                  hnq.find("吸附到最近档") == std::string::npos,
+              "--no-quantize 的报告照实说成因，不猜成「吸附」: " + hnq);
+        // 反方向同上：印多了、dev 也是负的，逐 tick 对上账。
+        const TextVerifyReport ronq = verifyTextScore(over, ho, true);
+        check(ronq.ok() && ronq.approxHole.size() == 1 && ronq.approx.empty(),
+              "印多了但逐 tick 对上账，--no-quantize 下同样进「记谱极限」桶"
+              "（approxHole=" + std::to_string(ronq.approxHole.size()) +
+                  " approx=" + std::to_string(ronq.approx.size()) + "）");
+        // 归不了因的仍只作提示（判据强度没变），但提示语必须说清是
+        // 「对不上账」，不能再声称成因是吸附。
+        const TextVerifyReport rznq = verifyTextScore(wrong, hd, true);
+        check(rznq.ok() && rznq.approx.size() == 1 && rznq.approxHole.empty(),
+              "归不了因的小节 --no-quantize 下仍只进提示（approx=" +
+                  std::to_string(rznq.approx.size()) + " approxHole=" +
+                  std::to_string(rznq.approxHole.size()) + "）");
+        const std::string znq = formatTextVerifyReport(rznq, "hole.mid");
+        check(znq.find("都对不上账") != std::string::npos,
+              "提示语说清「对不上账」，不替用户猜成因: " + znq);
     }
 
 

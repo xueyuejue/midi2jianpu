@@ -8258,6 +8258,41 @@ def main():
     check("2%%  |" in out196 or out196.splitlines()[-1].strip().startswith("2%%"),
           "被挪走的音头出现在下一小节第一列", out196[-300:])
 
+    group("[197] v1.244.0 --no-quantize 的近似小节按成因分开报（不再一律说「吸附到最近档」）")
+    # 旧版把 --no-quantize 下所有拍数不满的小节整块倒进一个桶，提示语一句话
+    # 断定成因是「记谱只能吸附到最近档」。130 份素材实测：9 份共 19 处近似
+    # 小节的差额与模型算出的「印不出来的空档」一 tick 不差，没有一处是吸附
+    # 造成的（.probe/v1244/approx_scan.py）。现在按成因分桶，判据强度不变。
+    rc197, so197, se197 = run(exe, os.path.join(FIXTURES, "humanized.mid"),
+                              "--verify", "--no-quantize")
+    out197 = so197 + se197
+    check(rc197 == 0, "--no-quantize 仍只提示、不影响退出码",
+          "%d %s" % (rc197, out197[-240:]))
+    check("印不出来的空档" in out197, "报告给出真实成因（印不出来的空档）",
+          out197[-280:])
+    check("吸附到最近档" not in out197, "不再把对得上账的差额说成「吸附」",
+          out197[-280:])
+    check("提示：2 处小节的拍数与拍号之差" in out197
+          and "2 小节只能近似记谱" in out197,
+          "提示条数与通过行的近似小节数一致", out197[-280:])
+    # 全量素材交叉核对：通过行的「N 小节只能近似记谱」必须等于提示条数之和
+    # （同一事实两句别打架），且每份都仍以 0 退出。
+    mism197 = []
+    for f197 in sorted(glob.glob(os.path.join(FIXTURES, "*.mid"))):
+        r7, o7, e7 = run(exe, f197, "--verify", "--no-quantize")
+        t7 = o7 + e7
+        m7 = re.search(r"，(\d+) 小节只能近似记谱", t7)
+        if not m7:
+            continue
+        loose7 = int(m7.group(1))
+        got7 = sum(int(n) for n in re.findall(
+            r"提示：(\d+) 处小节(?:拍数不满|的拍数与拍号之差)", t7))
+        if r7 != 0 or loose7 != got7:
+            mism197.append("%s rc=%d 近似 %d / 提示 %d"
+                           % (os.path.basename(f197), r7, loose7, got7))
+    check(not mism197, "全部素材：近似小节数与提示条数对得上账",
+          "；".join(mism197[:5]))
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

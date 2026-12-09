@@ -54,6 +54,10 @@ struct TextVerifyReport {
     // `--no-quantize` 保留 MIDI 原始时值，时值只能吸附到最近的记谱档
     // （0.975 拍印成 `1`），个别小节拍数不满是这种模式的必然结果，
     // 不是缺陷。放到这里单独提示，不影响 ok()。
+    // v1.244.0 起这一桶只收「归不了因」的：差额与模型算出的期望偏差
+    // 对不上账的那些。对上账的照样分进下面两桶（逐 tick 相等的空档、
+    // 方向与量级都对得上的档位吸附），因为成因不同、提示语也不同——
+    // 把三者混在一句「只能吸附到最近档」里，等于替用户猜了成因。
     std::vector<TextBarIssue> approx;
     // 音头 / 时值本身不在 1/8 拍网格上的小节（MIDI 里 1780 tick 这种位置，
     // 人性化演奏与晚进声部都很常见）：简谱能记到的最小单位是 1/8 拍，
@@ -83,7 +87,9 @@ struct TextVerifyReport {
 };
 
 // 体检一段文本简谱（含页眉与小标题，与写盘的那一份逐字相同）。
-// allowApprox=true 表示这次是 --no-quantize：拍数不满只进 approx。
+// allowApprox=true 表示这次是 --no-quantize：拍数不满**不判缺陷、不影响
+// 退出码**，但成因照样分开记（v1.244.0）——能对账的进 approxHole /
+// approxGrid，只有真归不了因的才留在 approx。
 TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
                                  bool allowApprox);
 

@@ -799,10 +799,6 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             // 音头本来就落在 1/3 拍网格上，「音头不在 1/8 拍网格」这条理由
             // 对它不成立），但 v1.159.0 把判据升级成列级模拟时只留下
             // PrintedBar::triplet 的赋值，读者丢了（v1.225.0 接回）。
-            if (allowApprox) r.approx.push_back(is);
-            else if (!pb.triplet && sameDir && std::fabs(deficit) * (double)division
-                                          <= (double)std::labs(dev) + kTol)
-                r.approxGrid.push_back(is);
             // v1.232.0：三连音小节也有一类「真的印不出来」的缺口——小节开头
             // （或小节中段）不足半拍的空档写不出休止符，那几 tick 既没有音符
             // 也没有休止符，谱面必然短一截。旧版把三连音小节整类排除在近似
@@ -825,10 +821,31 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             // 「模型早就说明会这样印」，不是分叉。反过来，v1.225.0 那条规矩
             // （模型说少印、谱面却多印 → 缺陷）靠 sameDir 守着：两边的符号
             // 必须一致，多印只有在 dev 也是负的时候才放行。
-            else if (sameDir && std::llround(std::fabs(deficit) * (double)division)
-                                  == std::labs(dev))
+            // v1.244.0：--no-quantize 下也按**成因**分桶，不再一律倒进
+            // approx。旧版把这一档整块当成「吸附到最近档」，实测却有
+            // 不少小节的差额与模型算出的期望偏差**一 tick 不差**——那说明
+            // 谱面短的正是模型早就说明会印不出来的那一截（空档 / 档位向上
+            // 取整），与「原始时值被吸附」是两回事。分桶只改提示语与计数，
+            // **不改变判据强度**：allowApprox 仍然不判缺陷、不影响 ok()。
+            const bool magOk =
+                sameDir && std::fabs(deficit) * (double)division
+                               <= (double)std::labs(dev) + kTol;
+            // 逐 tick 相等比「方向与量级」更严，先判；两者都按同一份
+            // dev 记账，不另立第二套口径（#21）。
+            const bool tickExact =
+                sameDir && std::llround(std::fabs(deficit) * (double)division)
+                               == std::labs(dev);
+            if (allowApprox) {
+                if (tickExact) r.approxHole.push_back(is);
+                else if (!pb.triplet && magOk) r.approxGrid.push_back(is);
+                else r.approx.push_back(is);
+            } else if (!pb.triplet && magOk) {
+                r.approxGrid.push_back(is);
+            } else if (tickExact) {
                 r.approxHole.push_back(is);
-            else r.issues.push_back(is);
+            } else {
+                r.issues.push_back(is);
+            }
         }
     }
     return r;
@@ -923,8 +940,11 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
     }
     if (!r.approx.empty()) {
         out += "\n" + pfx + "提示：" + std::to_string(r.approx.size())
-             + " 处小节拍数不满——--no-quantize 保留 MIDI 原始时值，记谱只能"
-               "吸附到最近档，属近似记谱；要严格对齐请去掉该开关";
+             + " 处小节拍数不满，差额与另外两种成因（档位吸附、印不出来的"
+               "空档）都对不上账——"
+               "--no-quantize 保留 MIDI 原始时值，音头/音尾会被写端按最近的"
+               "可打印列位重新摆放，本程序算不出这一处应有的偏差，只能如实"
+               "报差额；要严格对齐请去掉该开关";
     }
     if (!r.approxGrid.empty()) {
         out += "\n" + pfx + "提示：" + std::to_string(r.approxGrid.size())
