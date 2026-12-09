@@ -2628,6 +2628,36 @@ int main() {
               "通道 1 的短音流未被误判成倚音（阈值与隔离双重保险）");
     }
 
+    // ---- 倚音落在别的声部时，小标题的声明数要跟着纸面走（v1.247.0）----
+    //
+    // splitVoices 把倚音**固定**在声部 0（它只是主音前面的装饰，不该占一个
+    // 声部），而它的主音可能落进声部 1/2。旧版按 merged.size() 报数：声部 0
+    // 那颗倚音整组一音头也没画（整组都是倚音，直接跳过），却仍记了一颗；真正
+    // 印出 `(7)2'` 的下一行又没记它。于是「声明 2 / 画 1」「声明 1 / 画 2」——
+    // 两行各错一颗、总数却是对的，只有逐行对账才看得见。
+    // 随机小曲守卫的 poly 那趟（seed 20261208 第 7 份 p006）撞见的就是这条，
+    // `.probe/v1247/graceso.mid` 是它的最小形状。
+    std::cout << "\n测试倚音跨声部时声明数按纸面回报（v1.247.0）\n";
+    {
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        auto add = [&](long t, long dur, int p) {
+            NoteEvent n;
+            n.startTicks = t; n.durationTicks = dur; n.rawDurationTicks = dur;
+            n.pitch = p; n.track = 0; n.channel = 0; n.velocity = 90;
+            d.notes.push_back(n);
+        };
+        add(0, 1920, 48);        // 低音长音：占住第一条声部
+        add(460, 20, 71);        // 倚音：极短、紧贴主音头部
+        add(480, 480, 74);       // 主音：那条声部正忙，另开一条
+        const std::string s = formatJianpu(d, KeyEstimate{0, true});
+        check(s.find("声部1] (1 音符)") != std::string::npos,
+              "带倚音的那一行声明 1 颗（它自己一个音头都不画）");
+        check(s.find("声部2] (2 音符)") != std::string::npos,
+              "印出 (7)2' 的那一行声明 2 颗（倚音 + 主音）");
+    }
+
 
     // ---- 跨过小节线的音不判倚音（v1.239.0）----
     //

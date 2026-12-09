@@ -46,6 +46,8 @@ MIN_CHECKED = 115            # 真核过的份数下限：少核一半要报出�
 MIN_NOTES = 2100             # 源侧真数出来的音符数下限（实测 2213）
 MIN_BEND_CHECKED = 10        # 含弯音素材的真核份数下限（实测 11）
 MIN_BEND_NOTES = 100         # 弯音素材真算出来的音符数下限（实测 105）
+MIN_TEXT_CHECKED = 120       # 文本谱真核份数下限（实测 130）
+MIN_TEXT_NOTES = 1900        # 文本谱读出来的音高数下限（实测 1999）
 
 # 按名字跳过：只认名字、不认形状，理由逐条写清。
 SKIP_BY_NAME = {
@@ -346,6 +348,194 @@ def xml_pitches(text):
     return counter
 
 
+# ---------------------------------------------------------------------------
+# 文本简谱的音高（v1.247.0）：简谱数字 → 绝对音高，与 `<pitch>` 对账
+# ---------------------------------------------------------------------------
+# 为什么单独立这一段：`--verify`（src/text_verify.cpp）确实把印出来的谱行重新
+# 读了一遍，但它只数**音头个数**与**每小节拍数**。文件头 26 行写着「八度记号」，
+# 代码却只把 `'` / `,` 当记号形状吃掉，没有一个字节去核「这个 5 到底该响哪个
+# 音」。于是 `pitchToJianpu()` 到纸面那一段换算——主音基准、八度点、变音号的
+# 升降侧、中途转调之后每个声部的调性——至今没有尺子。
+#
+# **判据不比颗数**。文本谱会把「同音高、首尾相接」的两颗音并成一颗长音
+# （notation.cpp 的 `merged`，v1.201.0 起小标题按合并后的数目报数），而时值
+# 量化又会把「写不出休止符」的空档补到前一颗音上；两级叠起来的颗数差额要
+# 复刻量化器加合并判据才解释得了，那是上游的判断，独立尺子不该重算（#6/#27）。
+# 实测 p058（div=480、12/8、同轨三声部、`--transpose -7`）颗数差 4 而按
+# 「同音相近」估的上界只有 3——差的那一颗正是量化把音尾拉到下一音头之后才
+# 首尾相接的。所以此处只判三件能独立算的事：
+#   ① 文本谱印出来的每个音高都必须在 MusicXML 里存在（不许凭空多印）；
+#   ② MusicXML 里出现过的每个音高都必须在文本谱里至少出现一次（整类不许消失）；
+#   ③ 小标题声明的音头数 == 谱行真画出来的音头数（声明由绘制方回报，v1.201）。
+# 音高 0~11 按写端口径折回 +12（`<octave>` 只允许 0~9），与 `written_pitch`
+# 同一条规则——文本谱这一侧本来能印出 0~11（`1,,,,,`），是 MusicXML 印不出来，
+# 两边口径统一到写端才比得了（pitch0.mid / bend_octave.mid 就是这一类）。
+#
+# 已知前提：转调标记只在旋律轨上印（notation.cpp 的 `if (chords && ...)`），
+# 其余声部按**同一小节序号**套用调性时间线。这个前提要求每份谱行都从第 0
+# 小节印起；小节数不一致且谱中有转调时，这一步退回「未核」，不猜。
+TEXT_PART_RE = re.compile(r"^\[(.+?)\] \((\d+) 音符\)")
+TEXT_KEY_RE = re.compile(r"1=([A-G])([#b]?)")
+TEXT_TURN_RE = re.compile(r"^转1=([A-G])([#b]?)")
+TEXT_HEAD_RE = re.compile(r"^([#b]?)([1-7])([']*|[,]*)$")
+TEXT_ANN_RE = re.compile(r"\[([^\]]*)\]")   # 括号内是注解正文（findall 取组）
+TEXT_ART = "·>▼↗↘"          # 断音/重音/滑音/颤音，紧贴数字不留空格
+TEXT_DUR = "_-=.%"          # 时值后缀：延长线/八分/十六分/附点/三十二分
+TEXT_MAJOR = (0, 2, 4, 5, 7, 9, 11)
+
+
+class TextParseError(Exception):
+    pass
+
+
+def text_pitch_class(letter, acc):
+    v = STEP[letter]
+    if acc == "#":
+        v += 1
+    elif acc == "b":
+        v -= 1
+    return v % 12
+
+
+def text_head_pitch(head, do_pc):
+    """一个音头（`#4` / `b7,` / `1''`）→ 绝对音高。
+
+    与 `pitchToJianpu()` 严格互逆：那边 `pitch = 60 + do + 12*octave + semi`，
+    `octave` 对负数向下取整；这边把八度点直接数成整数，半音从音级+变音号还原。
+    """
+    m = TEXT_HEAD_RE.match(head)
+    if not m:
+        raise TextParseError("认不出的音头 %r" % head)
+    acc, deg, octs = m.group(1), int(m.group(2)), m.group(3)
+    semi = TEXT_MAJOR[deg - 1] + (1 if acc == "#" else -1 if acc == "b" else 0)
+    octave = len(octs) if octs.startswith("'") else -len(octs)
+    return 60 + do_pc + 12 * octave + semi
+
+
+def text_token_pitches(tok, do_pc, out):
+    """把一个 token 里的音高追加到 out，返回它画出几个音头。
+
+    休止符（`0`）与纯延长线（`-`、`-_`、`-%%`）不产音高也不占音头；
+    三连音的 `3(` 是粘在第一个音上的前缀，`)` 是独立 token。
+    """
+    heads = 0
+    if tok in ("|", ")"):
+        return 0
+    if tok.startswith("3("):
+        tok = tok[2:]
+    while tok and tok[-1] in TEXT_ART:
+        tok = tok[:-1]
+    if tok.endswith("tr"):
+        tok = tok[:-2]
+    # 倚音写成 `(#4,)5`：括号里那颗也占一个音头（merged 里有它，小标题也数它）
+    while tok.startswith("("):
+        close = tok.find(")")
+        if close < 0:
+            raise TextParseError("倚音括号没闭合 %r" % tok)
+        inner = tok[1:close].rstrip(TEXT_DUR)
+        if inner:
+            out.append(text_head_pitch(inner, do_pc))
+            heads += 1
+        tok = tok[close + 1:]
+    if not tok:
+        return heads
+    for part in tok.split("+"):
+        p = part.rstrip(TEXT_DUR)
+        if not p or p == "0" or set(p) <= set("-"):
+            continue
+        out.append(text_head_pitch(p, do_pc))
+        heads += 1
+    return heads
+
+
+def parse_text_score(text):
+    """文本简谱 → {pitches, parts, part_bars, keys, do_pc, err}。
+
+    调性按**小节序号**走：行首的 `[转1=D]` 从这一小节起生效，其余声部按自己的
+    小节序号取同一个调（转调标记只印旋律轨）。
+    """
+    pitches, parts, part_bars, keys = [], [], [], []
+    do_pc, cur, bar = None, None, 0
+
+    def close_part():
+        if cur is not None:
+            parts.append((cur[0], cur[1], cur[2]))
+            part_bars.append(cur[3])
+
+    for raw in text.splitlines():
+        if "|" not in raw:
+            m = TEXT_PART_RE.match(raw.strip())
+            if m:                      # 小标题：新的一声部，小节从 0 重数
+                close_part()
+                cur = [m.group(1), int(m.group(2)), 0, 0]
+                bar = 0
+            if do_pc is None:
+                km = TEXT_KEY_RE.search(raw)
+                if km:
+                    do_pc = text_pitch_class(km.group(1), km.group(2))
+            continue
+        for ann in TEXT_ANN_RE.findall(raw):
+            tm = TEXT_TURN_RE.match(ann.strip())
+            if tm:
+                keys.append((bar, text_pitch_class(tm.group(1), tm.group(2))))
+        if do_pc is None:
+            return {"pitches": pitches, "parts": parts, "part_bars": part_bars,
+                    "keys": keys, "do_pc": None,
+                    "err": "谱行出现在 1= 之前，认不出主音"}
+        cur_pc = do_pc
+        for (at, pc) in keys:
+            if at <= bar:
+                cur_pc = pc
+        body = TEXT_ANN_RE.sub(" ", raw).replace("|", " ")
+        for tok in body.split():
+            n = text_token_pitches(tok, cur_pc, pitches)
+            if cur is not None:
+                cur[2] += n
+        if cur is not None:
+            cur[3] += raw.count("|")
+        bar += raw.count("|")
+    close_part()
+    return {"pitches": pitches, "parts": parts, "part_bars": part_bars,
+            "keys": keys, "do_pc": do_pc, "err": ""}
+
+
+def text_pitch_errors(name, text, xml_text, stats):
+    """文本谱音高对账，返回 (违规列表, 未核原因)。
+
+    未核原因非空表示「这份没核到」——它和「核过没问题」必须分开说（#35）。
+    """
+    try:
+        t = parse_text_score(text)
+    except TextParseError as e:
+        return ["%s: 文本谱解析失败：%s" % (name, e)], ""
+    if t["err"]:
+        return ["%s: %s" % (name, t["err"])], ""
+    if not t["parts"]:
+        return ["%s: 文本谱里一个小标题都没认出来，这份没核到" % name], ""
+    if t["keys"] and any(b != t["part_bars"][0] for b in t["part_bars"]):
+        # 各声部印出的小节数不一样，又碰上转调：小节序号对不上号，调性没法套。
+        return [], "各声部小节数 %s 不一致且谱中有转调" % (t["part_bars"],)
+    got = collections.Counter(written_pitch(p, 0.0) for p in t["pitches"])
+    want = xml_pitches(xml_text)
+    stats["text_pieces"] += 1
+    stats["text_notes"] += sum(got.values())
+    errs = []
+    extra = got - want
+    if extra:
+        errs.append("%s: 文本谱印出了 MusicXML 里没有的音高：%s"
+                    % (name, fmt_counter(extra)))
+    vanish = sorted(set(want) - set(got))
+    if vanish:
+        errs.append("%s: 有音高在文本谱里整类消失（MusicXML 有、文本谱一次都没印）：%s"
+                    % (name, vanish[:10]))
+    for (pname, decl, drawn) in t["parts"]:
+        if decl != drawn:
+            errs.append("%s: 「%s」小标题声明 %d 个音头，谱行只画出 %d 个"
+                        % (name, pname, decl, drawn))
+    return errs, ""
+
+
+
 def declared_drops(tracks_out, conv_out=""):
     """产品自己声明的丢弃数：`--list-tracks` 的鼓件音 + 转换时的截断。
 
@@ -378,7 +568,8 @@ def fmt_counter(counter, limit=6):
 def new_stats():
     return {"pieces": 0, "src_notes": 0, "xml_notes": 0, "drum_drops": 0,
             "skipped": 0, "fold": 0, "bend_pieces": 0, "bend_notes": 0,
-            "skip_name": 0, "rc3": 0}
+            "skip_name": 0, "rc3": 0, "text_pieces": 0, "text_notes": 0,
+            "text_skip": 0}
 
 
 def coverage_errors(stats):
@@ -398,6 +589,14 @@ def coverage_errors(stats):
     if stats.get("bend_notes", 0) < MIN_BEND_NOTES:
         errs.append("弯音素材只算出 %d 个音（至少 %d 个），本次未核弯音音高"
                     % (stats.get("bend_notes", 0), MIN_BEND_NOTES))
+    # 文本谱那一腿同理（v1.247.0）：解析器认不出谱行时会整类静默退出，
+    # 那时「0 处不一致」只是因为一颗音都没读（#28：零样本不是通过）。
+    if stats.get("text_pieces", 0) < MIN_TEXT_CHECKED:
+        errs.append("文本谱真核过的只有 %d 份（至少 %d 份），本次未核文本谱音高"
+                    % (stats.get("text_pieces", 0), MIN_TEXT_CHECKED))
+    if stats.get("text_notes", 0) < MIN_TEXT_NOTES:
+        errs.append("文本谱只读出 %d 个音高（至少 %d 个），本次未核文本谱音高"
+                    % (stats.get("text_notes", 0), MIN_TEXT_NOTES))
     return errs
 
 
@@ -523,6 +722,20 @@ def audit(exe, stats=None):
         else:
             errors.extend(audit_pair(name, src_notes, xml_text, lr.stdout, stats,
                                      r.stdout + r.stderr))
+        # 文本谱那一腿（v1.247.0）：默认选项跑一次，专为吃下演奏记号
+        # （`5·>` 之类）——`--no-dynamics` 会把它们抹掉，那样解析器就没在
+        # 真实的纸面上被验过。
+        tr = subprocess.run([exe, path], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
+        if tr.returncode in (0, 3):
+            terrs, tskip = text_pitch_errors(name, tr.stdout, xml_text, stats)
+            errors.extend(terrs)
+            if tskip:
+                skipped.append("%s: %s" % (name, tskip))
+                stats["text_skip"] += 1
+        else:
+            errors.append("%s: 文本谱导出失败（rc=%d）%s"
+                          % (name, tr.returncode, tr.stderr.strip()[:80]))
         checked.append(name)
     return errors, checked, skipped, stats
 
@@ -544,10 +757,13 @@ def main():
     print("源音高守卫通过：核过 %d 份 / 源侧 %d 个音符 / 谱面 %d 个音高 / "
           "按声明扣除 %d 个（鼓件音·截断）/ 整八度折回 %d 份 / "
           "弯音素材 %d 份 %d 个音逐颗对账 / "
+          "文本谱 %d 份 %d 个音高与 <pitch> 对账（其中 %d 份因各声部小节数"
+          "不一致且谱中有转调而未核）/ "
           "未核 %d 份（损坏 chunk %d · 无音符 %d）"
           % (stats["pieces"], stats["src_notes"], stats["xml_notes"],
              stats["drum_drops"], stats["fold"], stats["bend_pieces"],
-             stats["bend_notes"], stats["skipped"], stats["skip_name"],
+             stats["bend_notes"], stats["text_pieces"], stats["text_notes"],
+             stats["text_skip"], stats["skipped"], stats["skip_name"],
              stats["rc3"]))
     for s in skipped:
         print("  未核：" + s)
@@ -736,7 +952,7 @@ def self_test():
     ck(any("弯音" in e for e in coverage_errors(few_bend)),
        "弯音素材 0 份必须报未核：%r" % (coverage_errors(few_bend),))
     ok_bend = {"pieces": 130, "src_notes": 2213, "bend_pieces": 11,
-               "bend_notes": 105}
+               "bend_notes": 105, "text_pieces": 130, "text_notes": 1999}
     ck(not coverage_errors(ok_bend), "实测数达标时不报未核")
 
     # 20) audit_bend 的正反两面：模型与谱面相等才通过，差一颗就红。
@@ -749,6 +965,79 @@ def self_test():
     ck(bool(audit_bend("b2", good, "<part>" + xnote("C", 4) + "</part>", "",
                        new_stats())),
        "audit_bend：谱面漏了弯音修正必须报")
+
+    # 26~33) 文本简谱的音高换算（v1.247）：简谱数字 → 绝对音高，认不认得全
+    # 由生成器真正造出来的写法决定（`3(...)` / `(#1)2` / `1,+3,+5,` / `5·>`）。
+    def tscore(body, key="1=C 大调"):
+        return key + "\n" + body
+
+    t = parse_text_score(tscore("[Mel] (4 音符)\n1 #4 b7 1'  |\n"))
+    ck(t["do_pc"] == 0 and t["pitches"] == [60, 66, 70, 72],
+       "文本谱：音级 / 变音号 / 八度点（1 #4 b7 1' → 60 66 70 72）%r"
+       % (t["pitches"],))
+    t = parse_text_score(tscore("[Mel] (2 音符)\n1,, 1,,,,,  |\n"))
+    ck(t["pitches"] == [36, 0],
+       "文本谱：逗号按个数降八度（1,, → 36；1,,,,, → 0，写端折回前）%r"
+       % (t["pitches"],))
+    t = parse_text_score(tscore("[Mel] (2 音符)\n(#1)2 3(1 #1 2 )  |\n"))
+    ck(t["pitches"] == [61, 62, 60, 61, 62] and
+       [p[2] for p in t["parts"]] == [5],
+       "文本谱：倚音占一个音头、三连音的 3( 与 ) 不占（%r）"
+       % (t["pitches"],))
+    t = parse_text_score(tscore("[Mel] (3 音符)\n1,+3,+5, 4+6+1'  |\n"))
+    ck(t["pitches"] == [48, 52, 55, 65, 69, 72] and
+       [p[2] for p in t["parts"]] == [6],
+       "文本谱：和弦用 + 串联、每个音各带自己的八度点（%r）" % (t["pitches"],))
+    t = parse_text_score(tscore("[Mel] (2 音符)\n0 - - 0. 5·> 1,,%%  |\n"))
+    ck(t["pitches"] == [67, 36] and [p[2] for p in t["parts"]] == [2],
+       "文本谱：休止符与延长线不产音高，演奏记号紧贴数字（%r）" % (t["pitches"],))
+    # 34/35) 调性时间线：转调标记只印旋律轨，其余声部按同一小节序号套用。
+    mod = ("1=C 大调\n[Mel] (2 音符)\n1  |\n[转1=G] 1  |\n"
+           "[Acc] (2 音符)\n1  |\n1  |\n")
+    t = parse_text_score(mod)
+    ck(t["keys"] == [(1, 7)] and t["pitches"] == [60, 67, 60, 67],
+       "文本谱：转调从标记那一小节起生效，伴奏声部按小节序号跟着转（%r）"
+       % (t["pitches"],))
+    t = parse_text_score("1=Bb (C小调, 主音=6)\n[Mel] (1 音符)\n1  |\n")
+    ck(t["pitches"] == [70],
+       "文本谱：页眉 1=Bb 直接给出主音音级（70，不再按 isMajor 二次换算）%r"
+       % (t["pitches"],))
+    # 36~39) 判据正反两面：凭空多音 / 整类消失 / 声明数与实画数不符 / 折回。
+    ok_xml = ("<part>" + xnote("C", 4) + xnote("D", 4) + "</part>")
+    errs, skip = text_pitch_errors("t1", tscore("[Mel] (2 音符)\n1 2  |\n"),
+                                   ok_xml, new_stats())
+    ck(not errs and not skip, "文本谱判据：音高一致时不报错 %r" % (errs,))
+    errs, _s = text_pitch_errors("t2", tscore("[Mel] (3 音符)\n1 2 3  |\n"),
+                                 ok_xml, new_stats())
+    ck(any("凭空" in e or "没有的音高" in e for e in errs),
+       "文本谱判据：多印一颗源里没有的音高必须报 %r" % (errs,))
+    errs, _s = text_pitch_errors("t3", tscore("[Mel] (1 音符)\n1  |\n"),
+                                 ok_xml, new_stats())
+    ck(any("整类消失" in e for e in errs),
+       "文本谱判据：某音高一次都没印必须报 %r" % (errs,))
+    errs, _s = text_pitch_errors("t4", tscore("[Mel] (3 音符)\n1 2  |\n"),
+                                 ok_xml, new_stats())
+    ck(any("只画出" in e for e in errs),
+       "文本谱判据：小标题声明数与实画音头数不符必须报 %r" % (errs,))
+    errs, _s = text_pitch_errors("t5", tscore("[Mel] (1 音符)\n1,,,,,  |\n"),
+                                 "<part>" + xnote("C", 0) + "</part>", new_stats())
+    ck(not errs,
+       "文本谱判据：音高 0~11 按写端口径折回 +12 后可以比（%r）" % (errs,))
+    # 40) 前提不成立时退回「未核」，不猜也不假装通过。
+    errs, skip = text_pitch_errors(
+        "t6", ("1=C 大调\n[Mel] (2 音符)\n1  |\n[转1=G] 1  |\n"
+               "[Acc] (1 音符)\n1  |\n"), ok_xml, new_stats())
+    ck(not errs and "小节数" in skip,
+       "文本谱判据：各声部小节数不一致且谱中有转调时退回未核 %r/%r"
+       % (errs, skip))
+    # 41) 文本谱这一腿 0 份也必须是「未核」（#33）。
+    st_txt = {"pieces": 130, "src_notes": 2213, "bend_pieces": 11,
+              "bend_notes": 105, "text_pieces": 0, "text_notes": 0}
+    ck(any("文本谱" in e for e in coverage_errors(st_txt)),
+       "文本谱 0 份必须报未核：%r" % (coverage_errors(st_txt),))
+    st_txt = {"pieces": 130, "src_notes": 2213, "bend_pieces": 11,
+              "bend_notes": 105, "text_pieces": 130, "text_notes": 1999}
+    ck(not coverage_errors(st_txt), "文本谱实测数达标时不报未核")
 
     print("  自测：共 %d 项，失败 %d 项" % (total, fails))
     return 0 if fails == 0 else 1

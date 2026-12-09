@@ -1926,7 +1926,18 @@ static std::string formatTrack(
     // 两颗音并成一颗长音（`1 1` → `1 -`），小标题过去却按未合并的 ns.size()
     // 报数：retrigger.mid 声明 8 颗、谱面只有 7 颗，HTML 用合并后的数目报 7，
     // 同一份文件两端就对不上。和 usedChords 同一个道理——声明由绘制方回报。
-    if (usedNotes) *usedNotes = (int)merged.size();
+    // v1.247.0 改成逐音头累加：合并只解释得了「少画」，
+    // 解释不了「画在别人行里」。同轨复调里倚音落在 1 声部、
+    // 它的主音落在 3 声部时（splitVoices 按音头分声部，
+    // 倚音与主音本来就分得开），1 声部那一组
+    // 「整组都是倚音」被跳过、一个音头都没画，
+    // 却仍按 merged.size() 记了一颗；3 声部替它印出
+    // `(#4,)`，自己又没记这颗。实测
+    // `.probe/v1247/p006poly.mid` 声明 23/2/4/3、实画 22/2/5/3
+    // ——两行各自错一颗、总数却是对的，只有逐行
+    // 对账才看得见（#1：声明数由绘制方回报）。
+    // 改成累加之后声明数与纸面逐行相等。
+    int drawnNotes = 0;
     auto triplets = detectTriplets(merged, data.division, &grid);
     bool inTriplet = false;
     int tripCount = 0;   // 当前 3(...) 里已经写了几个三连音音头（每 3 音一组）
@@ -2149,18 +2160,22 @@ static std::string formatTrack(
             head = "(" + pitchToJianpu(
                              correctedGracePitch(ne, data, n.channel),
                              keys.at(n.startTicks)) + ")";
-        bool toneWritten = false;
+        int tones = 0;
         for (size_t k = idx; k < grpEnd; k++) {
             const auto& cn = merged[k];
             if (expr.isGraceNote(cn.startTicks, cn.channel)) continue;
-            if (toneWritten) head += "+";
+            if (tones > 0) head += "+";
             head += pitchToJianpu(cn.pitch, keys.at(n.startTicks));
-            toneWritten = true;
+            tones++;
         }
-        if (!toneWritten) {          // 整组都是倚音：没有可印的音头
+        if (tones == 0) {            // 整组都是倚音：没有可印的音头
             idx = grpEnd;
             continue;
         }
+        // 声明数 = 这一行真画出来的音头：和弦音各算一个，
+        // 倚音也算一个（它印在主音前面，读者看到的
+        // 就是两个数字）。
+        drawnNotes += tones + (ne.hasGrace() ? 1 : 0);
         // 断音 / 重音 / 滑音 / 颤音只挂在真实音头上，延续段的 "-" 不带记号。
         const std::string art = ne.symbol();
         long noteEnd = n.startTicks + groupDur;
@@ -2216,6 +2231,7 @@ static std::string formatTrack(
     }
     if (inTriplet) os << ")";
     os << " |\n";
+    if (usedNotes) *usedNotes = drawnNotes;
     return os.str();
 }
 

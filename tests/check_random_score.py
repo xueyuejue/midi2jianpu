@@ -98,6 +98,10 @@ MIN_POLY_BASS = 75
 MIN_PITCH_PIECES = 72
 MIN_PITCH_NOTES = 2800
 MIN_PITCH_TRANSPOSED = 12
+# 文本谱那一腿（v1.247.0）：简谱数字 → 绝对音高，与同一份 MusicXML 的
+# `<pitch>` 对账。下限按实测定，掉下去就是「这一轴本次没核到」。
+MIN_TEXT_PIECES = 72
+MIN_TEXT_NOTES = 3000
 
 # ---- 已知边界登记册（v1.241.0 立，v1.243.0 清空）----
 #
@@ -446,7 +450,8 @@ def new_stats():
             "bars": 0, "triplets": 0, "crossbar": 0, "option_args": 0,
             "pieces_with_opts": 0, "poly_pieces": 0, "poly_bass": 0,
             "pitch_pieces": 0, "pitch_notes": 0, "pitch_transposed": 0,
-            "pitch_clipped": 0,
+            "pitch_clipped": 0, "text_pieces": 0, "text_notes": 0,
+            "text_skip": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
@@ -491,6 +496,15 @@ def coverage_errors(stats):
     if stats.get("pitch_notes", 0) < MIN_PITCH_NOTES:
         out.append("谱面音高只核到 %d 颗（下限 %d）"
                    % (stats.get("pitch_notes", 0), MIN_PITCH_NOTES))
+    if stats.get("text_pieces", 0) < MIN_TEXT_PIECES:
+        out.append("文本谱音高只核过 %d 份（下限 %d）：简谱音高这一轴本次未覆盖"
+                   % (stats.get("text_pieces", 0), MIN_TEXT_PIECES))
+    if stats.get("text_notes", 0) < MIN_TEXT_NOTES:
+        out.append("文本谱只读出 %d 个音高（下限 %d）"
+                   % (stats.get("text_notes", 0), MIN_TEXT_NOTES))
+    if stats.get("text_skip", 0):
+        out.append("有 %d 份文本谱因各声部小节数不一致且谱中有转调而未核"
+                   % stats["text_skip"])
     if stats.get("pitch_transposed", 0) < MIN_PITCH_TRANSPOSED:
         out.append("带 --transpose 的样本只有 %d 份（下限 %d）"
                    % (stats.get("pitch_transposed", 0), MIN_PITCH_TRANSPOSED))
@@ -558,6 +572,14 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
             # v1.246.0：音高真值。用的是同一批产物里的 MusicXML 文本，不另
             # 外多跑一次 CLI——判据换尺子，不是换样本。
             errs += pitch_truth_errors(tag, mid, xx, opts, stats)
+            # v1.247.0：文本谱那一腿。`tl` 是同一批产物里的文本谱，不另跑一次
+            # CLI——判据换尺子，不是换样本。颗数不比（同音合并 + 量化两级会让
+            # 颗数变化），比的是音高多重集方向、音高集合、以及小标题声明数。
+            terrs, tskip = PT.text_pitch_errors(tag, "\n".join(tl), xx, stats)
+            errs += terrs
+            if tskip:
+                stats["text_skip"] += 1
+                errs.append("%s: 文本谱未核（%s）" % (tag, tskip))
             stats["pieces"] += 1
             stats["fixtures"] += 1
             if errs:
@@ -846,14 +868,15 @@ def main():
     print("随机小曲守卫通过：核过 %d 份 / %d 个音符 / %d 小节拍数守恒 / "
           "%d 处逐小节拍号 / %d 组三连音 / %d 颗跨小节长音 / %d 个同轨低音 / "
           "%d 份同轨双声部 / %d 个小节 / %d 个选项实参 / %d 种 division / "
-          "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）"
+          "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）/ "
+          "文本谱音高 %d 份 %d 颗"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
              stats["poly_bass"], stats["poly_pieces"], stats["bars"],
              stats["option_args"], len(stats["divisions"]),
              len(stats["meters"]), stats["pitch_pieces"],
              stats["pitch_notes"], stats["pitch_transposed"],
-             stats["pitch_clipped"]))
+             stats["pitch_clipped"], stats["text_pieces"], stats["text_notes"]))
     if KNOWN_BAD:
         print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
               "名单外新增红即回归，名单内不再红即已修好"
