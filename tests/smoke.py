@@ -8293,6 +8293,43 @@ def main():
     check(not mism197, "全部素材：近似小节数与提示条数对得上账",
           "；".join(mism197[:5]))
 
+    group("[198] v1.246.0 倚音的主音落在第 2/3 声部时，MusicXML 不再整颗丢掉它")
+    # 一条轨里两层（钢琴左手常这样写）：上层 76 号音铺满两小节，下层先压一个
+    # 整小节的 48，再弹一个 40 tick 的短音（49）落到主音（50）。splitVoices
+    # 会把主音分到第 2 声部，而倚音固定归声部 0——旧版 XML 写端要
+    # `seg.voice == 0` 才肯写 <grace/>，倚音自身又被写端跳过，于是整颗音在
+    # MusicXML 里消失：文本谱印着 `(#1,)2,`、网页有 class='grace'，XML 只有
+    # 8 颗音，而报告里的「共提取 9 个音符」照旧数着它。三端在此分叉。
+    smf198 = bytes.fromhex(
+        "4d546864000000060000000101e04d54726b0000006100ff58040402180800ff5902"
+        "000000904c50009030508360804c4000904c508360804c4000904c508360804c4000"
+        "904c508360804c4000904c5000803040836090315028803140009032508338804c4"
+        "000904c50008032408740804c4000ff2f00"
+    )
+    mid198 = os.path.join(tmp, "grace_voice2.mid")
+    open(mid198, "wb").write(smf198)
+    x198 = os.path.join(tmp, "grace_voice2.xml")
+    h198 = os.path.join(tmp, "grace_voice2.html")
+    rc198, so198, se198 = run(exe, mid198, "--verify")
+    run(exe, mid198, "--musicxml", x198)
+    run(exe, mid198, "--html", h198)
+    xml198 = open(x198, encoding="utf-8", errors="replace").read()
+    html198 = open(h198, encoding="utf-8", errors="replace").read()
+    check(rc198 == 0 and "文本谱核对" in so198 and "拍数守恒" in so198,
+          "样本自检通过（两小节拍数守恒、无失败行）",
+          "%d %s" % (rc198, (so198 + se198)[-220:]))
+    check("(#1,)2," in so198, "文本谱把倚音印在主音前（`(#1,)2,`）", so198[-260:])
+    check("class='grace'" in html198 and "#1," in html198,
+          "网页版也印了这颗倚音", html198[-260:])
+    check(xml198.count("<grace/>") == 1,
+          "MusicXML 写出一个 <grace/>，实际 %d 个" % xml198.count("<grace/>"),
+          xml198[:260])
+    # 数值判据：源文件 9 颗音（8 颗主音 + 1 颗倚音），XML 的 <pitch> 也必须是 9。
+    # 只断言「有 <grace/>」会放过「倚音补上了、别的音又丢了」。
+    check(xml198.count("<pitch>") == 9,
+          "MusicXML 的 <pitch> 等于源音数 9，实际 %d 个" % xml198.count("<pitch>"),
+          xml198[:260])
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

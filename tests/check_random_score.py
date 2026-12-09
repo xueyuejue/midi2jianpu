@@ -18,7 +18,7 @@ division 的分布由人挑；本脚本用固定种子现场生成一批「规�
     门限（gate）——提前与叠音是探针自己造的病，不是真实演奏的形状；
   - division 覆盖 96 / 192 / 240 / 384 / 480 / 960 / 1024。
 
-每份小曲跑一次 CLI，拿三端产物（文本谱 / HTML / MusicXML），核三件事：
+每份小曲跑一次 CLI，拿三端产物（文本谱 / HTML / MusicXML），核四件事：
 
   1. `--verify` 的报告**真跑过**：通过行必须出现（`输出自检通过` 与
      `文本谱核对` 两行缺一不可），报告里不许有 `[FAIL]`，rc 必须 0，
@@ -30,18 +30,25 @@ division 的分布由人挑；本脚本用固定种子现场生成一批「规�
   3. 选项只改「表达」不改音乐：`--bars / --bar-numbers / --transpose /
      --no-quantize / --no-key-changes / --no-dynamics / --gong /
      --no-pentatonic / --no-pickup / --soft-pedal-scale` 随机组合。
+  4. 音高真值（v1.246.0）：报告里那句「共提取 N 个音符」是**产品自报**的数，
+     第 1 条只管它读得出来，管不了它对不对。这里换一把尺子——
+     `check_pitch_truth` 那套独立 SMF 读入器数出**源文件**的音高多重集，与
+     MusicXML 的 `<pitch>` 多重集逐个对账（凭空多音是错，静默少音也是错）。
+     `--transpose N` 的样本把源侧按 N 平移后再比（两边必须同一口径，#21），
+     推出 0~127 的音两侧一起剔除并单独计数，不藏在「相等」里。
 
 通过行印的是**实测量**（份数 / 音符 / 小节 / 三端比过几处 / 三连音组数 /
 选项实参个数），并由 `coverage_errors()` 卡下限：本脚本任一实测量掉到 0 或
 掉到下限以下，一律报「未核」，不印「通过」（#33 / #39）。
 
 用法：
-  python tests/check_random_score.py                 # 默认 4 个种子 × 8 份
+  python tests/check_random_score.py                 # 默认 5 个种子 × 8 份
   python tests/check_random_score.py --self-test     # 纯逻辑自测（不调 CLI）
   python tests/check_random_score.py --count 40 --seed 7
   python tests/check_random_score.py --exe PATH      # 指定可执行文件
   python tests/check_random_score.py --keep          # 保留失败样本目录
 """
+import collections
 import os
 import random
 import re
@@ -55,6 +62,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures"))
 
 import check_three_way as CT  # noqa: E402
+import check_pitch_truth as PT  # noqa: E402
 import make_fixture as MF  # noqa: E402
 
 # 固定种子：跑两次必须逐字节相同（确定性是本守卫能被当回归测试的前提）。
@@ -85,6 +93,11 @@ MIN_CROSSBAR = 50
 # 同轨双声部（v1.242.0 起才真造）：另跑一趟同样 5 个种子 × 8 份，下限按实测留余量。
 MIN_POLY_PIECES = 40
 MIN_POLY_BASS = 75
+# 音高真值（v1.246.0 起）：两趟共 80 份都过这把尺子，实测谱面 3167 个音高；
+# `--transpose` 由 random_opts 以四成概率给出（实测 32 份），下限留余量。
+MIN_PITCH_PIECES = 72
+MIN_PITCH_NOTES = 2800
+MIN_PITCH_TRANSPOSED = 12
 
 # ---- 已知边界登记册（v1.241.0 立，v1.243.0 清空）----
 #
@@ -352,6 +365,70 @@ def report_errors(rc, report):
     return errs
 
 
+def transpose_of(opts):
+    """从选项列表里取出 `--transpose N` 的 N（没有则 0）。
+
+    独立读入器数出来的是**源文件**的音高，产物里的是**移调之后**的音高；
+    两边口径不一致时对账必然全红。平移量从选项里读——那是这一份样本真实的
+    输入参数，不是「大概等于哪几个数」（#21：同一事实只用一份口径）。
+    """
+    for i, o in enumerate(opts or ()):
+        if o == "--transpose" and i + 1 < len(opts):
+            try:
+                return int(opts[i + 1])
+            except ValueError:
+                return 0
+    return 0
+
+
+def shifted_pitches(counter, n, stats=None):
+    """把源音高多重集平移 n 个半音；越过 0~127 的音两侧一起剔除。
+
+    写端口径里音高只能落在 0~127，移调把音推出这个范围时产物那一侧也就不
+    存在这颗音了。剔掉的个数单独记进 `pitch_clipped`——不记的话它就悄悄
+    消失在「相等」两个字里（#35：三种「没有」要分开报）。
+    """
+    out = {}
+    for p, c in counter.items():
+        q = p + n
+        if 0 <= q <= 127:
+            out[q] = out.get(q, 0) + c
+        elif stats is not None:
+            stats["pitch_clipped"] += c
+    return out
+
+
+def pitch_truth_errors(tag, mid, xml_text, opts, stats):
+    """源音高多重集 vs MusicXML `<pitch>` 多重集（与 check_pitch_truth 同源）。
+
+    判据：两边**逐个相等**。只判「谱面 ⊆ 源」（不许凭空多音）会放过静默丢
+    音符；只判总数会放过「丢一颗、多一颗」。两把都上，缺一不可。
+    """
+    try:
+        sc = PT.parse_midi(mid)
+    except OSError as e:
+        return ["%s: 独立读入器打不开源文件（%s）" % (tag, e)]
+    if sc["err"]:
+        return ["%s: 独立读入器读不出（%s）" % (tag, sc["err"])]
+    src = {}
+    for _t, _c, p in sc["notes"]:
+        src[p] = src.get(p, 0) + 1
+    n = transpose_of(opts)
+    want = shifted_pitches(src, n, stats)
+    got = dict(PT.xml_pitches(xml_text))
+    stats["pitch_pieces"] += 1
+    stats["pitch_notes"] += sum(got.values())
+    if n:
+        stats["pitch_transposed"] += 1
+    if got == want:
+        return []
+    extra = {q: c for q, c in got.items() if c > want.get(q, 0)}
+    miss = {q: c - got.get(q, 0) for q, c in want.items() if c > got.get(q, 0)}
+    return ["%s: 音高多重集与源文件对不上（移调 %+d）：源 %d 音 / 谱面 %d 音，"
+            "多 %r 少 %r" % (tag, n, sum(want.values()), sum(got.values()),
+                             extra, miss)]
+
+
 def measure_report(report, stats):
     """从报告里取输出侧实测量：音符数、守恒小节数。"""
     m = re.search(r"共提取 (\d+) 个音符", report)
@@ -368,6 +445,8 @@ def new_stats():
     return {"pieces": 0, "fixtures": 0, "notes": 0, "bars_checked": 0,
             "bars": 0, "triplets": 0, "crossbar": 0, "option_args": 0,
             "pieces_with_opts": 0, "poly_pieces": 0, "poly_bass": 0,
+            "pitch_pieces": 0, "pitch_notes": 0, "pitch_transposed": 0,
+            "pitch_clipped": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
@@ -406,6 +485,15 @@ def coverage_errors(stats):
     if stats.get("poly_bass", 0) < MIN_POLY_BASS:
         out.append("同轨低音只有 %d 颗（下限 %d）：叠音这一族本次未造出来"
                    % (stats.get("poly_bass", 0), MIN_POLY_BASS))
+    if stats.get("pitch_pieces", 0) < MIN_PITCH_PIECES:
+        out.append("音高真值只核过 %d 份（下限 %d）：源侧对账这一轴本次未覆盖"
+                   % (stats.get("pitch_pieces", 0), MIN_PITCH_PIECES))
+    if stats.get("pitch_notes", 0) < MIN_PITCH_NOTES:
+        out.append("谱面音高只核到 %d 颗（下限 %d）"
+                   % (stats.get("pitch_notes", 0), MIN_PITCH_NOTES))
+    if stats.get("pitch_transposed", 0) < MIN_PITCH_TRANSPOSED:
+        out.append("带 --transpose 的样本只有 %d 份（下限 %d）"
+                   % (stats.get("pitch_transposed", 0), MIN_PITCH_TRANSPOSED))
     if len(stats.get("divisions", ())) < 2:
         out.append("division 只出现过 %d 种（下限 2）"
                    % len(stats.get("divisions", ())))
@@ -467,6 +555,9 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
             errs += ["%s / %s" % b
                      for b in CT.compare_outputs(os.path.basename(mid),
                                                  tl, hh, xx, stats)]
+            # v1.246.0：音高真值。用的是同一批产物里的 MusicXML 文本，不另
+            # 外多跑一次 CLI——判据换尺子，不是换样本。
+            errs += pitch_truth_errors(tag, mid, xx, opts, stats)
             stats["pieces"] += 1
             stats["fixtures"] += 1
             if errs:
@@ -579,13 +670,16 @@ def self_test():
                 bars_checked=MIN_BARS, triplets=MIN_TRIPLET_GROUPS,
                 option_args=MIN_OPTION_ARGS, meter_cmp=MIN_THREE_WAY_METER_CMP,
                 crossbar=MIN_CROSSBAR, poly_pieces=MIN_POLY_PIECES,
-                poly_bass=MIN_POLY_BASS,
+                poly_bass=MIN_POLY_BASS, pitch_pieces=MIN_PITCH_PIECES,
+                pitch_notes=MIN_PITCH_NOTES,
+                pitch_transposed=MIN_PITCH_TRANSPOSED,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
     ck(coverage_errors(full) == [], "覆盖齐全时不许报未核：%r"
        % (coverage_errors(full),))
     for key in ("pieces", "notes", "bars_checked", "triplets", "option_args",
                 "html_tracks", "meter_cmp", "crossbar", "poly_pieces",
-                "poly_bass"):
+                "poly_bass", "pitch_pieces", "pitch_notes",
+                "pitch_transposed"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
@@ -644,6 +738,53 @@ def self_test():
     ck(len(known_boundary_errors({(121, 38)})) == 1 if not KNOWN_BAD else True,
        "真名单为空时 seed 121 第 38 份再红就是回归")
 
+    # 8) 音高真值（v1.246.0）：平移量从选项里读、越界两侧一起剔、
+    #    多一颗少一颗都要报。三条都只吃内存里的数据，不调 CLI。
+    ck(transpose_of(["--bars", "2", "--transpose", "+5"]) == 5,
+       "移调量从选项里读出来")
+    ck(transpose_of(["--transpose", "-7"]) == -7, "负移调要读成负数")
+    ck(transpose_of([]) == 0 and transpose_of(["--gong", "C"]) == 0,
+       "没有 --transpose 时是 0，不许默认成别的数")
+    # 「--transpose」是最后一个元素（缺实参）时不许崩，也不许瞎猜
+    ck(transpose_of(["--transpose"]) == 0, "选项缺实参时退回 0，不抛异常")
+    ck(shifted_pitches({60: 2, 61: 1}, 5) == {65: 2, 66: 1},
+       "平移就是把整张多重集搬过去")
+    st_clip = new_stats()
+    ck(shifted_pitches({125: 3}, 5, st_clip) == {} and
+       st_clip["pitch_clipped"] == 3,
+       "推出 0~127 的音两侧一起剔除，并单独记账（不许悄悄消失）")
+    # 判据的两头都要响：多一颗、少一颗。用改写过的 XML 文本构造，
+    # 走的是同一个 pitch_truth_errors（不另写一份比较逻辑，#21）。
+    ck(pitch_truth_errors("t", "no-such-file.mid", "", [], new_stats()) != [],
+       "源文件打不开时必须报未核，不许当通过")
+    mid_one = os.path.join(tempfile.mkdtemp(prefix="m2j-st-"), "one.mid")
+    t1 = MF.Track()
+    t1.add(0, MF.meta(0x58, bytes([4, 2, 24, 8])))
+    t1.note(0, 60, 80, 0, 480)
+    open(mid_one, "wb").write(
+        b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + t1.render())
+
+    def xnote(step, octv):
+        return ("<note><pitch><step>%s</step><octave>%d</octave></pitch>"
+                "</note>" % (step, octv))
+
+    xml_one = "<score-partwise><part id=\"P1\">" + xnote("C", 4) + "</part>"
+    st_p = new_stats()
+    ck(pitch_truth_errors("t", mid_one, xml_one, [], st_p) == [],
+       "谱面与源文件逐个相等时不许报错")
+    ck(st_p["pitch_pieces"] == 1 and st_p["pitch_notes"] == 1,
+       "核过多少份 / 多少颗音，按实数记账：%r" % (st_p,))
+    ck(pitch_truth_errors("t", mid_one, xml_one + xnote("D", 4), [],
+                          new_stats()) != [],
+       "谱面凭空多一颗音必须报（多音）")
+    ck(pitch_truth_errors("t", mid_one, "<score-partwise></score-partwise>",
+                          [], new_stats()) != [],
+       "源文件里的音静默消失必须报（少音）")
+    # 移调：源 60 号音，谱面 65 号音 + --transpose +5 时必须判相等
+    ck(pitch_truth_errors("t", mid_one,
+                          xml_one.replace("<step>C</step>", "<step>F</step>"),
+                          ["--transpose", "+5"], new_stats()) == [],
+       "移调样本按选项里的 N 平移后再比（两侧同一口径）")
     print("check_random_score self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL] " + f)
@@ -705,12 +846,14 @@ def main():
     print("随机小曲守卫通过：核过 %d 份 / %d 个音符 / %d 小节拍数守恒 / "
           "%d 处逐小节拍号 / %d 组三连音 / %d 颗跨小节长音 / %d 个同轨低音 / "
           "%d 份同轨双声部 / %d 个小节 / %d 个选项实参 / %d 种 division / "
-          "%d 种拍号"
+          "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
              stats["poly_bass"], stats["poly_pieces"], stats["bars"],
              stats["option_args"], len(stats["divisions"]),
-             len(stats["meters"])))
+             len(stats["meters"]), stats["pitch_pieces"],
+             stats["pitch_notes"], stats["pitch_transposed"],
+             stats["pitch_clipped"]))
     if KNOWN_BAD:
         print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
               "名单外新增红即回归，名单内不再红即已修好"

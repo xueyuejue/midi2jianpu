@@ -3271,6 +3271,55 @@ int main() {
               "单声部 MusicXML 不写 <backup>（与旧版逐字节一致）");
     }
 
+    // ---- 倚音的主音落在第 2/3 声部时，MusicXML 不许整颗丢掉（v1.246.0）----
+    {
+        std::cout << "\n测试 v1.246.0：倚音挂到第 2 声部时 MusicXML 仍写 <grace/>\n";
+        // 一条轨里两层：上层 76 号音铺满两小节；下层先在整小节压一个 48，
+        // 再弹一个 40 tick 的短音（49）落到主音（50）。splitVoices 会把主音
+        // 分到第 2 声部，而倚音在 splitVoices 里固定归声部 0——旧版 XML 写端
+        // 要求 `seg.voice == 0` 才肯写 <grace/>，于是倚音自身被跳过、写端又
+        // 没补，整颗音在 MusicXML 里消失（文本谱与网页都还印着 `(#1,)`，
+        // 报告里的「共提取 N 个音符」也照旧数着它）。
+        SmfTrack glead;
+        glead.at(0, ev({0xFF, 0x58, 0x04, 4, 2, 24, 8}));
+        glead.at(0, ev({0xFF, 0x59, 0x02, 0, 0}));
+        for (int i = 0; i < 4; i++) {
+            glead.at(i * 480, ev({0x90, 76, 80}));
+            glead.at(i * 480 + 480, ev({0x80, 76, 0}));
+        }
+        glead.at(1920, ev({0x90, 76, 80}));
+        glead.at(2880, ev({0x80, 76, 0}));
+        glead.at(2880, ev({0x90, 76, 80}));
+        glead.at(3840, ev({0x80, 76, 0}));
+        glead.at(0, ev({0x90, 48, 80}));
+        glead.at(1920, ev({0x80, 48, 0}));
+        glead.at(2400, ev({0x90, 49, 80}));   // 倚音：严格短于 div/8
+        glead.at(2440, ev({0x80, 49, 0}));
+        glead.at(2440, ev({0x90, 50, 80}));   // 主音：够长、且不短于倚音 4 倍
+        glead.at(2880, ev({0x80, 50, 0}));
+        auto gb = buildSmf(1, 480, {glead});
+        MidiData gd;
+        loadMidiFromMemory(gb.data(), gb.size(), gd);
+        quantizeTiming(gd);
+        const std::string gxml = renderMusicXml(gd, estimateKey(gd));
+        size_t graceCount = 0, pitchCount = 0;
+        for (size_t p = 0; (p = gxml.find("<grace/>", p)) != std::string::npos;
+             p += 8)
+            graceCount++;
+        for (size_t p = 0; (p = gxml.find("<pitch>", p)) != std::string::npos;
+             p += 7)
+            pitchCount++;
+        check(graceCount == 1,
+              "MusicXML 写出一个 <grace/>，实际: " + std::to_string(graceCount));
+        check(pitchCount == gd.notes.size(),
+              "MusicXML 的音数等于源音数（倚音不许静默丢掉），实际: " +
+                  std::to_string(pitchCount) + " / 源 " +
+                  std::to_string(gd.notes.size()));
+        const std::string gtext = formatJianpu(gd, estimateKey(gd));
+        check(gtext.find("(#1,)") != std::string::npos,
+              "文本谱仍把倚音印在主音前（三端同一份判断）: " + gtext);
+    }
+
     // ---- 文件头 MThd：SMPTE 时间基准 ----
     {
         std::cout << "\n测试文件头 MThd：SMPTE 时间基准\n";

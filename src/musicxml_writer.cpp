@@ -227,6 +227,11 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                            const std::vector<LyricLine>* lyricLines,
                            int* octaveFolded, int* bendFolded) {
     int foldedOctaves = 0;   // 低于 C0、被折回记谱的音数（函数末尾回填）
+    // 已经写过 <grace/> 的 (音头 tick, 通道)。倚音在模型里就是按这个键记的
+    // （`ExpressionMap::graceNotes_` 与 `notes_` 都是 {tick, channel}），声部
+    // 是各写端事后再分的，模型分不出一颗倚音该挂在哪一条声部上。所以同一
+    // 个键只写一次：写两次会凭空多一颗音，一次都不写就是静默丢音。
+    std::set<std::pair<long, int>> graceWritten;
     std::ostringstream xml;
     xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     xml << "<score-partwise version=\"3.1\">\n";
@@ -1284,9 +1289,16 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             // 倚音（装饰音）：在主音之前写一个 <grace/> 音符，不占时长，
             // MuseScore 会把它渲染成主音左侧的小装饰音。只在主音的第一个分段
             // （真实音头，非跨小节延续段、非和弦成员）上写一次。
-            if (!isChordMember && !seg.tieEnd && seg.voice == 0) {
+            // v1.246.0：旧版这里还要求 `seg.voice == 0`，于是「主音落在第 2/3
+            // 声部」的倚音**整颗消失**（倚音自身在 v1.139 那次就被 `continue`
+            // 跳过了，写端不补就没人写）——文本谱与网页都印着 `#4,`，MusicXML
+            // 里一个 `<grace/>` 都没有，三端就此分叉，而且报告里的「共提取 N
+            // 个音符」还照旧数着它（.probe/v1246/p006_poly.mid：33 颗音、XML 32）。
+            // 现在改判「这个 (tick, 通道) 还没写过」，与模型的记账键同口径。
+            if (!isChordMember && !seg.tieEnd) {
                 const NoteExpression ae0 = expr.noteAt(seg.start, seg.channel);
-                if (ae0.hasGrace()) {
+                if (ae0.hasGrace() &&
+                    graceWritten.insert({seg.start, seg.channel}).second) {
                     // 与文本谱 / HTML / 试听共用同一份修正（v1.185.0）。
                     int gp = correctedGracePitch(ae0, data, seg.channel);
                     int gpc = gp % 12; if (gpc < 0) gpc += 12;
