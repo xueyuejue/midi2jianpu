@@ -13336,16 +13336,20 @@ int main() {
         const std::string qj = formatJianpu(qd, estimateKey(qd));
         const TextVerifyReport tvr = verifyTextScore(qj, qd, false);
         check(tvr.ok(), "音头不在 1/8 拍网格上时不再判成缺陷（rc 仍为 0）");
-        check(tvr.approxGrid.size() == 1 && tvr.issues.empty(),
-              "该小节进「近似记谱」桶，实际 issues=" +
-                  std::to_string(tvr.issues.size()) + " approxGrid=" +
+        // v1.245.0：这一处的差额本来就逐 tick 对上账，成因是「印不出来的
+        // 空档」。旧版量化这条路径先问「方向 + 量级」，把它记成「档位
+        // 吸附」；两条路径的归因必须一致（同一条判据、同一个名字）。
+        check(tvr.approxHole.size() == 1 && tvr.issues.empty(),
+              "该小节进「记谱极限」桶，实际 issues=" +
+                  std::to_string(tvr.issues.size()) + " approxHole=" +
+                  std::to_string(tvr.approxHole.size()) + " approxGrid=" +
                   std::to_string(tvr.approxGrid.size()));
         const std::string rep = formatTextVerifyReport(tvr, "offgrid.mid");
         check(rep.find("每小节拍数守恒") == std::string::npos,
               "有近似小节时不印「每小节拍数守恒」，实际: " + rep);
         check(rep.find("只能近似记谱") != std::string::npos &&
-                  rep.find("1/8 拍网格") != std::string::npos,
-              "近似提示写明成因（1/8 拍网格）");
+                  rep.find("印不出来的空档") != std::string::npos,
+              "近似提示写明成因（印不出来的空档），实际: " + rep);
 
         // ③ 印多了永远是缺陷：4/4 的小节印成 4.25 拍必须报，不进近似桶。
         const std::string over =
@@ -13461,9 +13465,12 @@ int main() {
         const TextVerifyReport gr = verifyTextScore(gj, gd, false);
         check(gr.ok() && gr.issues.empty(),
               "倚音+空隙样本的 --verify 不再误报「印出 3 拍 / 应 4 拍」");
-        check(gr.approxGrid.size() == 2,
-              "第 2/3 小节归到记谱极限桶（实际 " +
-                  std::to_string(gr.approxGrid.size()) + " 小节）");
+        // v1.245.0：这两小节的差额逐 tick 对上账，归「记谱极限」（旧版
+        // 量化路径按「方向 + 量级」先判，把它们记成了「档位吸附」）。
+        check(gr.approxHole.size() == 2,
+              "第 2/3 小节归到记谱极限桶（实际 approxHole=" +
+                  std::to_string(gr.approxHole.size()) + " approxGrid=" +
+                  std::to_string(gr.approxGrid.size()) + "）");
         const std::string greport = formatTextVerifyReport(gr, "grace.mid");
         check(greport.find("只能近似记谱") != std::string::npos &&
                   greport.find("每小节拍数守恒") == std::string::npos,
@@ -14443,6 +14450,82 @@ int main() {
         const std::string znq = formatTextVerifyReport(rznq, "hole.mid");
         check(znq.find("都对不上账") != std::string::npos,
               "提示语说清「对不上账」，不替用户猜成因: " + znq);
+    }
+
+    std::cout << "\n测试 v1.245.0：倚音压在主音头上时，偏差只记「真正多出来的那一段」\n";
+    {
+        auto addQ = [](MidiData& d, long s, long dur, int p) {
+            NoteEvent n;
+            n.startTicks = s; n.durationTicks = dur; n.pitch = p;
+            n.track = 0; n.channel = 0;
+            d.notes.push_back(n);
+        };
+        // 两小节 4/4。第 2 小节第一颗是倚音（40 tick），下一颗三连音从
+        // 1940 起——与倚音重叠 20 tick。倚音不占字形，但它真正多占的时间
+        // 只有 20 tick，另外 20 tick 已被主音盖住（`(#5)5` 这种写法在
+        // 生成器与真实演奏里都常见）。旧版按整颗 dur 记账，期望偏差比谱面
+        // 实际差多 20 tick；非三连音小节走「方向 + 量级」还能放行，三连音
+        // 小节要求逐 tick 相等，于是整类判成不守恒、退出码 5
+        // （.probe/v1245 扩扫 1920 份实测 4 份，四份都因此变红）。
+        MidiData gd;
+        gd.division = 480;
+        gd.timeSig = TimeSignature{4, 2, true};
+        for (int i = 0; i < 4; i++) addQ(gd, (long)i * 480, 480, 60 + i * 2);
+        addQ(gd, 1920, 40, 55);              // 倚音：不印，被主音盖掉 20 tick
+        addQ(gd, 1940, 160, 67);             // 三连音第 1 颗（与倚音重叠）
+        addQ(gd, 2100, 160, 69);
+        addQ(gd, 2260, 160, 71);
+        addQ(gd, 2420, 480, 72);
+        addQ(gd, 2900, 480, 74);
+        addQ(gd, 3380, 400, 76);             // 表外时值 → 拆段后仍剩 40 tick
+        for (int i = 0; i < 4; i++) addQ(gd, 3840 + (long)i * 480, 480, 77 + i * 2);
+
+        const std::string gtext = formatJianpu(gd, estimateKey(gd));
+        const TextVerifyReport rg = verifyTextScore(gtext, gd, false);
+        check(rg.ok() && rg.issues.empty(),
+              "倚音与主音重叠时不再多记偏差（issues=" +
+                  std::to_string(rg.issues.size()) + " 谱面: " + gtext + "）");
+        check(rg.approxHole.size() == 1,
+              "该小节仍按「逐 tick 对上账」进记谱极限桶（approxHole=" +
+                  std::to_string(rg.approxHole.size()) + " approxGrid=" +
+                  std::to_string(rg.approxGrid.size()) + "）");
+    }
+
+    std::cout << "\n测试 v1.245.0：近似小节的成因不随 --no-quantize 变\n";
+    {
+        auto addQ = [](MidiData& d, long s, long dur, int p) {
+            NoteEvent n;
+            n.startTicks = s; n.durationTicks = dur; n.pitch = p;
+            n.track = 0; n.channel = 0;
+            d.notes.push_back(n);
+        };
+        // 第 2 小节晚进 60 tick（1/8 拍）：不足半拍的空档写不出休止符，
+        // 差额与模型算的期望偏差逐 tick 相等。两条路径必须给出同一个成因
+        // 名字——v1.244 量化那条先问「方向 + 量级」、--no-quantize 那条先
+        // 问「逐 tick」，同一个小节在两条路径下拿到了两个不同的桶
+        // （rest_hole_nextbar.mid 第 6 小节，dev=15 tick / 差 0.125 拍）。
+        MidiData sd;
+        sd.division = 480;
+        sd.timeSig = TimeSignature{4, 2, true};
+        for (int i = 0; i < 4; i++) addQ(sd, (long)i * 480, 480, 60 + i * 2);
+        for (int i = 0; i < 3; i++)
+            addQ(sd, 1980 + (long)i * 480, 480, 67 + i * 2);
+        addQ(sd, 3420, 420, 74);             // 表外时值，用满本小节余量
+        for (int i = 0; i < 4; i++) addQ(sd, 3840 + (long)i * 480, 480, 77 + i * 2);
+
+        const std::string stext = formatJianpu(sd, estimateKey(sd));
+        const TextVerifyReport sq = verifyTextScore(stext, sd, false);
+        const TextVerifyReport sn = verifyTextScore(stext, sd, true);
+        check(sq.ok() && sq.approxHole.size() == 1 && sq.approxGrid.empty(),
+              "量化路径：逐 tick 对上账的进记谱极限桶（hole=" +
+                  std::to_string(sq.approxHole.size()) + " grid=" +
+                  std::to_string(sq.approxGrid.size()) + " issues=" +
+                  std::to_string(sq.issues.size()) + "）");
+        check(sn.ok() && sn.approxHole.size() == 1 && sn.approxGrid.empty(),
+              "--no-quantize 路径：同一小节进同一个桶（hole=" +
+                  std::to_string(sn.approxHole.size()) + " grid=" +
+                  std::to_string(sn.approxGrid.size()) + " issues=" +
+                  std::to_string(sn.issues.size()) + "）");
     }
 
 

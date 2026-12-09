@@ -668,13 +668,33 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
                 }
             };
 
-            for (const Col& c : cols) {
+            for (size_t ci = 0; ci < cols.size(); ++ci) {
+                const Col& c = cols[ci];
                 const long cbar = grid.barIndex(c.onset);
                 const long barEndC = grid.barEnd(cbar);
                 if (c.grace) {                           // 倚音：不印，只推 prevEnd
                     doRest(c.onset);
-                    addDev(cbar, c.dur);   // 倚音占真实时值却不在谱面占格
-                    prevEnd = c.onset + c.dur;
+                    // v1.245.0：只记「真正多出来的那一段」。倚音不占字形，
+                    // 但它可能压在前一颗音的尾巴上（同一轨里装饰音叠在
+                    // 主音尾上是常见写法，随机小曲的生成器也这么造）。
+                    // 重叠的那一截本来就被前一颗音占掉了，谱面并不因为
+                    // 倚音再多短一截；旧版按整颗 dur 记账，重叠多少就多
+                    // 记多少，于是「模型算的期望偏差」大于谱面实际差。
+                    // 非三连音小节走「方向对上、量级不超」，多记一点仍
+                    // 然放行，看不出来；三连音小节要求**逐 tick 相等**，
+                    // 整类就被判成拍数不守恒（.probe/v1245 扩扫实测 4 份，
+                    // 四份都含倚音、都多记 div/24）。
+                    const long gEnd = c.onset + c.dur;
+                    const long gFrom = std::max(prevEnd, c.onset);
+                    // 与下一列重叠的那一截也不算：下一列从它的音头起
+                    // 就把这段时间占住了（`(#5)5` 这种倚音压在主音头上的
+                    // 写法在生成器与真实演奏里都常见）。
+                    const long gNext = (ci + 1 < cols.size())
+                                           ? cols[ci + 1].onset
+                                           : (long)0x3fffffffffffffffLL;
+                    const long gTo = gNext < gEnd ? gNext : gEnd;
+                    addDev(cbar, gTo > gFrom ? gTo - gFrom : 0);
+                    if (gEnd > prevEnd) prevEnd = gEnd;
                     started = true;
                     continue;
                 }
@@ -835,14 +855,26 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             const bool tickExact =
                 sameDir && std::llround(std::fabs(deficit) * (double)division)
                                == std::labs(dev);
-            if (allowApprox) {
-                if (tickExact) r.approxHole.push_back(is);
-                else if (!pb.triplet && magOk) r.approxGrid.push_back(is);
-                else r.approx.push_back(is);
+            // v1.245.0：两条路径的**分派顺序必须一致**。v1.244 只把
+            // `--no-quantize` 那条路改成「先 tickExact」，量化这条路仍是
+            // 「先 magOk」（注释还写着「顺序一位不动」），于是同一个小节、
+            // 同一份谱面、同一份 dev 在两条路径下拿到两个不同的成因名字：
+            // rest_hole_nextbar.mid 第 6 小节 dev=15 tick / 差 0.125 拍 /
+            // tickExact 真，`--no-quantize` 报「印不出来的空档」、默认报
+            // 「音头不在 1/8 拍网格」（.probe/v1245 实测）。归因是事实，
+            // 不该随开关变。
+            //
+            // 顺序按「能精确解释的先认」：tickExact ⊂ magOk，逐 tick 对上
+            // 账说明这一节的差额正好是模型算出的那一截，名字就叫「印不出
+            // 来的空档」；只有对不上一 tick 的，才退到「方向与量级」这层
+            // 粗略解释。三连音小节照样受 !pb.triplet 挡在 grid 之外，两条
+            // 路径这一条也没变。
+            if (tickExact) {
+                r.approxHole.push_back(is);
             } else if (!pb.triplet && magOk) {
                 r.approxGrid.push_back(is);
-            } else if (tickExact) {
-                r.approxHole.push_back(is);
+            } else if (allowApprox) {
+                r.approx.push_back(is);
             } else {
                 r.issues.push_back(is);
             }
