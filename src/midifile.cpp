@@ -920,7 +920,10 @@ static void boundTimeline(MidiData& out) {
 }
 
 void recomputeSeconds(MidiData& out) {
-    std::sort(out.tempoChanges.begin(), out.tempoChanges.end(),
+    // 同 tick 后写覆盖：format 1 的 conductor 轨与乐器轨常各写一次 0x51，
+    // 必须保持文件先后，否则 MSVC 与 libstdc++ 的不稳定排序会各自挑一个
+    // 速度（v1.252.0：同 tick 的 120/60 在两版 STL 下谱面与试听分叉）。
+    std::stable_sort(out.tempoChanges.begin(), out.tempoChanges.end(),
               [](const TempoPoint& a, const TempoPoint& b) { return a.tick < b.tick; });
 
     const TempoTimeline tl(out.tempoChanges, out.division);
@@ -945,7 +948,9 @@ void recomputeSeconds(MidiData& out) {
 // 另外 timeSig 固定取曲首拍号——旧实现取最后一次，是变拍号曲目全盘错位的根源。
 static void normalizeMeterMap(MidiData& out) {
     auto& v = out.timeSigChanges;
-    std::sort(v.begin(), v.end(),
+    // 同 tick 后写覆盖：必须 stable_sort 保住文件先后，与 normalizeKeyMap 同口径。
+    // 不稳定排序在 MSVC/libstdc++ 下会让同一份双轨 MIDI 取到不同拍号。
+    std::stable_sort(v.begin(), v.end(),
               [](const TimeSigPoint& a, const TimeSigPoint& b) { return a.tick < b.tick; });
     std::vector<TimeSigPoint> uniq;
     uniq.reserve(v.size());

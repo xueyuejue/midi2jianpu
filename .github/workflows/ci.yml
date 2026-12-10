@@ -81,6 +81,13 @@ jobs:
           python3 tests/check_bar_beats.py --self-test
           python3 tests/check_bar_beats.py
 
+      - name: 声明表顺序（16 项自测 + 3 份合成声明）
+        # 同 tick 多轨重复声明拍号/速度必须取后写；排序不稳定会让 MSVC 与
+        # libstdc++ 取到不同的值。合成真实 SMF 字节，逐个出口对账。
+        run: |
+          python3 tests/check_decl_order.py --self-test
+          python3 tests/check_decl_order.py
+
       - name: HTML 附点一致性（44 项自测 + 130 份素材）
         # 文本谱 / MusicXML 的附点必须在 HTML 里也画出来；3 拍 / 6 拍靠
         # 延音线表达不画点。--regress 在本地做结构性零回归，CI 跑全量。

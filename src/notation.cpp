@@ -1380,7 +1380,8 @@ std::vector<int> splitVoices(std::vector<NoteEvent>& notes, int maxVoices,
 std::vector<TimeSigPoint> meterChangesOf(const MidiData& data) {
     if (data.timeSigChanges.empty()) return {};
     std::vector<TimeSigPoint> v = data.timeSigChanges;
-    std::sort(v.begin(), v.end(),
+    // 同 tick 后写覆盖：与 midifile.cpp 的 normalizeMeterMap 同口径，必须稳定排序。
+    std::stable_sort(v.begin(), v.end(),
               [](const TimeSigPoint& a, const TimeSigPoint& b) { return a.tick < b.tick; });
     std::vector<TimeSigPoint> uniq;
     uniq.reserve(v.size());
