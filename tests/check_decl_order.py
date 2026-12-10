@@ -30,7 +30,15 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = os.path.join(ROOT, "build", "midi2jianpu.exe")
+
+
+def default_exe():
+    """CI（Linux）编译产物无 .exe 后缀，与其他守卫同口径做 fallback。"""
+    p = os.path.join(ROOT, "build", "midi2jianpu.exe")
+    return p if os.path.exists(p) else os.path.join(ROOT, "build", "midi2jianpu")
+
+
+EXE = default_exe()
 
 BEATS = {  # 拍号 → (numerator, denominator-power)
     (4, 4): bytes([4, 2, 24, 8]),
