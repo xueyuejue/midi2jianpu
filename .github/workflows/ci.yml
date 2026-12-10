@@ -81,7 +81,7 @@ jobs:
           python3 tests/check_bar_beats.py --self-test
           python3 tests/check_bar_beats.py
 
-      - name: 声明表顺序（16 项自测 + 3 份合成声明）
+      - name: 声明表顺序（17 项自测 + 5 份合成声明）
         # 同 tick 多轨重复声明拍号/速度必须取后写；排序不稳定会让 MSVC 与
         # libstdc++ 取到不同的值。合成真实 SMF 字节，逐个出口对账。
         run: |
