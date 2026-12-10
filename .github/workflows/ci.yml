@@ -305,3 +305,16 @@ jobs:
 
       - name: WASM 产物冒烟（142 组，含版本号守护）
         run: node tests/wasm_smoke.mjs
+
+      - name: 编译 Linux CLI（跨端比对要同一份源码的另一套工具链）
+        # 跨端产物比对要拿 CLI 跟 WASM 比：这里当场编一个 Linux CLI，于是比的是
+        # 「emcc / wasm32」对「g++ / x64」两套完全不同的工具链，而不是提交的 .exe。
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 2
+
+      - name: 跨端产物逐字节（网页 WASM ↔ CLI）
+        # 同一份素材，网页端与命令行端的文本谱 / HTML / MusicXML 必须逐字节相同。
+        # 三处已知差异（CLI 文本谱前言 3 行、落盘行尾按平台 CRLF/LF、HTML 标题取
+        # 文件基名）由守卫按成因归一，形状对不上就记「未核」并点名，不当成通过。
+        run: node tests/check_wasm_parity.mjs
