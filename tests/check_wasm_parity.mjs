@@ -212,7 +212,6 @@ function main() {
     mkdirSync(tmp, { recursive: true });
 
     let compared = 0;            // 逐字节比过的产物份数
-    let unverified = 0;          // 没法比的素材（原因点名）
     const residuals = [];        // 真有差异的（网页端与 CLI 对不上）
     const skipped = [];          // 没能比的（原因逐份点名，不算通过）
     const crlfPieces = [];       // 落盘行尾形态抽样（用于通过行如实报）
@@ -225,20 +224,17 @@ function main() {
       const r = spawnSync(exe, [abs, '--output', oTxt, '--html', oHtml, '--musicxml', oXml],
                           { cwd: tmp, encoding: 'utf8' });
       if (r.status !== 0) {
-        unverified++;
         skipped.push({ name, why: `CLI 退出码 ${r.status}：${(r.stderr || '').trim().split('\n').slice(-1)[0] || '无输出'}` });
         continue;
       }
       const missing = [oTxt, oHtml, oXml].filter((p) => !existsSync(p));
       if (missing.length) {
-        unverified++;
         skipped.push({ name, why: 'CLI 没生成 ' + missing.map((p) => path.basename(p)).join(' / ') });
         continue;
       }
 
       setMidi(readFileSync(abs));
       if (!setTitle(stem)) {
-        unverified++;
         skipped.push({ name, why: 'WASM 缺 _midi2jianpu_set_title，标题无法对齐' });
         continue;
       }
@@ -254,7 +250,6 @@ function main() {
       for (const kind of PRODUCTS) {
         const w = wasmProducts[kind];
         if (typeof w !== 'string' || w === '') {
-          unverified++;
           skipped.push({ name, why: `网页端 ${kind} 返回空` });
           bad = true;
           break;
@@ -262,14 +257,12 @@ function main() {
         // 网页端必须是纯 LF：返回值是内存字符串，不该被平台行尾污染
         const wl = toLf(Buffer.from(w, 'utf8'));
         if (wl.loneCr > 0 || wl.crlf > 0) {
-          unverified++;
           skipped.push({ name, why: `网页端 ${kind} 含 CR（CRLF ${wl.crlf} / 裸 CR ${wl.loneCr}）` });
           bad = true;
           break;
         }
         const cl = toLf(readFileSync(cliFiles[kind]));
         if (cl.loneCr > 0) {
-          unverified++;
           skipped.push({ name, why: `CLI ${kind} 含裸 CR ${cl.loneCr} 处（不是 CRLF 折行）` });
           bad = true;
           break;
@@ -280,7 +273,6 @@ function main() {
         if (kind === '文本谱') {
           const st = stripPreamble(cl.text.split('\n'));
           if (st.error) {
-            unverified++;
             skipped.push({ name, why: '文本谱前言形状不符：' + st.error });
             bad = true;
             break;

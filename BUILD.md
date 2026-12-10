@@ -250,7 +250,7 @@ C5 / D5。`port_prefix.mid` 与 `port_prefix_base.mid` 的谱面正文逐字符�
 node tests/wasm_smoke.mjs                                  # 默认测 docs/wasm/
 node tests/wasm_smoke.mjs build-wasm/midi2jianpu.js        # 或测新编的
 node tests/check_wasm_parity.mjs                # 网页产物与 CLI 产物逐字节（需先编 CLI）
-node tests/check_wasm_parity.mjs --self-test    # 13 项纯逻辑自测，不需要任何产物
+node tests/check_wasm_parity.mjs --self-test    # 纯逻辑自测（行尾归一 / 前言形状 / 首差异定位），不需要任何产物
 ```
 
 需要 Node 18+。它走的是 `docs/index.html` 里 `callWasm()` 的同一条调用路径，
