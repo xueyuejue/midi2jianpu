@@ -74,7 +74,7 @@ jobs:
           python3 tests/check_xml_staff.py --self-test
           python3 tests/check_xml_staff.py
 
-      - name: 文本谱拍数守恒（35 项自测 + 130 份素材）
+      - name: 文本谱拍数守恒（52 项自测 + 130 份素材 + edge/ 1 份）
         # 一小节印出来的拍数必须等于拍号；休止符按最近档吸附会让谱面少拍。
         # --regress <旧版exe> 在本地做结构性零回归，CI 只需跑全量校验。
         run: |

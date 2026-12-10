@@ -149,7 +149,34 @@ OFFGRID_FIXTURES = {"offgrid_rest.mid": 0.13,
                     # 只印 3 拍。这是简谱无法表达倚音所占时间的精度极限；
                     # 产品侧 --verify 按 grace 的 c.dur 精确判为「只能近似
                     # 记谱」，这里看不到 MIDI，只能登记上界。
-                    "grace_hole_dev.mid": 1.01}
+                    "grace_hole_dev.mid": 1.01,
+                    # v1.254.0（edge/ 子目录，见 EDGE_FIXTURES）：第 1 小节
+                    # `(2)2 0_. #4 5` 印 3.75 拍，差 0.25 拍。成因同上一份的
+                    # 倚音精度极限——倚音 `(2)` 占 40 tick 却不占字形，加上
+                    # `0_.` 附点休止按最近档吸附。**上界是实测值**，不是抄来
+                    # 的：产品侧 --verify 把这一节归进「印不出来的空档」
+                    # （tickExact，差 120 tick = 0.25 拍），两边口径一致。
+                    "grace_bend_after.mid": 0.25}
+
+
+# edge/ 子目录里放的是「不参与全量守卫常规谱面假设」的边界素材
+# （tests/fixtures/make_fixture.py 的注释写了三份的来历）。本判据只挑其中
+# **能正常渲染、且偏差成因已查明**的那些，逐个登记——不扫整个目录：
+#   * stray_lead.mid    是空谱，CLI 返回 3、不产出文本谱（本判据拿不到输入）；
+#   * short_meter.mid   的 1/16 空首小节按设计不印，文本谱 40 行对不上模型
+#                       41 节，`score_bars()` 的「一行一小节」假设不成立
+#                       （|差| 3.75 拍，成因是排版跳节而不是印错，冒烟
+#                       [184] 组专门钉住它「本次未核」的报告文字）；
+#   * grace_bend_after.mid 能正常渲染（三端结构判据 0 处问题），第 1 小节
+#                       印少 0.25 拍，成因是倚音不占字形——可以判。
+# 那两份不在这里判，不等于没人管：它们的守护在 smoke.py [184] 组、
+# wasm_smoke.mjs 与 test_basic.cpp 里，强度不打折。这里是 #31 的落地：
+# 跳过通道要么整段全吃、要么逐个登记，不许「glob 到哪算哪」。
+EDGE_FIXTURES = ("grace_bend_after.mid",)
+
+# edge/ 里登记的素材至少要核到这么多小节，否则「登记了名字但没真读到」
+# 也算通过（#47：docstring 的覆盖面不算覆盖）。
+MIN_EDGE_BARS = 2
 
 
 def violations(lines, lenient=0.0):
@@ -194,6 +221,25 @@ def bad_bars(lines):
             if b["beats"] is not None
             and abs(b["beats"] - b["meter"]) > 0.01
             and abs(b.get("beats_alt", 0.0) - b["meter"]) > 0.01]
+
+
+def fixtures_with_edge():
+    """顶层 130 份 + `EDGE_FIXTURES` 登记的那几份：返回 [(完整路径, 名字)]。
+
+    名字取 basename：两张登记表（上界表 / edge 表）都按名字作键，而读文件
+    必须用带 `edge/` 前缀的路径。顶层与 edge 目前没有重名，这里仍逐项校验
+    （`coverage_errors` 里那条）——将来真撞名时要立刻报出来，而不是让后一份
+    静默覆盖前一份的上界。
+    """
+    items = [(p, os.path.basename(p))
+             for p in sorted(glob.glob(os.path.join(FIX, "*.mid")))]
+    seen = {name for _p, name in items}
+    for name in EDGE_FIXTURES:
+        items.append((os.path.join(FIX, "edge", name), name))
+        if name in seen:
+            continue
+        seen.add(name)
+    return items
 
 
 def render_lines(exe, mid, td, tag):
@@ -244,18 +290,29 @@ def rest_insert_only(old_lines, new_lines):
 
 
 def audit_fixtures(exe):
-    """返回 (不守恒项, 核过素材数, 核过小节数, 渲染出零小节的素材名)。
+    """返回 (不守恒项, 核过素材数, 核过小节数, 渲染出零小节的素材名, 实测量)。
 
     v1.229：旧版只回 bad 列表。素材目录为空、或 CLI 把谱渲染成 0 行 /
     只有页眉没有谱行时，violations() 对 0 小节返回 []，于是「全部 fixture
     0 处不守恒」照印——#33 那种不带宾语的结论，同时容得下「130 份都核过」
     与「一份都没核到」。三个实测量必须与 bad 一起返回，报告才说得出核过几个。
+
+    v1.254.0：实测量再加一格 `edge`——`edge/` 子目录里登记的那几份单独计数。
+    顶层与 edge 是两套语料（make_fixture.py 的注释），混成一个数说不清
+    「130 份里有几份是边界的」；而只报总数又会让人以为 edge 也被扫了。
     """
     bad = []
-    files = bars = 0
+    files = bars = edge_bars = 0
     empty = []
-    for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
-        name = os.path.basename(p)
+    edge = set(EDGE_FIXTURES)
+    for p, name in fixtures_with_edge():
+        if not os.path.exists(p):
+            # 登记表写了个不存在的名字：直接 `continue`，不调 CLI。
+            # 调了会抛 CalledProcessError、整份脚本崩成 traceback，读者
+            # 只看到栈、看不到「哪一份没核」。名单完整性由 coverage_errors
+            # 单独报（它读同一张登记表），两处职责分开（v1.254.0 负向验证
+            # 实测：清空登记表 / 改错名字 / 上界改 0 三种注入各有各的话）。
+            continue
         with tempfile.TemporaryDirectory() as td:
             lines = render_lines(exe, p, td, "new")
         sb = score_bars(lines)
@@ -264,15 +321,24 @@ def audit_fixtures(exe):
             continue
         files += 1
         bars += len(sb)
+        if name in edge:
+            edge_bars += len(sb)
         tol = OFFGRID_FIXTURES.get(name, 0.0)
         for b in violations(lines, tol):
             bad.append((name, b["bar"], b["beats"], b["meter"],
                         b["text"][:46]))
-    return bad, files, bars, empty
+    return bad, files, bars, empty, edge_bars
 
 
-def coverage_errors(files, bars, empty):
-    """0 样本不是通过：没素材 / 没小节 / 有素材渲染成空谱都单独报。"""
+def coverage_errors(files, bars, empty, edge_bars=None):
+    """0 样本不是通过：没素材 / 没小节 / 有素材渲染成空谱都单独报。
+
+    v1.254.0：再加一层——`EDGE_FIXTURES` 里登记的名字必须**真的读得到**。
+    登记了名字、`glob` 却读不到（改名 / 移走 / 目录写错），本判据就会静默
+    少核一份，而报告照样印「0 处不守恒」。这正是 #47 那条：docstring 里写的
+    覆盖面不算覆盖，得证明它真扫到了。`edge_bars` 传 None 表示「只核名单」
+    （结构性零回归那条路径不统计 edge 小节数）。
+    """
     errs = []
     if files == 0:
         errs.append("素材目录里没有可核的 .mid（0 份，本次未核）")
@@ -282,6 +348,19 @@ def coverage_errors(files, bars, empty):
         errs.append("%s 渲染出 0 个小节，本次未核" % name)
     if len(empty) > 20:
         errs.append("另有 %d 份素材渲染出 0 个小节，本次未核" % (len(empty) - 20))
+    if not EDGE_FIXTURES:
+        errs.append("edge 登记表是空的：边界素材一份都没进本判据（不是通过）")
+    for name in EDGE_FIXTURES:
+        p = os.path.join(FIX, "edge", name)
+        if not os.path.exists(p):
+            errs.append("edge 登记表里的 %s 不存在（%s）：这一份本次未核"
+                        % (name, p))
+        elif name in empty:
+            errs.append("edge 登记表里的 %s 渲染出 0 个小节：这一份本次未核"
+                        % name)
+    if edge_bars is not None and EDGE_FIXTURES and edge_bars < MIN_EDGE_BARS:
+        errs.append("edge 只核到 %d 个小节（下限 %d）：登记的素材没真读到，"
+                    "不能据此说边界素材核过" % (edge_bars, MIN_EDGE_BARS))
     return errs
 
 
@@ -291,8 +370,7 @@ def structural_regress(old_exe, new_exe):
         line = regress_skip.note()
         if line:
             print(line)
-        for p in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
-            name = os.path.basename(p)
+        for p, name in fixtures_with_edge():
             if regress_skip.ignore(p):
                 continue        # 本轮新增素材：旧版没有它，不算回归
             new_lines = render_lines(new_exe, p, td, "new")
@@ -396,19 +474,83 @@ def self_test():
     ck(score_bars(head_only) == [] and violations(head_only) == [],
        "只有页眉的 0 小节谱读不出小节（覆盖判据必须靠实测量拦）")
     old_fix, old_render = FIX, render_lines
+    old_edge = EDGE_FIXTURES
     try:
         with tempfile.TemporaryDirectory() as td:
             open(os.path.join(td, "empty.mid"), "wb").close()
             globals()["FIX"] = td
+            globals()["EDGE_FIXTURES"] = ()      # 这一段只测「空渲染」
             globals()["render_lines"] = lambda exe, mid, t, tag: []
-            bad_e, files_e, bars_e, empty_e = audit_fixtures("unused")
+            bad_e, files_e, bars_e, empty_e, _edge_e = audit_fixtures("unused")
             ck(files_e == 0 and bars_e == 0 and empty_e == ["empty.mid"],
                "空渲染计入未核覆盖，不当成通过")
             ck(bool(coverage_errors(files_e, bars_e, empty_e)),
                "空渲染的 coverage_errors 必须报错")
     finally:
         globals()["FIX"] = old_fix
+        globals()["EDGE_FIXTURES"] = old_edge
         globals()["render_lines"] = old_render
+
+    # v1.254.0：edge/ 里能渲染的那份边界素材也要进本判据。
+    #
+    # 为什么单独立这一段：素材清单以前是 `glob(FIX/*.mid)`，`edge/` 子目录
+    # 整块被静默跳过——`grace_bend_after.mid` 的拍数守恒从来没被这条判据
+    # 核过（#31：跳过通道会吃满全量）。现在逐个登记，并由自测钉住三件事：
+    # 登记的名字真的读得到、上界真的放行、上界**不是随便写的宽值**。
+    items = fixtures_with_edge()
+    names_all = [n for _p, n in items]
+    ck(EDGE_FIXTURES and all(n in names_all for n in EDGE_FIXTURES),
+       "edge 登记表里的每一份都要真的进素材清单")
+    ck(any(p.replace("\\", "/").endswith("/edge/" + n)
+           for p, n in items if n in EDGE_FIXTURES[:1]),
+       "edge 素材的路径必须带 edge/ 前缀（否则读到的是顶层同名文件）")
+    ck(len(names_all) == len(set(names_all)), "素材清单不许重名")
+    for nm in EDGE_FIXTURES:
+        ck(os.path.exists(os.path.join(FIX, "edge", nm)),
+           "登记的 edge 素材必须真的存在：%s" % nm)
+    for nm in OFFGRID_FIXTURES:
+        ck(os.path.exists(os.path.join(FIX, nm))
+           or os.path.exists(os.path.join(FIX, "edge", nm)),
+           "上界表里的名字必须对应真实素材：%s" % nm)
+    ck(bool(coverage_errors(130, 785, [], 0)),
+       "edge 一份小节都没核到时必须报未核")
+    ck(coverage_errors(130, 785, [], MIN_EDGE_BARS) == [],
+       "edge 核够下限时不该报错")
+    ck(any(EDGE_FIXTURES[0] in e
+           for e in coverage_errors(130, 785, [EDGE_FIXTURES[0]], 0)),
+       "登记的 edge 素材渲染成空谱要单独报未核")
+    # 登记了不存在的名字：audit 不许崩（负向验证实测过一次 traceback），
+    # 必须由 coverage_errors 报「不存在」。
+    try:
+        with tempfile.TemporaryDirectory() as td2:
+            old_f2, old_e2 = FIX, EDGE_FIXTURES
+            globals()["FIX"] = td2
+            globals()["EDGE_FIXTURES"] = ("nope.mid",)
+            try:
+                _b, f2, _n2, e2, edge2 = audit_fixtures("unused")
+                ck(f2 == 0 and e2 == [], "不存在的登记名不进「渲染成空」那一桶")
+                ck(any("nope.mid" in e and "不存在" in e
+                       for e in coverage_errors(f2, _n2, e2, edge2)),
+                   "不存在的登记名必须报「不存在」，不许静默或崩栈")
+            finally:
+                globals()["FIX"] = old_f2
+                globals()["EDGE_FIXTURES"] = old_e2
+    except Exception as exc:      # 崩了就是判据没拦住，直接记失败
+        ck(False, "登记不存在的名字不许抛异常：%s: %s"
+           % (type(exc).__name__, exc))
+
+    # 上界语义：0.0 报红、0.2 仍报红（紧）、0.25 放行（正好）。三条一起
+    # 才能说明登记值不是「写个大数糊过去」（#49：收紧判据先量样本）。
+    glines = ["1=C 大调    4/4    ♩=120    声部：Mel·钢琴", "[Mel] (8 音符)",
+              "(2)2 0_. #4 5  |", "6 7 #1' 2'  |"]
+    ck(len(violations(glines, 0.0)) == 1,
+       "edge 素材不带上界时那 0.25 拍必须被抓到")
+    ck(len(violations(glines, 0.2)) == 1,
+       "上界比实测小一点仍要报红——登记值不许糊过去")
+    ck(violations(glines, 0.25) == [],
+       "上界正好等于实测偏差时放行")
+    ck(len(violations(glines, 0.30)) == 0 and len(violations(glines, 0.0)) == 1,
+       "上界只放宽这一份的已知偏差，不放宽别的")
 
     print("check_bar_beats self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
@@ -436,8 +578,8 @@ def main():
     if not os.path.exists(exe):
         print("找不到 CLI：", exe)
         return 2
-    bad, files, bars, empty = audit_fixtures(exe)
-    errs = coverage_errors(files, bars, empty)
+    bad, files, bars, empty, edge_bars = audit_fixtures(exe)
+    errs = coverage_errors(files, bars, empty, edge_bars)
     if bad or errs:
         for e in errs:
             print("  [FAIL]", e)
@@ -448,8 +590,9 @@ def main():
                 print("  %s 第%d小节 印出 %s 拍 / 拍号 %s: %s" %
                       (name, bar, beats, meter, text))
         return 1
-    print("文本谱拍数守恒：核过 %d 份素材 / %d 小节，0 处不守恒" %
-          (files, bars))
+    print("文本谱拍数守恒：核过 %d 份素材 / %d 小节（其中 edge/ %d 份 %d 小节），"
+          "0 处不守恒"
+          % (files, bars, len(EDGE_FIXTURES), edge_bars))
     return 0
 
 
