@@ -330,7 +330,7 @@ jobs:
         # 文件基名）由守卫按成因归一，形状对不上就记「未核」并点名，不当成通过。
         run: node tests/check_wasm_parity.mjs
 
-      - name: 手动调性跨端逐字节（24 调 × 16 份取样）
+      - name: 手动调性跨端逐字节（28 调 × 16 份取样）
         # 网页调性下拉只传 (pitchClass, isMajor)，CLI --key 还能从字符串认出降号写法。
         # v1.256 起网页对 Eb / Bb 小调显式传 fifthsHint，两端必须渲染出同一张谱。
         run: node tests/check_wasm_keys.mjs
@@ -348,7 +348,7 @@ jobs:
         # 起点/时值 ±1.2ms 舍入带按 snprintf %.3f 归一，成因写在守卫头注释。
         run: node tests/check_wasm_play.mjs
 
-      - name: 网页控件层与 CLI 等价（66 组取值 / 130 份轨道表）
+      - name: 网页控件层与 CLI 等价（70 组取值 / 130 份轨道表）
         # 前面四个跨端守卫都直接调 WASM 导出函数，等于绕过了网页：
         # docs/index.html 的下拉取值、复选框默认态、callWasm() 的参数折算
         # 从没被任何判据读过（v1.256 的 Ebm/Bbm 分叉就长在这一层）。

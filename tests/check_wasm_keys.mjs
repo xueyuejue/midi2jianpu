@@ -10,7 +10,7 @@
  * 写法全变。这不是措辞差异，是记谱分叉，v1.256 已修（新增
  * `_midi2jianpu_set_key_spelling`，网页对 eb/bb 小调传 -3/-2）。
  *
- * 判据：24 种手动调性 × 16 份素材 × 三份产物逐字节相同。唯一归一是 HTML
+ * 判据：28 种手动调性 × 16 份素材 × 三份产物逐字节相同。唯一归一是 HTML
  * meta 里的「手动指定 X」措辞：CLI 印原始参数（如 `Am` / `C#`），网页印
  * 规范化调名（如 `A小调` / `Db`）；两段各有成因，**只归一这一处**，且
  * 每份 HTML 必须正好一处、形状必须是「手动指定 + 短名字」，否则记未核。
@@ -30,7 +30,7 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
 const WASM_JS = path.join(ROOT, 'docs', 'wasm', 'midi2jianpu.js');
 
 const MIN_PIECES = 16;
-const MIN_KEYS = 24;
+const MIN_KEYS = 28;
 const PRODUCTS = ['文本谱', 'HTML', 'MusicXML'];
 const PREAMBLE = /^共提取 (\d+) 个音符 \(division=(\d+), 拍号=(.+)\) \((.+)\)$/;
 
@@ -38,13 +38,17 @@ const PREAMBLE = /^共提取 (\d+) 个音符 \(division=(\d+), 拍号=(.+)\) \((
 // 第三位是「调号」（<fifths> 本身），不是主音自己的大调号：小调要给关系大调那一侧
 // （Eb 小调六降、Bb 小调五降），C# 大调给 +7。v1.261.0 起 CLI 与网页都走
 // keyFifthsOfSpelling，两张表必须同时给出同一个数，否则逐字节比对会分叉。
+// 顺序是五度圈（降号侧在前，f = -6..+7）：14 大调 + 14 小调，正好是「有字形的
+// 标准调」全集——与网页下拉的档位集合同口径（check_html_controls 的 E 组判这个）。
 const KEYS = [
-  ['C', 0, 1, 99], ['G', 7, 1, 99], ['D', 2, 1, 99], ['A', 9, 1, 99],
-  ['E', 4, 1, 99], ['B', 11, 1, 99], ['F#', 6, 1, 99], ['C#', 1, 1, 7],
-  ['F', 5, 1, 99], ['Bb', 10, 1, 99], ['Eb', 3, 1, 99], ['Ab', 8, 1, 99],
-  ['Am', 9, 0, 99], ['Em', 4, 0, 99], ['Bm', 11, 0, 99], ['F#m', 6, 0, 99],
-  ['C#m', 1, 0, 99], ['G#m', 8, 0, 99], ['Ebm', 3, 0, -6], ['Bbm', 10, 0, -5],
-  ['Dm', 2, 0, 99], ['Gm', 7, 0, 99], ['Cm', 0, 0, 99], ['Fm', 5, 0, 99],
+  ['Gb', 6, 1, -6], ['Db', 1, 1, -5], ['Ab', 8, 1, 99], ['Eb', 3, 1, 99],
+  ['Bb', 10, 1, 99], ['F', 5, 1, 99], ['C', 0, 1, 99], ['G', 7, 1, 99],
+  ['D', 2, 1, 99], ['A', 9, 1, 99], ['E', 4, 1, 99], ['B', 11, 1, 99],
+  ['F#', 6, 1, 99], ['C#', 1, 1, 7],
+  ['Ebm', 3, 0, -6], ['Bbm', 10, 0, -5], ['Fm', 5, 0, 99], ['Cm', 0, 0, 99],
+  ['Gm', 7, 0, 99], ['Dm', 2, 0, 99], ['Am', 9, 0, 99], ['Em', 4, 0, 99],
+  ['Bm', 11, 0, 99], ['F#m', 6, 0, 99], ['C#m', 1, 0, 99], ['G#m', 8, 0, 99],
+  ['D#m', 3, 0, 6], ['A#m', 10, 0, 7],
 ];
 
 const failures = [];
@@ -128,13 +132,16 @@ function selfTest() {
   ck(firstDiff('ab', 'abc').lenB === 3, '长度不同的首差异');
   ck(toLf(Buffer.from('a\r\nb\nc\rd')).loneCr === 1, '裸 CR 单独计数');
   ck(toLf(Buffer.from('a\r\nb')).crlf === 1, 'CRLF 单独计数');
-  ck(KEYS.length === 24, `调性表恰好 24 项（实测 ${KEYS.length}）`);
-  // v1.261.0：C# 大调也要显式 hint（+7），加上两个降号小调 Eb / Bb，共三项；
-  // 这三项的 hint 都必须与 keyFifthsOfSpelling 同口径，写错一个就成了新的跨端分叉。
-  ck(KEYS.filter((k) => k[3] !== 99).length === 3, '只有 C# 大调与两个降号小调带显式 hint');
-  ck(KEYS.filter((k) => k[3] !== 99).every((k) => k[0] === 'C#' || k[0].endsWith('bm')),
-    '带 hint 的恰好是 C# / Ebm / Bbm 三个写法');
-  ck(new Set(KEYS.map((k) => k[0])).size === 24, '调性写法无重复');
+  ck(KEYS.length === 28, `调性表恰好 28 项（实测 ${KEYS.length}）：14 大调 + 14 小调`);
+  // 显式 hint 的只有「查表会落到另一侧」的那些：pc1 / pc6 的另一个写法，
+  // 以及关系大调不在查表侧的降号小调。它们的值必须就是标准调号本身。
+  const hinted = KEYS.filter((k) => k[3] !== 99);
+  ck(JSON.stringify(hinted.map((k) => k[0])) === JSON.stringify(['Gb', 'Db', 'C#', 'Ebm', 'Bbm', 'D#m', 'A#m']),
+    '带显式 hint 的恰好 7 个写法（其余靠查表 = 标准值）', hinted.map((k) => k[0]));
+  ck(JSON.stringify(hinted.map((k) => k[3])) === JSON.stringify([-6, -5, 7, -6, -5, 6, 7]),
+    '7 个显式 hint 的值就是各自的调号（Gb -6 / Db -5 / C# +7 / Ebm -6 / Bbm -5 / D#m +6 / A#m +7）',
+    hinted.map((k) => k[3]));
+  ck(new Set(KEYS.map((k) => k[0])).size === 28, '调性写法无重复（28 个各不相同）');
   for (const b of bad) console.log(`  [FAIL] ${b}`);
   console.log(`自测 ${n} 项：${bad.length ? `${bad.length} 项失败` : '全部通过'}`);
   return bad.length ? 1 : 0;

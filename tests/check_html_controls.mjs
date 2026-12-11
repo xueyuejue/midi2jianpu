@@ -13,7 +13,7 @@
  * 本守卫把**页面 HTML 本身**当判据来源，分四组：
  *   A. 控件取值矩阵：从 `docs/index.html` 读 7 个下拉的每个非默认选项 + 6 个
  *      复选框的非默认态，逐组用等价的 CLI 写法跑三产物，与网页参数跑出的三产物
- *      逐字节比；16 份取样素材 × 66 组 × 3 产物。
+ *      逐字节比；16 份取样素材 × 70 组 × 3 产物。
  *   B. 默认态对齐：13 个控件的页面默认值必须等于「不给任何命令行开关」那一侧。
  *      静态断言（13 条）+ 4 份素材的端到端比对（网页按页面默认值设 13 个 state，
  *      CLI 不带任何开关，三产物必须逐字节相同）。
@@ -56,8 +56,9 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
 const WASM_JS = path.join(ROOT, 'docs', 'wasm', 'midi2jianpu.js');
 
 const MIN_PIECES = 16;          // 控件矩阵取样素材下限（每 8 份取 1 份）
-const MIN_GROUPS = 66;          // 控件矩阵组数下限（24 调 + 12 宫音 + 4+11+5+4 档 + 6 复选框）
-const MIN_COMPARISONS = 1000;   // A 组实比对数下限（66 × 16 = 1056）
+const MIN_GROUPS = 70;          // 控件矩阵组数下限（28 调 + 12 宫音 + 4+11+5+4 档 + 6 复选框）
+const MIN_COMPARISONS = 1100;   // A 组实比对数下限（70 × 16 = 1120）
+const MIN_KEY_COVERAGE = 28;    // E 组：页面调性档下限（14 大调 + 14 小调，有字形的标准调全集）
 const MIN_TRACK_PIECES = 130;   // D 组素材下限（顶层全部）
 const MIN_TRACK_RENDERS = 150;  // D 组逐轨出谱比对下限（实测 173）
 const DEFAULT_PIECES = 4;       // B 组端到端取样份数
@@ -269,6 +270,80 @@ export function unregisteredControls(html) {
 }
 
 /** CLI --list-tracks 的两种行形态 -> [{i,name,notes}]。 */
+// 所有「有字形的标准调」：五度圈 f = -6..+7（f=-7 要 Cb，本工具调名表只有 12 个
+// 音级各一个字形，Cb 写不出来）。这张表在守卫里手写，不引用产品表（#70）；
+// 顺序就是五度圈顺序，降号侧在前。
+export const STD_MAJOR = ['Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'];
+export const STD_MINOR = ['eb', 'bb', 'f', 'c', 'g', 'd', 'a', 'e', 'b', 'f#', 'c#', 'g#', 'd#', 'a#'];
+
+// 音名 -> 音级。同一音级两种写法都收，用来判「档的标签与档的取值是不是同一个音」。
+// 含理论上合法、但本工具调名表没有字形的写法（Cb / Fb / E# / B#）：它们要走到
+// 「不在标准调全集里」那条，而不是被当成拼错（两条错的性质不同）。
+export const NAME_PC = {
+  C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, Fb: 4, 'E#': 4, F: 5,
+  'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11,
+  Cb: 11, 'B#': 0,
+};
+
+/**
+ * E 组：页面调性下拉的档位集合必须正好是「有字形的标准调全集」。
+ *
+ * 四条：① 缺一档报红并点名（用户选不到 Db 大调就是这条能抓到的真实问题）；
+ * ② 多一档也报（页面出现 Cb / 非标准写法说明有人手改且没登记）；
+ * ③ 标签名与 value 的音级必须自洽（「1=Db」配 value `3:1:-5` 是同一页两个调）；
+ * ④ 同一音级两个写法时两档的调号侧必须不同（都写 -5 等于有一档是摆设）。
+ * A 组（逐字节 vs CLI 同名写法）覆盖得了 ③，但它是产物比对、只跑 16 份取样；
+ * 这四条是静态的，能精确点名，且缺档这类问题 A 组看不见（少一组就是少一组）。
+ */
+export function keyCoverageErrors(html) {
+  const errs = [];
+  const sel = parseSelects(html);
+  const major = [];
+  const minor = [];
+  for (const o of sel.get('key') || []) {
+    if (o.value === '-1:1') continue;              // 自动识别不是调，不参与集合
+    const v = String(o.value).split(':');
+    const isMajor = v[1] === '1';
+    const name = keyNameOf(o.label);
+    if (name === null) { errs.push(`调性档「${o.label}」的标签读不出调名（形状变了？）`); continue; }
+    // 大调用 `1=X` 里的 X（Db / F#）；小调取标签首词的原样小写（eb / d#），与
+    // STD_MINOR 同一口径，别把 Ebm 的 m 带进集合比对。
+    const shown = isMajor ? name : name[0].toLowerCase() + name.slice(1).replace(/m$/, '');
+    const base = shown[0].toUpperCase() + shown.slice(1);
+    const pcOfName = NAME_PC[base];
+    if (pcOfName === undefined) { errs.push(`调性档「${o.label}」的主音名 ${base} 不是合法音名`); continue; }
+    if (pcOfName !== Number(v[0]))
+      errs.push(`调性档「${o.label}」标着 ${base}（音级 ${pcOfName}）却传音级 ${v[0]}`);
+    (isMajor ? major : minor).push({ name: shown, value: o.value, label: o.label, hint: v.length > 2 ? Number(v[2]) : 99 });
+  }
+
+  for (const n of STD_MAJOR) if (!major.some((o) => o.name === n)) errs.push(`缺大调档 1=${n}：这个调有标准调号，但页面选不到`);
+  for (const n of STD_MINOR) if (!minor.some((o) => o.name === n)) errs.push(`缺小调档 ${n} 小调：这个调有标准调号，但页面选不到`);
+  for (const o of major) if (!STD_MAJOR.includes(o.name)) errs.push(`大调档 1=${o.name} 不在标准调全集里：要么是笔误，要么该登记成因`);
+  for (const o of minor) if (!STD_MINOR.includes(o.name)) errs.push(`小调档 ${o.name} 不在标准调全集里：要么是笔误，要么该登记成因`);
+
+  // 同音级两档（升号侧 / 降号侧）各自要有一个不同的调号侧
+  for (const [group, tag] of [[major, '大调'], [minor, '小调']]) {
+    const byPc = new Map();
+    for (const o of group) {
+      const pc = Number(String(o.value).split(':')[0]);
+      byPc.set(pc, [...(byPc.get(pc) || []), o]);
+    }
+    for (const [pc, list] of byPc) {
+      if (list.length === 1) continue;
+      if (list.length > 2) { errs.push(`音级 ${pc} 有 ${list.length} 个${tag}档：一个音级最多两个写法（升号侧 / 降号侧）`); continue; }
+      const a = list[0].hint;
+      const b = list[1].hint;
+      if (a === 99 || b === 99)
+        errs.push(`音级 ${pc} 的两个${tag}档「${list[0].label}」「${list[1].label}」有一档没写调号侧（留成自动查表）：两档都要显式，否则判不出是不是同一侧`);
+      else if (a === b)
+        errs.push(`音级 ${pc} 的两个${tag}档「${list[0].label}」「${list[1].label}」调号侧都是 ${a}：至少一档是摆设`);
+    }
+  }
+  return errs;
+}
+
+/** 从页面读轨道下拉的每一档（D 组用）。 */
 export function parseTrackList(text) {
   const out = [];
   // 纯鼓轨印「鼓轨 (跳过 N 鼓件音)」（不印旋律音数），其余印「旋律 N 音」。
@@ -470,6 +545,13 @@ async function fullAudit() {
     else defCompared++;
   }
   if (defCompared === 0) fail('默认态端到端一份都没比过：本次未核');
+
+  // ---- E. 调性档完备性（静态：缺档 / 多档 / 标签与取值不符 / 同音级双档调号相同） ----
+  const keyErrs = keyCoverageErrors(page);
+  for (const e of keyErrs) fail('调性档：' + e);
+  const keyOpts = (parseSelects(page).get('key') || []).filter((o) => /^\d+:/.test(o.value));
+  if (keyOpts.length < MIN_KEY_COVERAGE)
+    fail(`页面调性档只有 ${keyOpts.length} 个（下限 ${MIN_KEY_COVERAGE}）：有标准调选不到了`);
 
   // ---- A. 控件取值矩阵 ----
   const groups = controlGroups(page);
@@ -684,6 +766,39 @@ function selfTest() {
     '<option value="0.7">0.7</option><option value="0.5">0.5</option>');
   ck(eq(controlGroups(twoPage).filter((g) => g.id === 'softPedal').map((g) => g.value), ['0.5']),
      'controlGroups: 新增的 0.5 档进矩阵，默认档 0.7 不进');
+
+  // --- E 组：调性档完备性 ---
+  // 合成一份「有字形的标准调全集」页面，再逐项破坏，验判据点得出名字。
+  const keySel = (majorRows, minorRows) =>
+    '<select id="key"><option value="-1:1">自动识别</option>' +
+    majorRows.map(([v, l]) => `<option value="${v}">${l}</option>`).join('') +
+    minorRows.map(([v, l]) => `<option value="${v}">${l}</option>`).join('') + '</select>';
+  const MAJOR_ROWS = [['6:1:-6', '1=Gb'], ['1:1:-5', '1=Db'], ['8:1', '1=Ab'], ['3:1', '1=Eb'],
+    ['10:1', '1=Bb'], ['5:1', '1=F'], ['0:1', '1=C'], ['7:1', '1=G'], ['2:1', '1=D'],
+    ['9:1', '1=A'], ['4:1', '1=E'], ['11:1', '1=B'], ['6:1:6', '1=F#'], ['1:1:7', '1=C#']];
+  const MINOR_ROWS = [['3:0:-6', 'eb 小调（1=Gb）'], ['10:0:-5', 'bb 小调（1=Db）'],
+    ['5:0', 'f 小调（1=Ab）'], ['0:0', 'c 小调（1=Eb）'], ['7:0', 'g 小调（1=Bb）'],
+    ['2:0', 'd 小调（1=F）'], ['9:0', 'a 小调（1=C）'], ['4:0', 'e 小调（1=G）'],
+    ['11:0', 'b 小调（1=D）'], ['6:0', 'f# 小调（1=A）'], ['1:0', 'c# 小调（1=E）'],
+    ['8:0', 'g# 小调（1=B）'], ['3:0:6', 'd# 小调（1=F#）'], ['10:0:7', 'a# 小调（1=C#）']];
+  const full = keyCoverageErrors(keySel(MAJOR_ROWS, MINOR_ROWS));
+  ck(full.length === 0, 'keyCoverageErrors: 14 大 + 14 小全集的合成页面零问题', full);
+  ck(keyCoverageErrors(readFileSync(path.join(ROOT, 'docs', 'index.html'), 'utf8')).length === 0,
+     'keyCoverageErrors: 仓库里那份 docs/index.html 的调性档是全的');
+  const noDb = keyCoverageErrors(keySel(MAJOR_ROWS.filter(([v]) => v !== '1:1:-5'), MINOR_ROWS));
+  ck(noDb.some((e) => /缺大调档 1=Db/.test(e)), 'keyCoverageErrors: 删掉 1=Db 要点名', noDb);
+  const noA = keyCoverageErrors(keySel(MAJOR_ROWS, MINOR_ROWS.filter(([v]) => v !== '10:0:7')));
+  ck(noA.some((e) => /缺小调档 a# 小调/.test(e)), 'keyCoverageErrors: 删掉 a# 小调要点名', noA);
+  const extraCb = keyCoverageErrors(keySel([...MAJOR_ROWS, ['11:1:-7', '1=Cb']], MINOR_ROWS));
+  ck(extraCb.some((e) => /1=Cb 不在标准调全集里/.test(e)), 'keyCoverageErrors: 多出的 1=Cb 要报', extraCb);
+  const mism = keyCoverageErrors(keySel(MAJOR_ROWS.map(([v, l]) => (v === '1:1:-5' ? ['3:1:-5', l] : [v, l])), MINOR_ROWS));
+  ck(mism.some((e) => /标着 Db（音级 1）却传音级 3/.test(e)), 'keyCoverageErrors: 标签 1=Db 配音级 3 要报', mism);
+  const same = keyCoverageErrors(keySel(MAJOR_ROWS.map(([v, l]) => (v === '1:1:-5' ? ['1:1:7', l] : [v, l])), MINOR_ROWS));
+  ck(same.some((e) => /调号侧都是 7/.test(e)), 'keyCoverageErrors: 1=Db 与 1=C# 同侧（都 +7）要报', same);
+  const auto = keyCoverageErrors(keySel(MAJOR_ROWS.map(([v, l]) => (v === '6:1:6' ? ['6:1', l] : [v, l])), MINOR_ROWS));
+  ck(auto.some((e) => /有一档没写调号侧/.test(e)), 'keyCoverageErrors: 同音级双档留一档自动要报', auto);
+  ck(STD_MAJOR.length === 14 && STD_MINOR.length === 14, '标准调全集是 14 大 + 14 小（fifths -6..+7）');
+  ck(MIN_KEY_COVERAGE === STD_MAJOR.length + STD_MINOR.length, '下限应等于标准调全集大小');
 
   // --- 归一 ---
   ck(firstDiff('abc', 'abc') === null, 'firstDiff: 相同返回 null');
