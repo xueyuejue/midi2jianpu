@@ -34,6 +34,11 @@ static std::string g_pickupError;
 // 与 CLI --gong Bb 走同一条换算；越界时 set_gong 拒绝，不静默钳位。
 static int g_gongPc = -1;
 static int g_gongHint = m2j::kFifthsAuto;
+// 网页手动调性（v1.256.0）：与 CLI --key 的升降号写法同源。CLI 从字符串
+// 里认出 Ebm/Bbm 这类降号写法后传 fifthsHint=-3/-2；网页下拉原来只传
+// (pitchClass, isMajor)，查表时这两个小调落到升号侧（+6 / -5），谱面与
+// MusicXML <fifths> 都和命令行不同。kFifthsAuto 保持旧行为。
+static int g_keySpellingHint = m2j::kFifthsAuto;
 // 网页时值量化（v1.168.0）：与 CLI --no-quantize 同一开关，默认开。
 // 关掉后保留 MIDI 原始时长，人演奏的提前 note-off 会记成附点十六等非常规档。
 static bool g_quantize = true;
@@ -178,6 +183,7 @@ static m2j::KeyEstimate chooseKey(const m2j::MidiData& data, int keyPitch,
         m2j::KeyEstimate chosen;
         chosen.tonicPitchClass = keyPitchOrAuto(keyPitch);
         chosen.isMajor = isMajor != 0;
+        chosen.fifthsHint = g_keySpellingHint;
         return (g_transpose % 12) ? m2j::transposeKey(chosen, g_transpose)
                                   : chosen;
     }
@@ -414,6 +420,7 @@ const char* midi2jianpu_html(const uint8_t* midiData, int size, int keyPitch, in
         m2j::KeyEstimate chosen;
         chosen.tonicPitchClass = keyPitchOrAuto(keyPitch);
         chosen.isMajor = isMajor != 0;
+        chosen.fifthsHint = g_keySpellingHint;  // 与 chooseKey 同一处权威来源
         // 措辞与 CLI 的 --key 分支逐字一致：先说「用户选的原调」，再点明
         // 「已随移调平移」。反过来说成移调后的调，就等于把用户没选过的调
         // 记到用户头上。
@@ -504,6 +511,17 @@ int midi2jianpu_set_gong(int pc, int hint) {
 // 网页「时值量化」开关：非 0 = 开（默认，与 CLI 一致），0 = 关（--no-quantize，
 // 保留 MIDI 原始时长）。布尔开关没有越界概念，按 set_use_* 的口径接受任意整数。
 // 返回实际生效值，页面据此反映当前状态。
+// 网页手动调性的升降号侧：99 = kFifthsAuto（查表，旧行为），-7..7 = 显式
+// 调号升降数。与 CLI --key Ebm/Bbm 的 flatSpelling 换算结果同源：
+// --key Ebm 走 keyFifthsOfFlatSpelling(3) = -3，--key Bbm = -2。
+// 越界拒绝并返回当前值，绝不静默钳成一个用户没选的调。返回实际生效值。
+int midi2jianpu_set_key_spelling(int hint) {
+    if (hint != m2j::kFifthsAuto && (hint < -7 || hint > 7))
+        return g_keySpellingHint;
+    g_keySpellingHint = hint;
+    return g_keySpellingHint;
+}
+
 int midi2jianpu_set_quantize(int on) {
     g_quantize = (on != 0);
     return g_quantize ? 1 : 0;
