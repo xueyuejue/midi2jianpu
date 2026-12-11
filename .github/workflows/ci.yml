@@ -132,7 +132,7 @@ jobs:
           python3 tests/check_three_way.py --self-test
           python3 tests/check_three_way.py
 
-      - name: 随机合法小曲三端守卫（76 项自测 + 40 份随机小曲 + 40 份同轨双声部 + 40 份弯音小曲 + 40 份回归锚点）
+      - name: 随机合法小曲三端守卫（82 项自测 + 40 份随机小曲 + 40 份同轨双声部 + 40 份弯音小曲 + 40 份回归锚点）
         # 自带素材：随机生成 14 种拍号 / 弱起 / 跨小节长音 / 三连音 / 人性化
         # 抖动（只许晚到、不叠音）的合法小曲，再叠随机选项，三端结构判据
         # 与 --verify 一起核。v1.232.0 的 approxHole 就是它抓出来的：旧版把
@@ -218,6 +218,21 @@ jobs:
         run: |
           python3 tests/check_cli_matrix.py --self-test
           python3 tests/check_cli_matrix.py
+
+      - name: 自检报告分桶（29 项自测 + 全部 130 份素材 + edge/ 3 份 × 两条路径）
+        # `--verify` 说「通过」时，每一小节是精确守恒还是进了三个「近似」桶，
+        # 报告必须说得出，而这条判据必须量得着。三桶判据强度不同：空档桶要求
+        # 差额与模型算出的期望偏差逐 tick 相等；approxGrid 只比「方向对上、
+        # 量级不超」；approx 是「算不出应有偏差」的自认。后两桶在真实产物上
+        # 必须一处都没有——非零说明模型与 writer 分叉，而报告会对用户说「这是
+        # 记谱精度本身的极限，不是缺陷」，那是假的安慰。只比两端是否相同的跨端
+        # 守卫看不见这一层（可以一起放错桶而逐字节全等），只比退出码的拍数守卫
+        # 也看不见（进哪个桶都不影响 ok()）。另有一条把两边名单绑在一起：默认
+        # 路径上报洞的素材，必须与 check_bar_beats.py 的 OFFGRID_FIXTURES 逐份
+        # 相同，漂了就报（多了是没登记的新缺口、少了是过期的上界）。
+        run: |
+          python3 tests/check_verify_buckets.py --self-test
+          python3 tests/check_verify_buckets.py
 
       - name: 调名自洽（38 项自测 + 34 种 --key 写法）
         # 页眉「1=X」、MusicXML 的 <fifths>、用户写的根音名必须指向同一个调。

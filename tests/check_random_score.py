@@ -92,6 +92,10 @@ MIN_OPTION_ARGS = 150
 MIN_THREE_WAY_METER_CMP = 130
 # 跨小节长音（v1.239.0 起才真造）：v1.245.0 的 40 份实测 136 颗，下限留余量。
 MIN_CROSSBAR = 50
+# 报告侧「印不出来的空档」（v1.263.0 起才数）：120 份实测 436 处，下限留余量。
+# 这一桶有样本才说明三条提示的正则还在原位——空桶那句「一处都没有」在空
+# 样本上说不了任何事（#28）。
+MIN_HOLE_PLACES = 400
 # 同轨双声部（v1.242.0 起才真造）：另跑一趟同样 5 个种子 × 8 份，下限按实测留余量。
 MIN_POLY_PIECES = 40
 MIN_POLY_BASS = 75
@@ -548,7 +552,31 @@ def measure_report(report, stats):
         return ["读不出「共提取 N 个音符」——记谱层空转"]
     bars = sum(int(x) for x in re.findall(r"、(\d+) 小节时值守恒", report))
     stats["bars_checked"] = stats.get("bars_checked", 0) + bars
-    return []
+    # v1.263.0：通过的小节是**怎么**通过的。`--verify` 只有两条出路——精确
+    # 守恒，或者进三个「近似」桶；三桶判据强度不同，措辞也不同：
+    #   approxHole  差额与模型算出的期望偏差逐 tick 相等（正常，一定有样本）
+    #   approxGrid  差额只是「方向对上、量级不超」——真实产物上必须是空的：
+    #               谱面是同一套 writer 产的，不该比模型算出的偏差更小；非零
+    #               就是模型与 writer 分叉，而报告会说「这是记谱精度本身的
+    #               极限，不是缺陷」，那是给用户一个假的安慰
+    #   approx      差额与两种成因都对不上账，也必须为空
+    # 三条提示的首句形状不同，必须分开取；只按「处小节」写一条正则会同时
+    # 命中三条，三桶数目会串成一片。
+    grid = sum(int(x) for x in re.findall(
+        r"提示：(\d+) 处小节拍数不满——MIDI 里的音头", report))
+    apr = sum(int(x) for x in re.findall(
+        r"提示：(\d+) 处小节拍数不满，差额与另外两种成因", report))
+    hole = sum(int(x) for x in re.findall(
+        r"提示：(\d+) 处小节的拍数与拍号之差", report))
+    stats["hole_places"] = stats.get("hole_places", 0) + hole
+    out = []
+    if grid:
+        out.append("approxGrid 不该有样本：%d 处（模型说少印多少，谱面就该少印"
+                   "多少；非零说明两边分叉，报告却会说「不是缺陷」）" % grid)
+    if apr:
+        out.append("approx 不该有样本：%d 处（差额与两种成因都对不上账，"
+                   "说明有归不了因的近似小节）" % apr)
+    return out
 
 
 def new_stats():
@@ -561,6 +589,7 @@ def new_stats():
             "bend_pieces": 0, "bend_notes": 0, "bends_made": 0,
             "timing_pieces": 0, "timing_notes": 0, "timing_grace": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
+            "hole_places": 0,
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
 
@@ -1078,6 +1107,29 @@ def self_test():
                           xml_one.replace("<step>C</step>", "<step>F</step>"),
                           ["--transpose", "+5"], new_stats()) == [],
        "移调样本按选项里的 N 平移后再比（两侧同一口径）")
+    # v1.263.0：报告分桶。空桶判据必须点名，正常空档只计数不报错；
+    # 三条提示共用一个前缀，必须各取各的不串。
+    HOLE = "提示：2 处小节的拍数与拍号之差，正好等于「印不出来的空档」"
+    GRID = "提示：1 处小节拍数不满——MIDI 里的音头 / 时值不在 1/8 拍网格上"
+    APR = "提示：3 处小节拍数不满，差额与另外两种成因（档位吸附、印不出来的空档）都对不上账"
+    head = "共提取 10 个音符 (division=480, 拍号=4/4)\n、4 小节时值守恒\n"
+    st = new_stats()
+    ck(measure_report(head + HOLE, st) == [],
+       "只有空档时零错误（这一桶正常一定有样本）")
+    ck(st["hole_places"] == 2, "空档处数计进统计（实测 %d）" % st["hole_places"])
+    e = measure_report(head + GRID, new_stats())
+    ck(any("approxGrid 不该有样本" in x for x in e),
+       "approxGrid 非空不许放行（报告会说「不是缺陷」）：%s" % e)
+    e = measure_report(head + APR, new_stats())
+    ck(any("approx 不该有样本" in x for x in e), "approx 非空不许放行：%s" % e)
+    st3 = new_stats()
+    e = measure_report(head + HOLE + "\n" + GRID + "\n" + APR, st3)
+    ck(len(e) == 2 and st3["hole_places"] == 2,
+       "三条提示同时出现时各取各的（空档 %d 处、报错 %d 条，应为 2 / 2）"
+       % (st3["hole_places"], len(e)))
+    ck(measure_report(head, new_stats()) == [] and MIN_HOLE_PLACES > 0,
+       "没有提示行时只计数不报错（下限另判）")
+
     print("check_random_score self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL] " + f)
@@ -1135,7 +1187,12 @@ def main():
     cov = coverage_errors(stats)
     for c in cov:
         print("[未核] " + c)
-    if bad or poly_bad or bend_bad or kb:
+    hole_low = stats.get("hole_places", 0) < MIN_HOLE_PLACES
+    if hole_low:
+        print("[FAIL] 报告侧只核到 %d 处「印不出来的空档」（下限 %d）——三条"
+              "提示的形状可能变了，空桶判据在空样本上「通过」说明不了任何事"
+              % (stats.get("hole_places", 0), MIN_HOLE_PLACES))
+    if bad or poly_bad or bend_bad or kb or hole_low:
         print("随机小曲自检失败：%d 份（核过 %d 份 / %d 个音符）"
               % (len(bad) + len(poly_bad) + len(bend_bad) + len(kb),
                  stats["pieces"], stats["notes"]))
@@ -1149,7 +1206,8 @@ def main():
           "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）/ "
           "文本谱音高 %d 份 %d 颗 / 试听音高 %d 份 %d 颗 / "
           "试听时值 %d 份 %d 颗（%d 份带倚音未核）/ "
-          "弯音 %d 份 %d 颗（挂了 %d 条 0xE0）"
+          "弯音 %d 份 %d 颗（挂了 %d 条 0xE0）/ 报告分桶：空档 %d 处、"
+          "approxGrid 0 处、归不了因 0 处"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
              stats["poly_bass"], stats["poly_pieces"], stats["bars"],
@@ -1159,7 +1217,8 @@ def main():
              stats["pitch_clipped"], stats["text_pieces"], stats["text_notes"],
              stats["player_pieces"], stats["player_notes"],
              stats["timing_pieces"], stats["timing_notes"], stats["timing_grace"],
-             stats["bend_pieces"], stats["bend_notes"], stats["bends_made"]))
+             stats["bend_pieces"], stats["bend_notes"], stats["bends_made"],
+             stats.get("hole_places", 0)))
     if KNOWN_BAD:
         print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
               "名单外新增红即回归，名单内不再红即已修好"
