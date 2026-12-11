@@ -127,10 +127,22 @@ bool prefersFlats(const KeyEstimate& key);
 // 调号升降数（-7..+7），供 MusicXML 等输出使用
 int keyFifths(const KeyEstimate& key);
 
-// 按「降号写法」取升降数：Gb=-6、Db=-5、Eb=-3、Ab=-4、Bb=-2。
-// 与 keyFifths 的差别只在 Gb——六降与六升打平，查表偏爱升号。
+// 按「降号写法」取升降数：Gb=-6、Db=-5、Eb=-3、Ab=-4、Bb=-2、Cb=-7。
+// 与 keyFifths 的差别在六升六降打平的那两个音级——查表偏爱升号，这里按字面。
 // --key Gb 这类「用户已经写明降号」的入口用它：写什么就印什么。
 int keyFifthsOfFlatSpelling(int pitchClass);
+
+// 按「升号写法」取升降数：C#=+7、F#=+6。升号本来就写不出来的音级
+// （D#/G#/A# 要 9/8/10 个升号，超出记谱法能表达的范围）返回 kFifthsAuto，
+// 由调用方退回查表的较短写法——那不是丢拼写，是那一侧真的不存在。
+int keyFifthsOfSharpSpelling(int pitchClass);
+
+// 用户写的调名（根音音级 + 大小调 + 升降号侧）换算成 MusicXML 的 <fifths>。
+// 小调必须先换成关系大调：<fifths> 记的是调号，`<fifths>-3</fifths><mode>minor</mode>`
+// 是 c 小调（三个降号），而 Eb 小调的调号是六个降号。v1.260 之前 CLI 与网页都把
+// 「主音的大调侧」塞给 fifthsHint，于是 --key Ebm 的页眉写 1=Gb（六降）而谱面
+// 写着 -3（三降），MuseScore 打开整首挂临时记号。
+int keyFifthsOfSpelling(int pitchClass, bool isMajor, bool flatSide);
 
 // 单个音高 -> 简谱片段（只含数字/升降/八度，不含时值）
 std::string pitchToJianpu(int pitch, const KeyEstimate& key);

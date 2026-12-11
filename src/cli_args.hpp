@@ -212,6 +212,9 @@ struct KeySpec {
     int pitchClass = -1;
     bool isMajor = true;
     bool flatSpelling = false;   // Gb / Bb 这类降号写法要记住「侧」
+    bool sharpSpelling = false;  // C# / F# 这类升号写法同样要记住——v1.260 之前
+                                 // --key C# 只落回查表层，把 C# 大调（七个升号）
+                                 // 悄悄印成 Db 大调（五个降号），用户写的名字消失。
 };
 
 inline bool parseKeySpec(const std::string& s, KeySpec& out) {
@@ -234,7 +237,12 @@ inline bool parseKeySpec(const std::string& s, KeySpec& out) {
     std::string name(1, letter);
     if (accidental) name += s[1];
     for (int k = 0; k < 12; ++k)
-        if (name == names[k]) { out.pitchClass = k; return true; }
+        if (name == names[k]) {
+            out.pitchClass = k;
+            // 只有真写了 '#' 才算「升号写法」：不带变音的 C/D/E… 两侧同名，没有侧可记。
+            out.sharpSpelling = accidental && s[1] == '#';
+            return true;
+        }
     for (int k = 0; k < 12; ++k)
         if (name == flatNames[k]) {
             out.pitchClass = k;

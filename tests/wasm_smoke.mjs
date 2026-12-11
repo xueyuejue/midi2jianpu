@@ -3405,11 +3405,12 @@ if (existsSync(twoLyrics76)) {
     '网页选调后页眉不再谎称 MIDI调号', picked);
   check(picked.includes('1=D'),
     '选 D 之后谱面确实是 1=D（页眉与调性一致）', picked);
-  // v1.256.0：降号小调的升降号侧。CLI --key Ebm 从字符串认出降号写法传
-  // fifthsHint=-3；网页下拉此前只传 (pitchClass, isMajor)，查表落到 +6，
-  // 于是同一份 MIDI 网页出 1=F# (D#小调)、<fifths>6，命令行出 1=Gb (Eb小调)、
-  // <fifths>-3 —— 谱面 22 行升降号写法全变。现在新增 setter，网页对 Ebm / Bbm
-  // 显式传 -3 / -2；这里连 setter 的越界拒绝一起钉住。
+  // v1.256.0 / v1.261.0：升降号侧就是「调号」本身。CLI --key Ebm 换算成
+  // 关系大调 Gb 的六降传下去（不是主音 Eb 自己的三降）；网页下拉此前把这个
+  // 侧整个丢了，查表落到 +6，于是同一份 MIDI 网页出 1=F# (D#小调)、
+  // <fifths>6，命令行出 1=Gb (Eb小调)、<fifths>-6 —— 谱面 22 行升降号写法全变。
+  // v1.261.0 又把 -3/-2（主音侧）改成 -6/-5（关系大调侧），这里连 setter
+  // 的越界拒绝一起钉住。
   const resultOf = (fn, keyPitch, isMajor) => {
     const p = mod._malloc(midiKey.length);
     mod.HEAPU8.set(midiKey, p);
@@ -3422,18 +3423,18 @@ if (existsSync(twoLyrics76)) {
     'WASM 导出降号拼写 setter（网页与 CLI 的 --key 同源）');
   const ebAuto = fifthsOf(resultOf('midi2jianpu_musicxml', 3, 0));
   check(ebAuto === '6', '不给 hint 时仍是旧行为（Eb 小调查表成 6 升）', ebAuto);
-  check(mod._midi2jianpu_set_key_spelling(-3) === -3,
-    'set_key_spelling(-3) 返回实际生效值');
-  check(fifthsOf(resultOf('midi2jianpu_musicxml', 3, 0)) === '-3',
-    'Ebm 与 CLI 一致：<fifths>-3（不是 +6）');
+  check(mod._midi2jianpu_set_key_spelling(-6) === -6,
+    'set_key_spelling(-6) 返回实际生效值');
+  check(fifthsOf(resultOf('midi2jianpu_musicxml', 3, 0)) === '-6',
+    'Ebm 与 CLI 一致：<fifths>-6（关系大调 Gb 的六降，不是主音侧 -3、也不是 +6）');
   check(resultOf('midi2jianpu_parse', 3, 0).startsWith('1=Gb (Eb小调'),
     'Ebm 文本谱首行与 CLI 一致：1=Gb (Eb小调…)',
     resultOf('midi2jianpu_parse', 3, 0).slice(0, 40));
-  check(mod._midi2jianpu_set_key_spelling(-2) === -2 &&
-        fifthsOf(resultOf('midi2jianpu_musicxml', 10, 0)) === '-2',
-    'Bbm 与 CLI 一致：<fifths>-2（不是 -5）');
-  check(mod._midi2jianpu_set_key_spelling(8) === -2,
-    '越界 hint 被拒绝且不静默钳位（保持上一次的 -2）');
+  check(mod._midi2jianpu_set_key_spelling(-5) === -5 &&
+        fifthsOf(resultOf('midi2jianpu_musicxml', 10, 0)) === '-5',
+    'Bbm 与 CLI 一致：<fifths>-5（关系大调 Db 的五降）');
+  check(mod._midi2jianpu_set_key_spelling(8) === -5,
+    '越界 hint 被拒绝且不静默钳位（保持上一次的 -5）');
   mod._midi2jianpu_set_key_spelling(99);  // 复位，别污染后续段
 }
 

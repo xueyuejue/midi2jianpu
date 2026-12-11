@@ -35,13 +35,15 @@ const PRODUCTS = ['文本谱', 'HTML', 'MusicXML'];
 const PREAMBLE = /^共提取 (\d+) 个音符 \(division=(\d+), 拍号=(.+)\) \((.+)\)$/;
 
 // CLI 写法 → WASM (pitchClass, isMajor, fifthsHint)。hint=99 表示 kFifthsAuto。
-// 只有降号小调 Eb / Bb 需要显式 hint：这两调的关系大调音级查表落在升号侧。
+// 第三位是「调号」（<fifths> 本身），不是主音自己的大调号：小调要给关系大调那一侧
+// （Eb 小调六降、Bb 小调五降），C# 大调给 +7。v1.261.0 起 CLI 与网页都走
+// keyFifthsOfSpelling，两张表必须同时给出同一个数，否则逐字节比对会分叉。
 const KEYS = [
   ['C', 0, 1, 99], ['G', 7, 1, 99], ['D', 2, 1, 99], ['A', 9, 1, 99],
-  ['E', 4, 1, 99], ['B', 11, 1, 99], ['F#', 6, 1, 99], ['C#', 1, 1, 99],
+  ['E', 4, 1, 99], ['B', 11, 1, 99], ['F#', 6, 1, 99], ['C#', 1, 1, 7],
   ['F', 5, 1, 99], ['Bb', 10, 1, 99], ['Eb', 3, 1, 99], ['Ab', 8, 1, 99],
   ['Am', 9, 0, 99], ['Em', 4, 0, 99], ['Bm', 11, 0, 99], ['F#m', 6, 0, 99],
-  ['C#m', 1, 0, 99], ['G#m', 8, 0, 99], ['Ebm', 3, 0, -3], ['Bbm', 10, 0, -2],
+  ['C#m', 1, 0, 99], ['G#m', 8, 0, 99], ['Ebm', 3, 0, -6], ['Bbm', 10, 0, -5],
   ['Dm', 2, 0, 99], ['Gm', 7, 0, 99], ['Cm', 0, 0, 99], ['Fm', 5, 0, 99],
 ];
 
@@ -127,7 +129,11 @@ function selfTest() {
   ck(toLf(Buffer.from('a\r\nb\nc\rd')).loneCr === 1, '裸 CR 单独计数');
   ck(toLf(Buffer.from('a\r\nb')).crlf === 1, 'CRLF 单独计数');
   ck(KEYS.length === 24, `调性表恰好 24 项（实测 ${KEYS.length}）`);
-  ck(KEYS.filter((k) => k[3] !== 99).length === 2, '只有两个降号小调带显式 hint');
+  // v1.261.0：C# 大调也要显式 hint（+7），加上两个降号小调 Eb / Bb，共三项；
+  // 这三项的 hint 都必须与 keyFifthsOfSpelling 同口径，写错一个就成了新的跨端分叉。
+  ck(KEYS.filter((k) => k[3] !== 99).length === 3, '只有 C# 大调与两个降号小调带显式 hint');
+  ck(KEYS.filter((k) => k[3] !== 99).every((k) => k[0] === 'C#' || k[0].endsWith('bm')),
+    '带 hint 的恰好是 C# / Ebm / Bbm 三个写法');
   ck(new Set(KEYS.map((k) => k[0])).size === 24, '调性写法无重复');
   for (const b of bad) console.log(`  [FAIL] ${b}`);
   console.log(`自测 ${n} 项：${bad.length ? `${bad.length} 项失败` : '全部通过'}`);

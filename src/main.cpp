@@ -95,9 +95,14 @@ static bool parseKey(const std::string& s, m2j::KeyEstimate& out) {
     out = m2j::KeyEstimate{};          // 先清空，避免复用对象时残留上一次的 hint
     out.tonicPitchClass = spec.pitchClass;
     out.isMajor = spec.isMajor;
-    // 用户写了 Gb 就该印 Gb：不记住这一侧，音级 6 会查表成六个升号（F#）。
-    if (spec.flatSpelling)
-        out.fifthsHint = m2j::keyFifthsOfFlatSpelling(spec.pitchClass);
+    // 用户写了哪个侧就记哪个侧：Gb 不该印成 F#，C# 也不该印成 Db。
+    // 换算交给 keyFifthsOfSpelling——它同时负责「小调 → 关系大调」这步，
+    // 因为 <fifths> 记的是调号，不是主音自己的大调号（--key Ebm 是六降）。
+    if (spec.flatSpelling || spec.sharpSpelling) {
+        const int sf = m2j::keyFifthsOfSpelling(spec.pitchClass, spec.isMajor,
+                                               spec.flatSpelling);
+        if (sf != m2j::kFifthsAuto) out.fifthsHint = sf;
+    }
     return true;
 }
 

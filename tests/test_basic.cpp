@@ -248,6 +248,66 @@ int main() {
           "音级100等同4，调号仍在 -7..7");
     check(notationDoPitchClass(KeyEstimate{2147483647, true}) == 7,
           "INT_MAX 音级折回 7（G）");
+
+    // v1.261.0：用户写的调名拼写必须一路留到 <fifths>。旧实现只记「降号写法」，
+    // --key C# 于是落回查表层印成 Db 大调（五个降号）；小调又把「主音自己的大调号」
+    // 当成 <fifths>，--key Ebm 的页眉写 1=Gb（六降）而调号写 -3（c 小调三个降号）。
+    std::cout << "\n测试调名拼写换算 <fifths>（v1.261.0）\n";
+    // 大调：升号侧 C#=+7、F#=+6；降号侧 Gb=-6、Db=-5
+    check(keyFifthsOfSharpSpelling(1) == 7, "C# 大调七个升号");
+    check(keyFifthsOfSharpSpelling(6) == 6, "F# 大调六个升号");
+    check(keyFifthsOfFlatSpelling(6) == -6, "Gb 大调六个降号");
+    check(keyFifthsOfFlatSpelling(1) == -5, "Db 大调五个降号");
+    // 升号侧写不出来的音级要退回查表（9/8/10 个升号记谱法里没有）
+    check(keyFifthsOfSharpSpelling(3) == kFifthsAuto, "D# 九个升号：退回查表");
+    check(keyFifthsOfSharpSpelling(8) == kFifthsAuto, "G# 八个升号：退回查表");
+    check(keyFifthsOfSharpSpelling(10) == kFifthsAuto, "A# 十个升号：退回查表");
+    // 小调给关系大调那一侧：Eb 小调 → Gb 六降、Bb 小调 → Db 五降、
+    // C# 小调 → E 四升、A# 小调 → C# 七升
+    check(keyFifthsOfSpelling(3, false, true) == -6, "Eb 小调调号 -6（不是主音侧 -3）");
+    check(keyFifthsOfSpelling(10, false, true) == -5, "Bb 小调调号 -5（不是主音侧 -2）");
+    check(keyFifthsOfSpelling(1, false, false) == 4, "C# 小调调号 +4");
+    check(keyFifthsOfSpelling(10, false, false) == 7, "A# 小调调号 +7（关系大调 C#）");
+    // 关系大调那一侧也写不出来时退回查表，页眉照实印落到的那条等音调
+    // 降号表对「八降 / 九降」这类写不出来的音级本身就带着退路（回表里的较短写法），
+    // 所以这里给的是具体值而不是 kFifthsAuto：Db 小调 → E(+4)、Gb 小调 → A(+3)。
+    check(keyFifthsOfSpelling(1, false, true) == 4,
+          "Db 小调关系大调是 Fb（八降），落到 E(+4)");
+    check(keyFifthsOfSpelling(6, false, true) == 3,
+          "Gb 小调关系大调是 Bbb（九降），落到 A(+3)");
+    // 大调侧：不带变音的写法两侧同名，换算结果必须与查表一致
+    for (int pc = 0; pc < 12; ++pc) {
+        const int sharp = keyFifthsOfSharpSpelling(pc);
+        const int flat = keyFifthsOfFlatSpelling(pc);
+        check(sharp == kFifthsAuto || (sharp >= -7 && sharp <= 7),
+              "升号侧调号落在 -7..7");
+        check(flat >= -6 && flat <= 6,
+              "降号侧调号落在 -6..6（七降 Cb 没有字形）");
+    }
+    // 页眉与调号必须同侧：这条把「1=Gb 配 <fifths>-3」那类自相矛盾钉在单测里
+    const auto withHint = [](int pc, bool major, int hint) {
+        KeyEstimate k;
+        k.tonicPitchClass = pc;
+        k.isMajor = major;
+        k.fifthsHint = hint;
+        return k;
+    };
+    check(keyName(withHint(3, false, -6)) == "Gb" &&
+          keyFifths(withHint(3, false, -6)) == -6,
+          "Eb 小调：页眉 1=Gb 与调号 -6 同侧");
+    check(keyName(withHint(1, true, 7)) == "C#",
+          "C# 大调：页眉印 C# 而不是 Db");
+    // MIDI 调号事件里的七降（Cb）：调名表没有 Cb 字形，estimateKey 要折到升号侧
+    // 的等音 +5，否则页眉印「1=B 大调」而 <fifths> 写着 -7，两边不是同一个调。
+    MidiData sevenFlats;
+    sevenFlats.keySig.valid = true;
+    sevenFlats.keySig.sharpsFlats = -7;
+    sevenFlats.keySig.isMinor = false;
+    const KeyEstimate kSeven = estimateKey(sevenFlats);
+    check(keyFifths(kSeven) == 5 && keyName(kSeven) == "B",
+          "文件七降（Cb）折到升号侧等音 B(+5)，页眉与调号同侧");
+    check(keyFifths(kSeven) >= -7 && keyFifths(kSeven) <= 7,
+          "折回后仍在 keyFifths 的 -7..7 值域");
     check(keyName(KeyEstimate{12, false}) == keyName(KeyEstimate{0, false}),
           "小调音级12等同0");
     check(keyDescription(KeyEstimate{13, true}) == "1=Db 大调",

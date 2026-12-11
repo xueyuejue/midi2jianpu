@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2250 项）
+      - name: 单元测试（2291 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -218,6 +218,17 @@ jobs:
         run: |
           python3 tests/check_cli_matrix.py --self-test
           python3 tests/check_cli_matrix.py
+
+      - name: 调名自洽（38 项自测 + 34 种 --key 写法）
+        # 页眉「1=X」、MusicXML 的 <fifths>、用户写的根音名必须指向同一个调。
+        # v1.260 及以前三者各自绿、互相矛盾：--key C# 印成 1=Db 大调（七升变五降），
+        # --key Ebm 页眉写 1=Gb（六降）而调号写 -3（c 小调三个降号），MuseScore 打开
+        # 整首挂临时记号。三条尺子各算各的：五度圈 pc=(7*f) mod 12、页眉名字按调号的
+        # 那一侧取、根音名与用户写法逐字比。D#/G#/A# 与 Db/Gb/Ab 小调的调号要多于七个
+        # 升降号，记谱法写不出来，按等音登记并逐条写明成因（双向判据：多一条少一条都红）。
+        run: |
+          python3 tests/check_key_spelling.py --self-test
+          python3 tests/check_key_spelling.py
 
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个

@@ -39,6 +39,9 @@ std::string midiNoteName(int pitch) {
     return os.str();
 }
 
+// 五度圈折回 [-6,6]（定义在文件后半段，这里先用）。
+static int normalizeFifths12(int f);
+
 KeyEstimate estimateKey(const MidiData& data) {
     // 1) 优先用 MIDI 内置调号事件
     if (data.keySig.valid) {
@@ -50,8 +53,11 @@ KeyEstimate estimateKey(const MidiData& data) {
         r.tonicPitchClass = r.isMajor ? majorTonic
                                        : (majorTonic - 3 + 12) % 12;
         // 文件里写的升降数就是权威：-6 就是六个降号（Gb），不能因为
-        // 「F# 也只要六个升号」就翻到升号侧去。非法值夹到标准范围。
-        r.fifthsHint = sf < -7 ? -7 : (sf > 7 ? 7 : sf);
+        // 「F# 也只要六个升号」就翻到升号侧去。
+        // 七降（-7 = Cb）是个例外：调名表没有 Cb 字形，留着会印出「1=B 大调」
+        // 配 <fifths>-7</fifths> 的自相矛盾；换成升号侧的等音 +5（B），页眉与
+        // 调号才说同一个调。非法大值仍夹到 +7（七个升号有字形：C#）。
+        r.fifthsHint = sf < -6 ? normalizeFifths12(sf) : (sf > 7 ? 7 : sf);
         return r;
     }
 
@@ -487,9 +493,36 @@ int keyFifths(const KeyEstimate& key) {
 
 int keyFifthsOfFlatSpelling(int pitchClass) {
     const int pc = normalizePitchClass(pitchClass);
-    // 降号写法里只有 Gb 与升号侧打平（6 降 vs 6 升），而表里默认给了 +6；
-    // 其余降号（Db -5 / Eb -3 / Ab -4 / Bb -2）本来就是表里那个更短的写法。
+    // 降号写法里六降与六升打平（Gb/F#），表里默认给了 +6，这里按字面取 -6；
+    // 其余（Db -5 / Eb -3 / Ab -4 / Bb -2）本来就是表里那个更短的写法。
+    //
+    // 七降（Cb）不在其中：keyFifths 的值域虽然到 -7，可调名表是 12 个音级
+    // 各自一个升号写法 + 一个降号写法，没有 Cb/Fb 这两个字形。给了 -7 就会
+    // 印出「1=B 大调」却写着 <fifths>-7</fifths> 的自相矛盾，所以降号侧最多
+    // 到六降，pc11 退回表的 +5（B）——降号侧写不出来时换升号侧的等音。
     return pc == 6 ? -6 : MAJOR_FIFTHS[pc];
+}
+
+int keyFifthsOfSharpSpelling(int pitchClass) {
+    const int pc = normalizePitchClass(pitchClass);
+    // 升号侧的完整调号。只有 C#(+7) 与 F#(+6) 落在 -7..+7 之内；D#/G#/A#
+    // 要 9/8/10 个升号，记谱法里没有这种调号，返回 kFifthsAuto 让调用方
+    // 退回查表的较短写法（Eb/Ab/Bb）——那一侧不是被丢掉，是真的写不出来。
+    static const int SHARP_FIFTHS[12] = {0, 7, 2, 9, 4, -1, 6, 1, 8, 3, 10, 5};
+    const int sf = SHARP_FIFTHS[pc];
+    return sf > 7 ? kFifthsAuto : sf;
+}
+
+int keyFifthsOfSpelling(int pitchClass, bool isMajor, bool flatSide) {
+    // 小调先换成关系大调：简谱的 1 就是关系大调主音，MusicXML 的 <fifths>
+    // 记的也是关系大调调号（a 小调 → 0、Eb 小调 → -6）。
+    const int majorPc = isMajor ? normalizePitchClass(pitchClass)
+                                : (normalizePitchClass(pitchClass) + 3) % 12;
+    const int sf = flatSide ? keyFifthsOfFlatSpelling(majorPc)
+                            : keyFifthsOfSharpSpelling(majorPc);
+    // 关系大调那一侧也写不出来时（Db 小调的关系大调是 Fb，八个降号）退回自动表，
+    // 页眉会照实印落到的那条等音调——根音名仍然保留用户写的那个。
+    return sf == kFifthsAuto ? kFifthsAuto : sf;
 }
 
 bool prefersFlats(const KeyEstimate& key) {
