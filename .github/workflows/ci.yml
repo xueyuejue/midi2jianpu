@@ -313,7 +313,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 跨端产物逐字节（网页 WASM ↔ CLI）
+      - name: 跨端产物逐字节（网页 WASM ↔ CLI，含 edge/ 3 份边界素材）
         # 同一份素材，网页端与命令行端的文本谱 / HTML / MusicXML 必须逐字节相同。
         # 三处已知差异（CLI 文本谱前言 3 行、落盘行尾按平台 CRLF/LF、HTML 标题取
         # 文件基名）由守卫按成因归一，形状对不上就记「未核」并点名，不当成通过。
