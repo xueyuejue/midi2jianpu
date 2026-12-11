@@ -253,6 +253,8 @@ node tests/check_wasm_parity.mjs                # 网页产物与 CLI 产物逐�
 node tests/check_wasm_parity.mjs --self-test    # 纯逻辑自测（行尾归一 / 前言形状 / 首差异定位），不需要任何产物
 node tests/check_wasm_keys.mjs                  # 手动调性跨端逐字节（24 调 × 16 份 × 三份产物）
 node tests/check_wasm_keys.mjs --self-test      # 纯逻辑自测（措辞归一形状 / 首差异定位），不需要任何产物
+node tests/check_wasm_lyrics.mjs              # 外部歌词跨端逐字节（16 组歌词形状 × 三份产物）
+node tests/check_wasm_lyrics.mjs --self-test  # 纯逻辑自测（前言形状 / 行尾 / 首差异 / 歌词字节数），不需要任何产物
 ```
 
 需要 Node 18+。它走的是 `docs/index.html` 里 `callWasm()` 的同一条调用路径，
@@ -313,7 +315,7 @@ python3 tests/check_wasm_sync.py --changed docs/wasm/midi2jianpu.wasm \
 | job | 步骤 |
 | --- | --- |
 | `cpp` | CMake 编译 CLI 与单测 → `ctest`（2250 项）→ 全量重生成 130 份 `.mid` 并要求零 diff、无未跟踪素材 → `smoke.py --self-test` 28 项 → `check_xml_durations.py` 27 项自测 + 130 份素材 → `check_xml_beams.py` 39 项自测 + 130 份素材 → `check_xml_staff.py` 43 项自测 + 130 份素材 → `check_bar_beats.py` 52 项自测 + 130 份素材 + edge/ 1 份 → `check_decl_order.py` 17 项自测 + 5 份合成双轨声明（tick 0/480/960）→ `check_html_dots.py` 44 项自测 + 130 份素材 → `check_html_rests.py` 93 项自测 + 130 份素材 → `check_html_bars.py` 20 项自测 + 130 份素材 → `check_xml_tempo.py` 15 项自测 + 130 份素材 → `check_xml_parts.py` 26 项自测 + 130 份素材 → `check_three_way.py` 19 项自测 + 130 份素材 → `check_random_score.py` 76 项自测 + 40 份随机小曲 + 40 份同轨双声部 + 40 份弯音小曲 + 40 份回归锚点（每份都核源音高多重集与 MusicXML 的 `<pitch>`，以及文本谱 / 网页试听的音高） → `check_pitch_truth.py` 49 项自测 + 130 份素材 → `check_xml_structure.py` 41 项自测 + 130 份素材 → `check_html_player.py` 47 项自测 + 130 份素材 + 组合矩阵 → `check_xml_player_pitch.py` 43 项自测 + 130 份素材 + edge/ 3 份 → `check_utf8.py` 28 项自测 + 130 份素材 → `check_cli_matrix.py` 44 项自测 + 130 份素材 → `check_lyric_sync.py` 13 项自测 + 14 组素材 → `check_html_hints.py` 16 项自测 + 28 组规则 → `smoke.py` 198 组 → `fuzz_parse.py` 53 项自测 + 12 类突变 × 3 种子 × 200 次 → `check_doc_counts.py` 45 项自测（README / BUILD / ci.yml 三处计数与产物核对）|
-| `wasm` | `check_wasm_sync.py --self-test`（16 组）+ 实跑（含反向版本守护）→ `check_wasm_exports.py` → `wasm_smoke.mjs` 142 组（含产物版本号与 `version.hpp` 比对）→ 当场编一个 Linux CLI 后跑 `check_wasm_parity.mjs`（130 份素材 × 文本谱 / HTML / MusicXML 三份产物，网页 WASM 与 CLI 逐字节相同）→ `check_wasm_keys.mjs`（24 调 × 16 份 × 三份产物，网页选调的降号侧与 CLI `--key` 同源）|
+| `wasm` | `check_wasm_sync.py --self-test`（16 组）+ 实跑（含反向版本守护）→ `check_wasm_exports.py` → `wasm_smoke.mjs` 142 组（含产物版本号与 `version.hpp` 比对）→ 当场编一个 Linux CLI 后跑 `check_wasm_parity.mjs`（130 份素材 × 文本谱 / HTML / MusicXML 三份产物，网页 WASM 与 CLI 逐字节相同）→ `check_wasm_keys.mjs`（24 调 × 16 份 × 三份产物，网页选调的降号侧与 CLI `--key` 同源）→ `check_wasm_lyrics.mjs`（16 组歌词形状 × 三份产物，CLI 读盘与网页歌词框同一套字节归一）|
 
 客户端可以忘了跑测试，这里在服务端兜底；**升过版本号却忘了重编 `docs/wasm/`，
 第 34 组会红；连版本号都没升、只改了源码却没重编，产物同步守护会红**。两个 job 只依赖 runner 预装的 cmake / g++ / python 和

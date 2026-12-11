@@ -323,3 +323,8 @@ jobs:
         # 网页调性下拉只传 (pitchClass, isMajor)，CLI --key 还能从字符串认出降号写法。
         # v1.256 起网页对 Eb / Bb 小调显式传 fifthsHint，两端必须渲染出同一张谱。
         run: node tests/check_wasm_keys.mjs
+
+      - name: 外部歌词跨端逐字节（16 组歌词形状）
+        # CLI 从磁盘读歌词（按扩展名嗅探 + 主格式失败回退），网页歌词框走
+        # decode_lyric_file + set_lyrics（纯内容嗅探）。两端必须挂出同一份词。
+        run: node tests/check_wasm_lyrics.mjs
