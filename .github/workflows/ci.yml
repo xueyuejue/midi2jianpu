@@ -328,3 +328,11 @@ jobs:
         # CLI 从磁盘读歌词（按扩展名嗅探 + 主格式失败回退），网页歌词框走
         # decode_lyric_file + set_lyrics（纯内容嗅探）。两端必须挂出同一份词。
         run: node tests/check_wasm_lyrics.mjs
+
+      - name: 试听数据跨端一致（130 份 / 1848 颗音符）
+        # 第四条产物路径：CLI --player 的 M2J_PLAY 与网页 get_notes_json。
+        # 比的是每颗音符的 (起点, 音高, 时值, 力度)，不是谱面字节。
+        # v1.259 修复的真缺陷：CLI 从 parts 取（splitVoices 已截短重叠音），
+        # 网页从 data.notes 取（没截），畸形踏板素材上 1.5s / 2s 分叉。
+        # 起点/时值 ±1.2ms 舍入带按 snprintf %.3f 归一，成因写在守卫头注释。
+        run: node tests/check_wasm_play.mjs

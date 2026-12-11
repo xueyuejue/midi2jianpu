@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #ifdef __EMSCRIPTEN__
 #include <cstdint>
@@ -942,8 +943,26 @@ const char* midi2jianpu_get_notes_json(const uint8_t* midiData, int size) {
     // 取音符，本来就是量化后的；这里补上同一个 applyQuantize()，三个
     // 渲染入口与试听共用 g_quantize / m2j::quantizeTiming()，不再分叉。
     applyQuantize(data);
-    // quantizeTiming() 改的是 tick，而 JSON 用的是秒：不重算的话谱面时值
-    // 变了、试听还是解析时的旧秒数（humanized.mid 上 480 vs 408 tick）。
+    // v1.259：CLI 的 --player 从 parts 取音符，而 parts 是 splitVoices() 拆过
+    // 声部的那一份——它会把同声部重叠的长音截短到下一个音头。畸形 delta-time
+    // 遇上踏板补长时会触发：stray_pedal.mid 的 pitch60 被踏板补到 1920 tick，
+    // 同声部下一个音头在 1440，CLI 播 1.5s。网页过去直接遍历 data.notes、没走
+    // splitVoices，于是播 2s——眼睛看同一份谱、耳朵听两套节奏。这里按 CLI
+    // 同口径补上：按轨分组、用同一个 ExpressionMap::isGraceNote 当 skip。
+    // 时值以「谱面真正画出来的那一份」为准，与 --player 的注释约定一致。
+    {
+        m2j::ExpressionMap expr(data);
+        std::map<int, std::vector<m2j::NoteEvent>> byTrack;
+        for (const auto& n : data.notes) byTrack[n.track].push_back(n);
+        data.notes.clear();
+        for (auto& kv : byTrack) {
+            m2j::splitVoices(kv.second, 3,
+                [&](const m2j::NoteEvent& n) { return expr.isGraceNote(n.startTicks, n.channel); });
+            for (const auto& n : kv.second) data.notes.push_back(n);
+        }
+    }
+    // quantizeTiming()/splitVoices() 改的是 tick，而 JSON 用的是秒：不重算的话
+    // 谱面时值变了、试听还是旧秒数（humanized.mid 480 vs 408、stray_pedal 2s vs 1.5s）。
     // 与解析层共用同一个 TempoTimeline 换算入口，不在绑定层另算一套。
     m2j::recomputeSeconds(data);
     // 弯音也要与谱面同源（v1.176.0）：三端 writer 早已把 RPN 范围内的
