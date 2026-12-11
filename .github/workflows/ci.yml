@@ -336,3 +336,10 @@ jobs:
         # 网页从 data.notes 取（没截），畸形踏板素材上 1.5s / 2s 分叉。
         # 起点/时值 ±1.2ms 舍入带按 snprintf %.3f 归一，成因写在守卫头注释。
         run: node tests/check_wasm_play.mjs
+
+      - name: 网页控件层与 CLI 等价（66 组取值 / 130 份轨道表）
+        # 前面四个跨端守卫都直接调 WASM 导出函数，等于绕过了网页：
+        # docs/index.html 的下拉取值、复选框默认态、callWasm() 的参数折算
+        # 从没被任何判据读过（v1.256 的 Ebm/Bbm 分叉就长在这一层）。
+        # 这里把页面 HTML 本身当判据来源：改选项值、改默认态、加控件都会红。
+        run: node tests/check_html_controls.mjs
