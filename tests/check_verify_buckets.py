@@ -45,14 +45,20 @@
 import glob
 import os
 import re
+import random
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_bar_beats as BB  # noqa: E402
+# 突变算子借 fuzz_parse 的 12 个（7 通用 + 5 语法感知），不另写一套：
+# 量出来的分布必须与 CI 实跑的是同一个东西（#19）。方向只有这一边——
+# 本守卫调 fuzz 的算子，fuzz 不知道本守卫存在。
+import fuzz_parse as FZ  # noqa: E402
 
 
 # 真实产物上必须有样本的空桶。上限是 0，不是「小于多少」——这一桶的判据
@@ -75,6 +81,27 @@ MIN_HOLE_PLACES = 20
 # 空谱（CLI 返回 3、不产文本谱）的素材：它的守护在冒烟 [184] 组与跨端
 # 守卫里，本判据拿不到输入，逐个登记而不是 glob 到哪算哪（#31）。
 REJECT_FIXTURES = ("stray_lead.mid",)
+
+# ---- 突变趟（v1.265.0）----
+# 良构语料上的 266 次里，`--verify` 只有两条出口走过：rc=0（通过）与 rc=3
+# （空谱被一致拒绝）。另外两条——rc=5「自检未通过」与 approxGrid 这一桶——
+# **一次都没被执行过**：代码里写着、判据里登记着、却没有任何样本能证明它们
+# 算得对。零样本的通道等于没有判据（#28）；一个「方向对上、量级不超」的
+# 粗解释分支从没产出过非零结果，它是不是写反了也没人知道。
+#
+# 所以把输入弄坏再跑一遍。这一趟**不做**「三桶必须为空」的断言：畸形输入上
+# 进哪个桶都可能是对的，要守的是「报告自己别自相矛盾」与「失败时别静默」。
+MUT_COUNT = 600          # 实测 600 例约 22 秒（每例 ~37ms）
+MUT_SEED = 0x5EED        # 与 fuzz_parse 的默认种子同一个数，两边好对账
+# 本趟不传任何参数、不选轨，所以 1（参数错）与 4（轨无音符）不可能出现；
+# 2（解析失败）与 3（空谱）是坏输入的正常归宿。rc=5 是这一趟的主要收获之一。
+MUT_RC_OK = {0, 2, 3, 5}
+MIN_MUT_RC0 = 490        # 实测 509 例「通过」（seed 0x5EED）
+MIN_MUT_BARS = 6000      # 实测这些通过例合计判了 6765 小节（每例平均 13）
+MIN_MUT_FAIL = 4         # 实测 5 例走到「自检未通过」
+MIN_MUT_GRID = 1         # 实测 1 例进 approxGrid（seed 0x5EED 的第 428 例）
+RE_FEEDBACK = re.compile(r"请连同源 MIDI 一起反馈")
+RE_FAIL_LINE = re.compile(r"\[FAIL\]")
 
 # --no-quantize 路径上「印不出来的空档」按素材登记处数。量化路径上大多数洞
 # 会被吸附吃掉，所以两条路径的名单天然不同，分开登记（#18：一计数器一成因）。
@@ -176,14 +203,23 @@ def accounting_errors(label, r):
                         % (label, r["unchecked"]))
         return errs
     if r["unchecked"] > 0:
-        # 这一支只印「N 小节拍数守恒，另有 M 小节本次未核」，不印精确/近似
-        # 之分——所以三桶必须为空，否则报告少说了一句。
-        if r["exact"] != r["bars"]:
-            errs.append("%s：有 %d 小节未核，却说只有 %s 小节守恒（核过 %d）"
-                        % (label, r["unchecked"], r["exact"], r["bars"]))
-        if total:
-            errs.append("%s：有 %d 小节未核，却同时给出 %d 处近似提示（%s）"
-                        % (label, r["unchecked"], total, dict(r["buckets"])))
+        # 这一支要分开说**两件事**：核过 / 未核，以及精确 / 近似。
+        # v1.265.0 之前只分前者，于是报告会写「8 小节拍数守恒」再紧跟一句
+        # 「3 处小节……属记谱精度极限」——同一份报告两句话相反（.probe/v1265
+        # 的 k161 实测，600 例突变里撞出来的；良构素材上这一组合从不共现）。
+        # 判据跟着改成「有未核时也必须把精确与近似分开说」，且两个数各自对账。
+        if r["loose"] is None:
+            errs.append("%s：有 %d 小节未核，但通过行既没写精确/近似，也没写守恒"
+                        % (label, r["unchecked"]))
+            return errs
+        if r["exact"] + r["loose"] != r["bars"]:
+            errs.append("%s：有 %d 小节未核时，精确 %d + 近似 %d != 核过 %d 小节"
+                        % (label, r["unchecked"], r["exact"], r["loose"], r["bars"]))
+        if r["loose"] != total:
+            errs.append("%s：有 %d 小节未核，通过行把近似数写成 %d，三条提示"
+                        "加起来 %d 处（%s）——说守恒的那句把没精确核到的说成核过了"
+                        % (label, r["unchecked"], r["loose"], total,
+                           dict(r["buckets"])))
         return errs
     if r["loose"] is None:
         errs.append("%s：通过行既没写「精确守恒 / 只能近似记谱」，也没写"
@@ -315,6 +351,97 @@ def corpus_errors(rows, files, rejected, judged_bars):
     return errs
 
 
+def mutate_budget_errors(st):
+    """突变趟「量够不够」的判据：五条分开报，别合成一句「样本太少」。
+
+    「这条出口没走到」与「走到时走错了」是两件事（#35）：这里只管前者，
+    后者由 mutate_pass 逐例点名。下限写成 0 等于不要求——所以下面单独有一条
+    自测钉住「两条必须被走到的出口，下限都 >= 1」。
+    """
+    errs = []
+    if st["runs"] < MUT_COUNT:
+        errs.append("突变只跑了 %d 例（应 %d）：有例被静默跳过"
+                    % (st["runs"], MUT_COUNT))
+    if st["rc0"] < MIN_MUT_RC0:
+        errs.append("突变里只有 %d 例通过（下限 %d）——记账判据在空样本上等于空转"
+                    % (st["rc0"], MIN_MUT_RC0))
+    if st["bars"] < MIN_MUT_BARS:
+        errs.append("突变产物合计只判了 %d 小节（下限 %d）：通过行说「核过」，"
+                    "实际没核到" % (st["bars"], MIN_MUT_BARS))
+    if st["fail"] < MIN_MUT_FAIL:
+        errs.append("「自检未通过」这条出口只走了 %d 次（下限 %d）：rc=5 一旦没人"
+                    "走，失败时的措辞与「失败也要落盘」就又回到零样本"
+                    % (st["fail"], MIN_MUT_FAIL))
+    if st["grid"] < MIN_MUT_GRID:
+        errs.append("突变里一例都没进 approxGrid（下限 %d）：这一桶又回到零样本，"
+                    "「方向对上、量级不超」那条分支没被执行过" % MIN_MUT_GRID)
+    return errs
+
+
+def mutate_pass(exe):
+    """在 600 例确定性突变上重跑记账判据，并把 rc=5 这条出口逼出来。
+
+    逐一断言三件事：
+      ① 退出码只能是 {0,2,3,5}（这一趟不传参数、不选轨，1 与 4 不可能出现）；
+      ② rc=0 的每一例，报告里的几句话必须互相说得通（accounting_errors）；
+      ③ rc=5 的每一例，必须点出 [FAIL]、必须给「请连同源 MIDI 一起反馈」，
+         而且**谱子仍然落盘**——main.cpp 的注释写着「文件照常写出去（用户手上
+         要有东西可查）」，这条承诺此前只有注释、没有判据（#72）。
+
+    这一趟**不**要求三桶为空：畸形输入上进哪个桶都可能是对的（approxGrid 正
+    是在这一趟里第一次有样本的）。要守的是「报告别自相矛盾」与「失败别静默」。
+    """
+    rng = random.Random(MUT_SEED)
+    seeds = sorted(glob.glob(os.path.join(FIX, "*.mid")))
+    if not seeds:
+        return ({"runs": 0, "rc0": 0, "bars": 0, "fail": 0, "grid": 0},
+                ["突变趟没有素材可用：先跑 tests/fixtures/make_fixture.py"])
+    ops = sorted(FZ.MUT_FUNCS)
+    st = {"runs": 0, "rc0": 0, "bars": 0, "fail": 0, "grid": 0}
+    errs = []
+    td = tempfile.mkdtemp(prefix="m2j-mut-")
+    mp = os.path.join(td, "m.mid")
+    out = os.path.join(td, "o.txt")
+    for k in range(MUT_COUNT):
+        src = seeds[k % len(seeds)]
+        with open(src, "rb") as f:
+            blob = f.read()
+        op = rng.choice(ops)
+        mut = FZ.MUT_FUNCS[op](bytearray(blob), rng)
+        with open(mp, "wb") as f:
+            f.write(mut)
+        if os.path.exists(out):
+            os.remove(out)
+        p = subprocess.run([exe, mp, "--verify", "--output", out],
+                           capture_output=True, timeout=60)
+        st["runs"] += 1
+        # 产品往管道里写的是 UTF-8（与终端代码页无关），按 UTF-8 解（#19）。
+        text = ((p.stdout or b"") + (p.stderr or b"")).decode("utf-8", "replace")
+        tag = "k%d %s/%s" % (k, os.path.basename(src), op)
+        if p.returncode not in MUT_RC_OK:
+            errs.append("%s：退出码 %d（本趟只允许 %s）"
+                        % (tag, p.returncode, sorted(MUT_RC_OK)))
+            continue
+        if p.returncode == 0:
+            st["rc0"] += 1
+            r = parse_report(text)
+            st["bars"] += r["bars"] or 0
+            errs += accounting_errors(tag, r)
+            if r["buckets"].get("approxGrid"):
+                st["grid"] += 1
+        elif p.returncode == 5:
+            st["fail"] += 1
+            if not RE_FAIL_LINE.search(text) and "输出自检发现" not in text:
+                errs.append("%s：rc=5 却没点出任何 [FAIL]，用户看不出哪里坏了" % tag)
+            if not RE_FEEDBACK.search(text):
+                errs.append("%s：rc=5 却没给「请连同源 MIDI 一起反馈」" % tag)
+            if not (os.path.exists(out) and os.path.getsize(out) > 0):
+                errs.append("%s：自检没过就把谱子也丢了——「文件照常写出去」"
+                            "这条承诺没守住" % tag)
+    errs += mutate_budget_errors(st)
+    return st, errs
+
+
 def self_test():
     print("check_verify_buckets 自测")
     ok = [0, 0]
@@ -365,7 +492,24 @@ def self_test():
     ck(accounting_errors("t", r6) == [], "未核 5 小节、三桶为空时零错误")
     r7 = parse_report("文本谱核对 3 行 / 40 小节，35 小节拍数守恒，另有 5 小节本次未核\n"
                       + HOLE)
-    ck(accounting_errors("t", r7) != [], "未核那一支带三桶要报")
+    ck(accounting_errors("t", r7) != [], "未核那一支带三桶要报（把近似写成 0 也算）")
+    # v1.265.0：有未核小节时，报告也必须把「精确 / 近似」分开说。
+    r10 = parse_report("文本谱核对 3 行 / 8 小节，5 小节拍数精确守恒，"
+                       "3 小节只能近似记谱（见提示），另有 5 小节本次未核（成因见提示）\n"
+                       + HOLE.replace("2 处", "3 处"))
+    ck(r10["exact"] == 5 and r10["loose"] == 3 and r10["unchecked"] == 5,
+       "未核那一支的「5 精确 + 3 近似 + 5 未核」三个数都读得出", r10)
+    ck(accounting_errors("t", r10) == [],
+       "分开说以后零错误（这就是 v1.265.0 修出来的形状）", accounting_errors("t", r10))
+    r11 = parse_report("文本谱核对 3 行 / 8 小节，5 小节拍数精确守恒，"
+                       "3 小节只能近似记谱（见提示），另有 5 小节本次未核（成因见提示）\n"
+                       + HOLE.replace("2 处", "2 处"))
+    ck(accounting_errors("t", r11) != [],
+       "近似数 3 与三条提示加起来 2 处不符，要报", accounting_errors("t", r11))
+    r12 = parse_report("文本谱核对 3 行 / 8 小节，8 小节拍数守恒，另有 5 小节本次未核\n"
+                       + HOLE.replace("2 处", "3 处"))
+    ck(any("说守恒的那句" in e for e in accounting_errors("t", r12)),
+       "旧形状（说 8 守恒、又给 3 处近似）仍要点名", accounting_errors("t", r12))
     r8 = parse_report("文本谱核对 1 行 / 2 小节，每小节拍数守恒")
     r8["bars"] = 3
     ck(accounting_errors("t", r8) != [], "精确 + 近似 != 核过小节数要报")
@@ -420,6 +564,24 @@ def self_test():
        "同一份素材两条路径都可能报洞：两份名单有重叠，不是互为补集",
        sorted(set(NOQ_HOLES) & reg))
 
+    # 5) 突变趟的下限：五条各自能红（否则「这一趟跑过了」就是一句空话）
+    good_mut = {"runs": MUT_COUNT, "rc0": MIN_MUT_RC0, "bars": MIN_MUT_BARS,
+                "fail": MIN_MUT_FAIL, "grid": MIN_MUT_GRID}
+    ck(mutate_budget_errors(good_mut) == [],
+       "突变趟刚好压在下限上时零错误", mutate_budget_errors(good_mut))
+    for key, needle in (("runs", "静默跳过"), ("rc0", "空转"),
+                        ("bars", "没核到"), ("fail", "零样本"),
+                        ("grid", "没被执行过")):
+        broke = dict(good_mut)
+        broke[key] = 0
+        ck(any(needle in e for e in mutate_budget_errors(broke)),
+           "突变趟 %s=0 必须报（%s）: %r"
+           % (key, needle, mutate_budget_errors(broke)))
+    ck(MIN_MUT_GRID >= 1 and MIN_MUT_FAIL >= 1,
+       "两条「必须被走到」的出口，下限都 >= 1（写 0 等于不要求）")
+    ck(1 not in MUT_RC_OK and 4 not in MUT_RC_OK,
+       "本趟不传参数、不选轨，所以 1（参数错）与 4（轨无音符）不算合法退出码")
+
     # 这句的形状要能让 check_doc_counts 数出来（P_SELFTEST_OUT 的「自测：共 N 项」）。
     print("  自测：共 %d 项，失败 %d 项" % (sum(ok), ok[1]))
     return 0 if ok[1] == 0 else 1
@@ -453,11 +615,16 @@ def main():
         return 2
     rows, errs, files, rejected, judged = audit(exe)
     errs += corpus_errors(rows, files, rejected, judged)
+    # 良构语料跑完之后，再把输入弄坏跑一遍：两条零样本出口（rc=5 / approxGrid）
+    # 只有在这一趟里会走到（见 MUT_* 的注释）。
+    mst, merrs = mutate_pass(exe)
+    errs += merrs
     if errs:
         for e in errs:
             print("  [FAIL] " + e)
-        print("自检报告的分桶：%d 处问题（跑过 %d 份素材 / %d 次，报告合计判了 %d 小节）"
-              % (len(errs), files, len(rows) + rejected, judged))
+        print("自检报告的分桶：%d 处问题（跑过 %d 份素材 / %d 次，报告合计判了 %d 小节；"
+              "突变 %d 例）"
+              % (len(errs), files, len(rows) + rejected, judged, mst["runs"]))
         return 1
     quant = sum(1 for x in rows if x["tag"] == "quant")
     holes = {x["tag"]: 0 for x in rows}
@@ -473,6 +640,11 @@ def main():
     print("  量化路径按设计不判的 %d 份素材里，报告写明「本次未做拍数核对」"
           "（单小节 / 全末小节），不计入上面的核过小节数"
           % sum(1 for x in rows if x["r"]["nocomp"]))
+    print("  突变 %d 例（seed=0x%X，12 个算子）：rc=0 %d 例 / 合计判了 %d 小节，"
+          "「自检未通过」%d 例（rc=5，均点出 [FAIL]、均落盘）/ 其中 approxGrid %d 例"
+          "——记账零打架，两条零样本出口都已走到"
+          % (mst["runs"], MUT_SEED, mst["rc0"], mst["bars"], mst["fail"],
+             mst["grid"]))
     return 0
 
 

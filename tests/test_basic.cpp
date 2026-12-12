@@ -12591,6 +12591,33 @@ int main() {
             check(rep.find("本次未能核对（不是按设计豁免）") != std::string::npos,
                   "未核成因提示保留，下游断言口径不变: " + rep);
         }
+        // v1.265.0：有未核小节时，通过行也必须把「精确 / 近似」分开说。
+        // 实测样本来自 600 例字节突变里的 k161（grace_hole_dev.mid 插一个
+        // 字节）：旧报告写「8 小节拍数守恒」，紧接着又提示「3 处小节……属
+        // 记谱精度极限」——同一份报告两句话相反。良构素材上「有未核」与
+        // 「有近似」几乎不共现（133 份 × 两条路径 266 次一次都没撞上），
+        // 所以这条措辞九年没人发现，直到分桶判据第一次跑在畸形输入上。
+        {
+            TextVerifyReport r;
+            r.lines = 3; r.bars = 8; r.skipUnpaired = 5;
+            for (int i = 0; i < 3; i++) {
+                TextBarIssue is;
+                is.line = 1;
+                is.bar = i;
+                is.printed = 3.875;
+                is.want = 4.0;
+                is.text = "1 2 3 4";
+                r.approxHole.push_back(is);
+            }
+            check(r.uncheckedSkipped() == 5 && r.approxHole.size() == 3,
+                  "构造：8 小节核过 / 5 小节未核 / 3 小节近似");
+            const std::string rep = formatTextVerifyReport(r, "x.mid");
+            check(rep.find("5 小节拍数精确守恒，3 小节只能近似记谱（见提示），"
+                           "另有 5 小节本次未核") != std::string::npos,
+                  "有未核时也必须分开说精确与近似: " + rep);
+            check(rep.find("8 小节拍数守恒") == std::string::npos,
+                  "不许再说「8 小节拍数守恒」（其中 3 小节只是近似）: " + rep);
+        }
         // 手工构造的报告：不依赖 score() 的具体解析，直接锁 formatter 口径
         {
             TextVerifyReport r;

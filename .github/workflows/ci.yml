@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2291 项）
+      - name: 单元测试（2294 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -210,16 +210,19 @@ jobs:
           python3 tests/check_utf8.py --self-test
           python3 tests/check_utf8.py
 
-      - name: CLI 参数矩阵 × 全素材（44 项自测 + 130 份素材）
+      - name: CLI 参数矩阵 × 全素材（53 项自测 + 130 份素材）
         # fuzz 侧重「畸形输入下的健壮性」、只在随机开关下抽查；这里逐份素材
         # 覆盖一组开关（--no-quantize / --no-dynamics / --no-key-changes /
-        # --bar-numbers / --transpose），断言 rc ∈ {0,1,2,3,4}、rc==0 的 MusicXML 可解析、
+        # --bar-numbers / --transpose），断言 rc ∈ {0,1,2,3,4}（5 是 --verify 的
+        # 自检未通过，本矩阵不传该开关，出现就是异常）、rc==0 的 MusicXML 可解析、
         # HTML 合法且无裸 <script>；并校验 --track 全轨 / 越界与移调八度 / 调号不变量。
+        # 另把「产品可能返回的退出码全集」与 src/main.cpp 的 return 字面量静态对账
+        # （v1.265.0）：产品新加一个出口而没人登记，这一步就红。
         run: |
           python3 tests/check_cli_matrix.py --self-test
           python3 tests/check_cli_matrix.py
 
-      - name: 自检报告分桶（29 项自测 + 全部 130 份素材 + edge/ 3 份 × 两条路径）
+      - name: 自检报告分桶（41 项自测 + 全部 130 份素材 + edge/ 3 份 × 两条路径 + 600 例突变）
         # `--verify` 说「通过」时，每一小节是精确守恒还是进了三个「近似」桶，
         # 报告必须说得出，而这条判据必须量得着。三桶判据强度不同：空档桶要求
         # 差额与模型算出的期望偏差逐 tick 相等；approxGrid 只比「方向对上、
@@ -230,6 +233,10 @@ jobs:
         # 也看不见（进哪个桶都不影响 ok()）。另有一条把两边名单绑在一起：默认
         # 路径上报洞的素材，必须与 check_bar_beats.py 的 OFFGRID_FIXTURES 逐份
         # 相同，漂了就报（多了是没登记的新缺口、少了是过期的上界）。
+        # 最后再跑 600 例字节突变（借 fuzz_parse 的 12 个算子、固定 seed）：良构
+        # 语料上「有未核」与「有近似」几乎不共现，`--verify` 的两条出口（rc=5、
+        # approxGrid）此前一次都没被走到过；这一趟把两条都走到，并第一次撞出
+        # 「8 小节拍数守恒」与「3 处只能近似记谱」同报告并存（v1.265.0 修）。
         run: |
           python3 tests/check_verify_buckets.py --self-test
           python3 tests/check_verify_buckets.py
@@ -285,7 +292,7 @@ jobs:
         # 每个突变额外强制跑 HOSTILE_ARGS 边界矩阵（--track 99 / --bars 9 /
         # --key ZZ / --transpose 999 / --pickup 1 --no-pickup /
         # --bars 2 --bars 3 共 6 组），确定性覆盖「应报错但不该崩」的选项校验路径（不再依赖
-        # 概率式抽修饰）。自测 44 项（含 player 脚本不变量与敌对矩阵结构）。
+        # 概率式抽修饰）。自测 53 项（含 player 脚本不变量、敌对矩阵结构与退出码表三方对账）。
         run: |
           python3 tests/fuzz_parse.py --self-test
           python3 tests/fuzz_parse.py build/midi2jianpu --count 200 --seeds 0x5EED,1,42

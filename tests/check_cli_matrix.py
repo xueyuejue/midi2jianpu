@@ -36,8 +36,35 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 
-# 合法退出码集合：0 成功 / 1 参数错 / 2 解析错 / 3 空谱 / 4 选定轨无音符。
+# 本矩阵路径上可能出现的退出码：0 成功 / 1 参数错 / 2 解析错 / 3 空谱 /
+# 4 选定轨无音符。
+#
+# v1.265.0 起这一行**刻意不含 5**。原先它是「合法退出码集合」，读起来像产品
+# 全集，实际只覆盖了本矩阵传的那套参数；产品还有第 5 个码（输出自检未通过），
+# 只有传 --verify 才会出现，而本矩阵一项都不传。把 5 加进 VALID_RC 会让
+# 「本矩阵绝不接受 rc=5」这条约束消失（矩阵里出现 5 就是异常：这趟根本没让
+# 产品自检），所以两张表分开：VALID_RC 是本矩阵的合法集，PRODUCT_RC 是产品
+# 全集，差集必须恰好等于 VERIFY_ONLY_RC（见 rc_table_errors()）。
 VALID_RC = {0, 1, 2, 3, 4}
+
+# 产品可能返回的全部退出码，逐个写成因。权威来源是 src/main.cpp 里
+# `return <int>` 的字面量——product_return_codes() 静态扫出来对账，不靠手抄：
+# 产品加了一个新出口而这里没登记，判据会点名（纸面对纸面，#55）。
+RC_MEANING = {
+    0: "成功",
+    1: "参数错误（越界 / 非法值 / 矛盾开关）",
+    2: "MIDI 读取或解析失败",
+    3: "未提取到音符（空谱，或整份文件只有打击乐）",
+    4: "选定的轨没有旋律音符",
+    5: "输出自检未通过（只在 --verify 时出现，见 check_verify_buckets.py）",
+}
+PRODUCT_RC = set(RC_MEANING)
+
+# 本矩阵看不见、但产品合法会返回的码。差集判据要求「PRODUCT_RC - VALID_RC」
+# **正好**等于这一组：多一个说明有新出口没人量，少一个说明登记的码已作废。
+VERIFY_ONLY_RC = {5}
+
+MAIN_CPP = os.path.join(ROOT, "src", "main.cpp")
 
 # 源文件里有低于 C0（MIDI 0~11）的音，MusicXML 表示不了（<octave> 下界 0），
 # writer 会按整八度折回记谱（v1.204.0）。折过之后 +12 半音在 XML 上看不出
@@ -153,8 +180,63 @@ def default_exe():
 
 
 def rc_ok(rc):
-    """合法退出码判据：只接受 {0,1,2,3,4}，其余一律视为异常（崩溃 / 断言）。"""
+    """本矩阵的退出码判据：只接受 {0,1,2,3,4}，其余一律视为异常（崩溃 / 断言）。
+
+    5 在这里是异常，不是「合法码漏了一个」：本矩阵从不传 --verify，产品没有
+    任何理由在没被要求时跑自检。rc=5 出现在这一层，说明「自检」变成了默认
+    行为——那是比退出码更大的一件事。
+    """
     return rc in VALID_RC
+
+
+def return_codes_in(text):
+    """从一段源码文本里数 main() 的 `return <int>` 字面量（扫描器本体）。"""
+    i = text.find("int main(")
+    body = text[i:] if i >= 0 else ""
+    return {int(m) for m in re.findall(r"\breturn\s+(\d+)\s*;", body)}
+
+
+def product_return_codes(path=None):
+    """静态扫 main() 里的 `return <int>` 字面量，得到产品可能返回的退出码全集。
+
+    刻意不调产品、不 import 它：数的是**源码里写着的字面量**，与 RC_MEANING
+    这张手抄表对账。产品加一个新出口而没人登记，这里就少一个码，判据点名；
+    登记了一个产品根本不返回的码，也点名（双向）。
+    """
+    path = MAIN_CPP if path is None else path
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return return_codes_in(f.read())
+    except OSError:
+        return None
+
+
+def rc_table_errors(product, matrix=None, known=None):
+    """两张退出码表与产品源码三方对账（product 为 None 表示源码没读到）。"""
+    matrix = VALID_RC if matrix is None else set(matrix)
+    known = VERIFY_ONLY_RC if known is None else set(known)
+    if product is None:
+        return ["读不到 src/main.cpp，退出码登记表未核（不能当成通过）"]
+    product = set(product)
+    errs = []
+    extra = product - matrix
+    if extra != known:
+        new = sorted(extra - known)
+        gone = sorted(known - extra)
+        if new:
+            errs.append("产品会返回退出码 %s，但登记表的「本矩阵看不见的合法码」"
+                        "里没有：先在 RC_MEANING 写成因，再说清它属于哪张表"
+                        % new)
+        if gone:
+            errs.append("%s 登记为「本矩阵看不见的合法码」，但 src/main.cpp 已经"
+                        "不返回它了：证明这一行该删" % gone)
+    unimpl = sorted(matrix - product)
+    if unimpl:
+        errs.append("登记了产品根本不返回的码 %s：手抄表已过期" % unimpl)
+    ndoc = sorted(product - set(RC_MEANING))
+    if ndoc:
+        errs.append("退出码 %s 没写成因：读者无法知道它意味着什么" % ndoc)
+    return errs
 
 
 def parse_notes(root):
@@ -578,6 +660,33 @@ def self_test():
     ck(len(coverage_errors({})) == 6,
        "空统计必须报满六条未核: %r" % (coverage_errors({}),))
 
+    # v1.265.0：退出码表的三方对账（产品源码 / PRODUCT_RC / VALID_RC）。
+    # 起因：`--verify` 失败返回 5，而这张表写着「合法退出码集合 0~4」，
+    # fuzz_parse 的不变量也照抄了 0~4。谁把 --verify 加进矩阵，合法退出就会被
+    # 报成崩溃；反过来，产品新加一个出口也无人量。
+    ck(PRODUCT_RC == set(RC_MEANING),
+       "PRODUCT_RC 与 RC_MEANING 一一对应（登记表就是成因表）")
+    ck(PRODUCT_RC - VALID_RC == VERIFY_ONLY_RC,
+       "产品全集减本矩阵合法集 = 只有 --verify 的 5: %r"
+       % (sorted(PRODUCT_RC - VALID_RC),))
+    ck(5 not in VALID_RC,
+       "5 不许进本矩阵的合法集：本矩阵不传 --verify，出现 5 就是异常")
+    real = product_return_codes()
+    ck(real == PRODUCT_RC,
+       "src/main.cpp 的 return 字面量集合 == 登记的产品全集: 实测 %r"
+       % (sorted(real) if real else None,))
+    ck(7 in return_codes_in("int main(int argc, char** argv) {"
+                            " if (x) return 7; return 0; }"),
+       "扫描器认得出没登记的野码 7（否则这条判据只是恒真）")
+    ck(rc_table_errors({0, 1, 2, 3, 4, 5, 6}) != [],
+       "产品多出码 6 时必须报「新出口没人量」: %r"
+       % (rc_table_errors({0, 1, 2, 3, 4, 5, 6}),))
+    ck(any("已经" in e and "不返回" in e for e in rc_table_errors({0, 1, 2, 3, 4})),
+       "产品不再返回 5 时必须报「登记项作废」: %r"
+       % (rc_table_errors({0, 1, 2, 3, 4}),))
+    ck(rc_table_errors({0, 1, 2, 3, 4, 5}) == [], "齐全时零错误")
+    ck(rc_table_errors(None) != [], "源码读不到时不许当成通过")
+
     print("check_cli_matrix self-test: %d 项，%d 失败" % (n, len(failed)))
     for f in failed:
         print("  [FAIL]", f)
@@ -599,7 +708,8 @@ def main():
         print("找不到 CLI：", exe)
         return 2
     st = {}
-    errs = audit_fixtures(exe, st)
+    errs = rc_table_errors(product_return_codes())
+    errs.extend(audit_fixtures(exe, st))
     terrs = check_cli_contracts(exe, st)
     errs.extend(terrs)
     cov = coverage_errors(st)

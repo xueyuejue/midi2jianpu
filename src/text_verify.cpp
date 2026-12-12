@@ -922,8 +922,27 @@ std::string formatTextVerifyReport(const TextVerifyReport& r,
             // 有真核过的小节，也有本次没能核对的小节。这时说「每小节拍数
             // 守恒」与紧跟着的「不能据此说全谱守恒」自相矛盾——同一份报告
             // 给读者两个相反结论。通过行先把核过与未核的实测量分开说。
-            out += "，" + std::to_string(r.bars) + " 小节拍数守恒，另有 "
-                + std::to_string(unchecked) + " 小节本次未核（成因见提示）";
+            //
+            // v1.265.0：这一支还得把「精确 / 近似」再分开一次。旧版在这里
+            // 直接写「N 小节拍数守恒」——N 是**核过**的小节数，其中可能有几
+            // 小节只是近似记谱，紧接着的提示又明明白白写着「3 处小节……
+            // 属记谱精度极限」，同一份报告里一句话说守恒、一句话说只能近似。
+            // 为什么九年没露：良构素材上「有未核」与「有近似」几乎不共现，
+            // 全部 133 份 × 两条路径 266 次里一次都没撞上；直到 v1.265.0 拿
+            // 600 例字节突变跑分桶判据才第一次撞出来（.probe/v1265 的 k161）。
+            // 措辞规则与下面那一支同一套：有近似就不能说守恒（#21）。
+            const int loose = (int)(r.approx.size() + r.approxGrid.size()
+                                    + r.approxHole.size());
+            const int exactBars = r.bars - loose;
+            if (loose > 0) {
+                out += "，" + std::to_string(exactBars > 0 ? exactBars : 0)
+                    + " 小节拍数精确守恒，" + std::to_string(loose)
+                    + " 小节只能近似记谱（见提示），另有 "
+                    + std::to_string(unchecked) + " 小节本次未核（成因见提示）";
+            } else {
+                out += "，" + std::to_string(r.bars) + " 小节拍数守恒，另有 "
+                    + std::to_string(unchecked) + " 小节本次未核（成因见提示）";
+            }
         } else if (r.approx.empty() && r.approxGrid.empty() && r.approxHole.empty()) {
             out += "，每小节拍数守恒";
         } else {

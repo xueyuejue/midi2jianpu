@@ -30,6 +30,11 @@
   逐种子完全可复现。
 - 不变量断言：
     * 退出码必须 ∈ {0,1,2,3,4}（负数 = 信号崩、>4 = 未知崩、超时 = 卡死）；
+      产品另有第 5 个码（输出自检未通过），**只在传了 --verify 时才会出现**，
+      本脚本从不传它——所以这里见到 5 就是异常，不是「合法码漏登记」。
+      退出码的全集与成因登记在 check_cli_matrix.py 的 RC_MEANING（v1.265.0
+      起静态扫 src/main.cpp 的 return 字面量对账）；--verify 那条出口由
+      check_verify_buckets.py 的突变趟守着；
     * rc==0 且不开 --player 的 HTML 必须不含 `<script`、不含 U+FFFD；
     * rc==0 的 --musicxml 输出必须能被 ElementTree 解析；
     * rc==0 的文本 / HTML 输出不得含 U+FFFD（编码器不应产出替换字符）。
