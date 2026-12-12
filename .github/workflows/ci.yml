@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2296 项）
+      - name: 单元测试（2300 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -278,6 +278,16 @@ jobs:
         run: |
           python3 tests/check_chord_marks.py --self-test
           python3 tests/check_chord_marks.py
+
+      - name: 演奏法记号三端对账（27 项自测 + 130 份素材 + edge/ 3 份）
+        # 力度与和弦各有逐素材判据之后，演奏法仍是空白：<staccatissimo> / class='artic' 此前只在几个 smoke 断言里出现。
+        # track_pedal.mid 的踏板补长把一颗短音切成 head + tieEnd，续段起点恰落在另一颗短音的音头上；
+        # 旧写端只判 !isChordMember，把那颗音的断音抄到 tieEnd 上：文本 / HTML 各 7 个、MusicXML 9 个。
+        # 与倚音 / 歌词同口径，tieEnd 不查表情表；守卫三端同批、逐小节对位、页眉声明按事件数对账，
+        # --pickup 1 / --transpose +2 / --no-dynamics 三路全跑，滑音方向在 XML 里不编码故归一为 slide。
+        run: |
+          python3 tests/check_artic_marks.py --self-test
+          python3 tests/check_artic_marks.py
 
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个

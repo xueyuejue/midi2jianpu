@@ -1283,6 +1283,52 @@ int main() {
     }
 
     {
+        // MusicXML 不得在连音续段上重复画演奏法（v1.267.0）。
+        // track_pedal.mid 的踏板把短音补长，分段后的 tieEnd 恰好落在另一颗
+        // 短音的音头上：文本 / HTML 只画真音头的 ▼，旧版 XML 的 noteAt()
+        // 却在续段上又把那颗音的 ▼ 抄一遍（7 → 9），等于给延音标了断奏。
+        // 与倚音 / 歌词的写法同口径：tieEnd 一律不再查表情表。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Melody";
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 90;
+        n.startTicks = 0; n.durationTicks = 2400;  // 跨过第 2 小节线，被切成两段
+        n.rawDurationTicks = 2400;
+        n.pitch = 60; n.startSeconds = 0.0; n.durationSeconds = 2.5;
+        d.notes.push_back(n);
+        for (int i = 1; i < 9; i++) {              // 等间隔的极短音流 -> 断奏倍
+            n.startTicks = i * 480;
+            n.durationTicks = 120;
+            n.rawDurationTicks = 120;
+            n.pitch = 64 + i;
+            n.startSeconds = n.startTicks / 960.0;
+            n.durationSeconds = 0.125;
+            d.notes.push_back(n);
+        }
+        ExpressionMap em(d);
+        check(em.noteAt(1920, 0).staccatissimo,
+              "前提：第 2 小节线的短音被判为断奏倍");
+        const KeyEstimate kc{0, true};
+        const std::string jp = formatJianpu(d, kc);
+        const std::string mx = renderMusicXml(d, kc);
+        const std::string ht = renderHtml(d, kc, "t.mid");
+        const int textArts = (int)occurrences(jp, "\xE2\x96\xBC");
+        check(textArts >= 6 && mx.find("<tie type=\"stop\"") != std::string::npos,
+              "前提：长音确实分段（有 tie stop），且文本谱画出了断奏倍（"
+              + std::to_string(textArts) + " 个）");
+        check((int)occurrences(mx, "<staccatissimo/>") == textArts,
+              "MusicXML 断奏数 == 真音头数，旧版在 tieEnd 续段上多画一个："
+              + std::to_string(occurrences(mx, "<staccatissimo/>"))
+              + " vs " + std::to_string(textArts));
+        check((int)occurrences(ht, "class='artic'>") == textArts,
+              "HTML 断奏数同样是真音头数，三端一致："
+              + std::to_string(occurrences(ht, "class='artic'>")));
+    }
+
+    {
         // 网页宫音下拉与 CLI --gong 共用 keyFromGongTransposed：整八度不动
         // 宫音，非整八度连升降号侧一起平移（Gb +2 要得 Ab，不是 G#）。
         MidiData gd;

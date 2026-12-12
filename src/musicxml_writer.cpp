@@ -1351,8 +1351,12 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
             if (seg.tieStart) notations += "<tied type=\"start\"/>";
             notations += slurXml;
             // 断音 / 重音 / 滑音 / 颤音挂在真实音头上：和弦成员共用第一音的
-            // 记号，跨小节切出来的延续段 seg.start 不是音头，自然查不到。
-            if (!isChordMember) {
+            // 记号；跨小节 / 踏板补长切出来的延续段虽然是分段起点，却不是
+            // 独立音头。旧版这里只判 !isChordMember，于是 track_pedal.mid 的
+            // 延续段恰巧落在另一颗音头上时，expr.noteAt() 会把那颗音的断音
+            // 再印一遍：文本 / HTML 各 7 个记号，MusicXML 印 9 个（v1.267.0）。
+            // 与上面的倚音 / 歌词同口径，tieEnd 一律不重复画演奏法。
+            if (!isChordMember && !seg.tieEnd) {
                 const NoteExpression ae = expr.noteAt(seg.start, seg.channel);
                 std::string arts;
                 if (ae.staccatissimo) arts += "<staccatissimo/>";
