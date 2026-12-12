@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""力度记号三端对账：文本谱印出的记号、MusicXML 的 <dynamics>、HTML 的
+`.dyn` / `.dynx` 必须是同一批记号，而且落在同一个小节里。
+
+为什么需要这条判据（v1.266.0）：
+
+  * 三端里只有**力度记号**从没被数过。歌词有 `check_lyric_sync.py` 逐音对位，
+    音高有 `check_pitch_truth.py` 三端互量，休止与附点有 `check_html_rests /
+    dots`，小节结构有 `check_three_way`；而 `grep -rn '<dynamics>' tests/` 在
+    v1.265.0 的仓库里一条都不命中——`<dynamics>` 与 `.dyn` 出现在 130 份素材
+    的产物里，却没有任何判据看见过。
+  * 力度记号的来路是一条改过 bug 的路径：`ExpressionMap::dynamicStepsInside()`
+    负责「小节中途换档」。`html_writer.cpp` 里写着旧实现只在 openBar 取一次
+    `dynamicAt`，中途换档会整体丢——修完之后，靠的就是肉眼与几条 smoke 断言。
+  * HTML 侧有**两个类名**：`dyn`（小节起点，印在 `marks` 里）与 `dynx`（音符
+    粒度，绝对定位在音头旁边）。只看一种就会漏掉另一半，而"漏掉一半"在
+    "总数和三端都少一半"时看不出来——所以本脚本两种都数，并断言两种都真的
+    出现过（只数到一种 = 判据在空转，#28）。
+
+判据（逐素材）：
+
+  A 三端同批：文本谱印出的记号多重集 == MusicXML <dynamics> == HTML（dyn +
+    dynx）。任何一端多一个少一个都报。
+  B 逐小节对位：按小节序号聚合的直方图，文本谱 与 MusicXML 必须逐节相等。
+    总数相等而小节错位（整体前移一节、两节互换）只有这一条抓得到（#72）。
+  C 词汇表不过期：产物里出现的每一个记号名都必须在 DYN_LABELS 里。产品将来
+    多印一个新档位而本脚本不认识，文本谱那侧就会静默少数，A 报出来的却是
+    "三端不一致"——那样归因就错了，所以单列一条。
+  D 声明与实印：页眉「力度 N」字段存在 **当且仅当** 谱面真印出至少一处记号。
+    不断言 N 等于实印数——一份双声部共用同一通道时，同一个事件在两条谱表上
+    各印一次（`xml_structure.mid` 声明 3、实印 6），而一个 crescendo 的中间档
+    会让 N 大于实印（`dyn_channels.mid` 声明 11、实印 4）。两种都合法，
+    「同一个数 ≠ 同一个含义」（#70），所以这里只钉"有没有"，不钉"等不等"。
+  E 关得掉：`--no-dynamics` 时三端必须一个记号都没有、页眉也不再声明力度。
+    这是"尺子有牙"的证据——一个无论开关都对得上的判据等于没量。
+  F 单轨选择：`--track 0/1/2` 时三端仍须同批（页眉统计按选中的轨算，而三端
+    铺轨方式各不相同，这条路上最容易分叉），并断言选择真会减记号——否则
+    「部分输出」这一路的判据在空转。
+
+用法：
+    python tests/check_dyn_marks.py [--exe PATH] [--fixture NAME]
+    python tests/check_dyn_marks.py --self-test
+
+不依赖第三方库；失败返回非 0，可直接用于 CI。
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FIX = os.path.join(ROOT, "tests", "fixtures")
+EDGE = os.path.join(ROOT, "tests", "fixtures", "edge")
+
+# 产品的力度档位名。手写一份：判据不许 include 被测代码的表，否则表写错了两边
+# 一起错（#27 同口径独立实现）。C 判据专门盯「产品多了一个本表不认识的档位」。
+DYN_LABELS = ("ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "sfz", "fp")
+
+RE_TRACK_HEAD = re.compile(r"^\[[^\]]+\] \(\d+ 音符\)")
+RE_TEXT_MARK = re.compile(r"\[([a-z]{1,3})\]")
+RE_XML_PART = re.compile(r"<part\b.*?</part>", re.S)
+RE_XML_MEASURE = re.compile(r"<measure\b.*?</measure>", re.S)
+RE_XML_DYN = re.compile(r"<dynamics><([a-z]+)/></dynamics>")
+RE_HTML_DYN = re.compile(r"class='dyn(?:x)?(?: pair)?'>([a-z]+)<")
+RE_HTML_BODY = re.compile(r"<body")
+RE_STAT_DYN = re.compile(r"力度 (\d+)")
+
+# 下限（都按实测值留出余量，各自能红）。
+MIN_PIECES = 128      # 实测 130（+ edge/ 里能出谱的）
+MIN_BARS = 26         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 31
+MIN_MARKS = 40        # 记号总数下界，实测见通过行
+MIN_DYNX = 1          # HTML 的 `dynx`（音符粒度换档）必须真出现过
+MIN_DYN_CLASS = 1     # HTML 的 `dyn`（小节起点记号）必须真出现过
+MIN_TRACK_CASES = 6   # --track 单轨选择下核到的例数下界（实测 7：轨道号不存在的不算）
+
+# 单轨选择：这条路上三端最容易分叉——页眉统计按「选中的轨」算，
+# 而三端各自铺轨的方式不同。挑的都是带记号的素材。
+TRACK_CASES = ("sample.mid", "dyn_channels.mid", "dyn_step.mid",
+               "voice_trio.mid", "xml_structure.mid", "staff_switch.mid")
+
+
+# ---------------------------------------------------------------- 文本谱 ----
+
+def text_marks_text(s):
+    """文本谱 → (Counter{小节序号: 记号数}, [(小节序号, 记号名)])。
+
+    轨段落头 `[Vocal] (14 音符)` 起新一轨，小节序号从 0 重新数；行内的 `|`
+    一个小节结束。累计 `|` 而不是数行——打印折行与音乐小节无关，用行号当小节
+    号会在折行处整体错位。
+    """
+    per_bar = Counter()
+    marks = []
+    bar = 0
+    for line in s.splitlines():
+        if RE_TRACK_HEAD.match(line):
+            bar = 0
+            continue
+        if "|" not in line:
+            continue
+        segs = line.split("|")
+        for i, seg in enumerate(segs):
+            for name in RE_TEXT_MARK.findall(seg):
+                if name in DYN_LABELS:
+                    per_bar[bar] += 1
+                    marks.append((bar, name))
+            if i != len(segs) - 1:
+                bar += 1
+    return per_bar, marks
+
+
+def text_header_dyn(s):
+    """页眉里声明的力度数（没有这个字段时返回 None）。
+
+    定位方式按**页眉行的形状**，不按行号：`1=X` 开头的那一行就是谱面页眉。
+    早先版本按「含 ♩=」找，漏掉了没有速度记号的素材（`track_leak.mid` 没有
+    tempo 事件，页眉是 `1=G 大调    4/4    声部：…    力度 1 · 断音/重音 7`），
+    于是「有记号却没声明」被误报成产品缺陷——判据自己认错了行，比漏判更糟
+    （#21 的反面：失败信号不能指向错的地方）。
+    """
+    for line in s.splitlines():
+        if line.startswith("1="):
+            m = RE_STAT_DYN.search(line)
+            return int(m.group(1)) if m else None
+    return None
+
+
+# --------------------------------------------------------------- MusicXML ---
+
+def xml_marks_text(s):
+    """MusicXML → (Counter{小节序号: <dynamics> 数}, [(小节, 名)], 名集合)。
+
+    各 part 各自从 0 数小节；按小节序号聚合（各 part 等长是产品自身的不变量，
+    由 `check_xml_parts.py` 守）。聚合而不分 part：文本谱的"轨"与 MusicXML 的
+    "part"不是同一件事（多声部收进同一个 part 的 <voice> 里），分 part 比会
+    把格式表达差异当成缺陷（`check_three_way.py` 已经讲清这一点）。
+    """
+    per_bar = Counter()
+    marks = []
+    for part in RE_XML_PART.findall(s):
+        for bi, meas in enumerate(RE_XML_MEASURE.findall(part)):
+            for name in RE_XML_DYN.findall(meas):
+                per_bar[bi] += 1
+                marks.append((bi, name))
+    return per_bar, marks
+
+
+# ------------------------------------------------------------------- HTML ---
+
+def html_marks_text(s):
+    """HTML → ([(标记名)], dyn 个数, dynx 个数)。
+
+    只数 <body> 之后的：CSS 里也有 `.dyn` / `.dynx` 规则，把样式表算进记号
+    个数会让每一份都凭空多几个。
+    """
+    i = RE_HTML_BODY.search(s)
+    body = s[i.start():] if i else s
+    names = RE_HTML_DYN.findall(body)
+    n_dyn = len(re.findall(r"class='dyn'>", body))
+    n_dynx = len(re.findall(r"class='dynx(?: pair)?'>", body))
+    return names, n_dyn, n_dynx
+
+
+# ---------------------------------------------------------------- 判据本体 ---
+
+def mark_errors(label, tb, tm, xb, xm, hn):
+    """A + B：三端同批、逐小节对位。"""
+    errs = []
+    if Counter(n for _, n in tm) != Counter(n for _, n in xm) or \
+            Counter(n for _, n in tm) != Counter(hn):
+        errs.append("%s：三端记号不同批——文本谱 %s、MusicXML %s、HTML %s"
+                    % (label, dict(Counter(n for _, n in tm)),
+                       dict(Counter(n for _, n in xm)),
+                       dict(Counter(hn))))
+    if tb != xb:
+        keys = sorted(set(tb) | set(xb))
+        def fmt(kv):
+            return "%d:%d/%d" % (kv, tb.get(kv, 0), xb.get(kv, 0))
+        bad = ["第 " + fmt(k) + " 小节（文本/XML）" for k in keys
+               if tb.get(k, 0) != xb.get(k, 0)]
+        errs.append("%s：逐小节对不上——%s" % (label, "、".join(bad)))
+    return errs
+
+
+def vocab_errors(label, names):
+    """C：词汇表不过期。"""
+    unknown = sorted({n for n in names if n not in DYN_LABELS})
+    if not unknown:
+        return []
+    return ["%s：出现了本脚本不认识的力度记号 %s——要么产品多印了档位，"
+            "要么 DYN_LABELS 过期了；不修这里，A 会把它报成「三端不一致」"
+            "（归因错）" % (label, "、".join(unknown))]
+
+
+def declare_errors(label, declared, printed):
+    """D：页眉声明与谱面实印互不矛盾。"""
+    errs = []
+    if declared is None and printed:
+        errs.append("%s：谱面印了 %d 处力度记号，页眉却没有「力度 N」字段"
+                    % (label, printed))
+    elif declared is not None and not printed:
+        errs.append("%s：页眉声明「力度 %d」，谱面一处记号都没印出来"
+                    % (label, declared))
+    elif declared is not None and declared < 1:
+        errs.append("%s：页眉声明「力度 %d」，而它有记号要印" % (label, declared))
+    return errs
+
+
+def coverage_errors(st):
+    """覆盖不足 = 未核，不许冒充通过（#28 / #32）。"""
+    out = []
+    if st.get("pieces", 0) < MIN_PIECES:
+        out.append("只核到 %d 份作品，少于下限 %d" % (st.get("pieces", 0),
+                                                    MIN_PIECES))
+    if st.get("bars_cmp", 0) < MIN_BARS:
+        out.append("逐小节比过、且至少一端有记号的小节只有 %d 个，少于下限 %d"
+                   "（其余小节两侧都是 0，没有比较内容，不算核过）"
+                   % (st.get("bars_cmp", 0), MIN_BARS))
+    if st.get("marks", 0) < MIN_MARKS:
+        out.append("数到的力度记号只有 %d 个，少于下限 %d（判据在空转）"
+                   % (st.get("marks", 0), MIN_MARKS))
+    if st.get("html_dyn", 0) < MIN_DYN_CLASS:
+        out.append("HTML 的 `.dyn`（小节起点记号）一处都没数到：判据只量了"
+                   "音符粒度那一半")
+    if st.get("html_dynx", 0) < MIN_DYNX:
+        out.append("HTML 的 `.dynx`（音符粒度换档）一处都没数到："
+                   "小节中途换档这一路没有样本，判据只量了另一类")
+    if st.get("neg_cases", 0) < 2:
+        out.append("--no-dynamics 的负向只跑了 %d 例，少于 2 例"
+                   % st.get("neg_cases", 0))
+    if st.get("track_cases", 0) < MIN_TRACK_CASES:
+        out.append("--track 单轨选择只核到 %d 例，少于下限 %d："
+                   "「部分输出」这条路上三端是否仍同批，本次未核"
+                   % (st.get("track_cases", 0), MIN_TRACK_CASES))
+    if st.get("track_drops", 0) < 1:
+        out.append("单轨选择后记号数一例都没比全程少（%d 例）：选择没生效，"
+                   "或者这一路的判据在空转——这一路必须有至少一例真的"
+                   "把记号选掉了，否则「部分输出」等于没量" % st.get("track_drops", 0))
+    return out
+
+
+# ------------------------------------------------------------------ 主流程 --
+
+def run(exe, mid, td, extra=()):
+    p = os.path.join(td, "o.txt")
+    h = os.path.join(td, "o.html")
+    x = os.path.join(td, "o.xml")
+    r = subprocess.run([exe, mid, "--output", p, "--html", h, "--musicxml", x]
+                       + list(extra), capture_output=True, timeout=180)
+    return r, p, h, x
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read().decode("utf-8", "replace")
+
+
+def audit(exe, only=None):
+    if not os.path.exists(exe):
+        print("找不到 CLI：", exe)
+        return 2
+    errs = []
+    st = {"pieces": 0, "bars_cmp": 0, "marks": 0, "html_dyn": 0,
+          "html_dynx": 0, "neg_cases": 0, "rejected": [], "events": 0,
+          "track_cases": 0, "track_drops": 0, "track_drop_names": []}
+    files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
+    if only:
+        files = [os.path.join(FIX, only)]
+    else:
+        files += sorted(glob.glob(os.path.join(EDGE, "*.mid")))
+
+    neg_from = []
+    full_marks = {}
+    with tempfile.TemporaryDirectory() as td:
+        for mid in files:
+            name = os.path.basename(mid)
+            r, p, h, x = run(exe, mid, td)
+            if r.returncode != 0:
+                st["rejected"].append((name, r.returncode))
+                continue
+            st["pieces"] += 1
+            ts, xs, hs = read(p), read(x), read(h)
+            tb, tm = text_marks_text(ts)
+            xb, xm = xml_marks_text(xs)
+            hn, n_dyn, n_dynx = html_marks_text(hs)
+            # 只数「至少一端有记号」的小节：两侧都空的小节比的是 0 == 0，
+            # 那不是核过（#39 核到几项 vs 核对几项）。
+            st["bars_cmp"] += len(set(tb) | set(xb))
+            st["marks"] += len(tm)
+            st["html_dyn"] += n_dyn
+            st["html_dynx"] += n_dynx
+            declared = text_header_dyn(ts)
+            if declared is not None:
+                st["events"] += declared
+            if tm:
+                neg_from.append(name)
+            full_marks[name] = len(tm)
+            errs.extend(mark_errors(name, tb, tm, xb, xm, hn))
+            errs.extend(vocab_errors(name, [n for _, n in tm] +
+                                     [n for _, n in xm] + hn))
+            errs.extend(declare_errors(name, declared, len(tm)))
+
+        # E：关得掉 —— 至少两份真带记号的素材上，三端必须清零
+        for name in neg_from[:2]:
+            mid = os.path.join(FIX, name)
+            if not os.path.exists(mid):
+                mid = os.path.join(EDGE, name)
+            r, p, h, x = run(exe, mid, td, ["--no-dynamics"])
+            if r.returncode != 0:
+                errs.append("%s [--no-dynamics]：退出码 %d" % (name,
+                                                              r.returncode))
+                continue
+            st["neg_cases"] += 1
+            ts, xs, hs = read(p), read(x), read(h)
+            left = (len(text_marks_text(ts)[1]) + len(xml_marks_text(xs)[1]) +
+                    len(html_marks_text(hs)[0]))
+            if left:
+                errs.append("%s [--no-dynamics]：三端还剩 %d 个记号"
+                            "（关不掉的记号 = 开关没走到底）" % (name, left))
+            if text_header_dyn(ts) is not None:
+                errs.append("%s [--no-dynamics]：页眉仍在声明「力度 N」" % name)
+
+        # F：单轨选择 —— 部分输出这条路上三端必须仍同批，且选择真会减记号
+        for name in TRACK_CASES:
+            mid = os.path.join(FIX, name)
+            if not os.path.exists(mid):
+                continue
+            full = full_marks.get(name)
+            for t in (0, 1, 2):
+                r, p, h, x = run(exe, mid, td, ["--track", str(t)])
+                if r.returncode != 0:
+                    continue
+                st["track_cases"] += 1
+                ts, xs, hs = read(p), read(x), read(h)
+                tb, tm = text_marks_text(ts)
+                xb, xm = xml_marks_text(xs)
+                hn, _, _ = html_marks_text(hs)
+                tag = "%s [--track %d]" % (name, t)
+                errs.extend(mark_errors(tag, tb, tm, xb, xm, hn))
+                errs.extend(declare_errors(tag, text_header_dyn(ts), len(tm)))
+                if full is not None and len(tm) < full:
+                    st["track_drops"] += 1
+                    if len(st["track_drop_names"]) < 3:
+                        st["track_drop_names"].append("%s→%d（全程 %d）"
+                                                      % (tag, len(tm), full))
+
+    if only:
+        # 单份模式是排障入口（只看这一份的 A~F），覆盖面下限对它没有意义：
+        # 把它印出来而不是报红，否则「我只想看看这一份」会被四条"未核"淹没，
+        # 而"未核"一旦变成噪声，真失败也会被当成噪声读过去（#57）。
+        print("--fixture 单份模式：只核这一份，覆盖面下限不参与（CI 走全量）")
+    else:
+        errs.extend(coverage_errors(st))
+    print("核过 %d 份作品：逐小节比过 %d 个小节、数到 %d 个力度记号"
+          "（HTML 里 .dyn %d 个 / .dynx %d 个）；页眉声明合计 %d 个事件"
+          % (st["pieces"], st["bars_cmp"], st["marks"], st["html_dyn"],
+             st["html_dynx"], st["events"]))
+    print("按设计不出谱（rc≠0，不是缺陷）：%d 份%s"
+          % (len(st["rejected"]),
+             "".join(" %s(rc=%d)" % r for r in st["rejected"])))
+    print("负向 --no-dynamics：%d 例三端清零；单轨选择：%d 例三端仍同批，"
+          "其中 %d 例记号数比全程少"
+          % (st["neg_cases"], st["track_cases"], st["track_drops"]))
+    for d in st["track_drop_names"]:
+        print("  单轨把记号选掉了：%s" % d)
+    if errs:
+        for e in errs:
+            print("  [FAIL] " + e)
+        print("力度记号三端对账：%d 处问题（核过 %d 份）"
+              % (len(errs), st["pieces"]))
+        return 1
+    print("力度记号三端对账：A 三端同批 / B 逐小节对位 / C 词汇表 / D 声明与实印"
+          " / E 关得掉 / F 单轨选择，全部通过")
+    return 0
+
+
+# ------------------------------------------------------------------- 自测 ----
+
+def self_test():
+    n = 0
+    failed = []
+
+    def ck(cond, msg):
+        nonlocal n
+        n += 1
+        if not cond:
+            failed.append(msg)
+
+    # --- 文本谱解析：小节序号按 `|` 累计，轨段落头重置 ---
+    t1 = ("[Vocal] (2 音符)\n[mf] 1 2 3 4  |\n[p] 5 6 7 1'  |\n"
+          "[Piano] (1 音符)\n[ff] 1,+3,+5 - - -  |\n")
+    tb1, tm1 = text_marks_text(t1)
+    ck(tb1 == Counter({0: 2, 1: 1}),
+       "两条轨各自从第 0 小节起、按小节序号聚合（第 0 节两处）：%r" % (tb1,))
+    ck([n for _, n in tm1] == ["mf", "p", "ff"],
+       "文本谱记号名单应逐条读出：%r" % (tm1,))
+
+    # 折行不许影响小节序号（打印折行与音乐小节无关）
+    t2 = "[Vocal] (2 音符)\n[mf] 1 2 3 4  |\n5 6 7 1'  |\n"
+    tb2, _ = text_marks_text(t2)
+    ck(tb2 == Counter({0: 1}), "只有一个小节带记号，另一小节为空：%r" % (tb2,))
+
+    # 和弦名 / 段落名不是力度记号（大小写与词汇表两道闸）
+    t3 = "[Vocal] (1 音符)\n[Intro] [C] [mf] 1 2 3 4  |\n"
+    _, tm3 = text_marks_text(t3)
+    ck([n for _, n in tm3] == ["mf"],
+       "和弦 [C] 与段落 [Intro] 不许当成力度记号：%r" % (tm3,))
+
+    # 页眉声明：有字段才返回数，没有返回 None
+    ck(text_header_dyn("1=C 大调    4/4    ♩=120    声部：X    力度 4\n") == 4,
+       "页眉声明读不出 4")
+    ck(text_header_dyn("1=C 大调    4/4    ♩=120    声部：X    力度 4 · 段落 1\n")
+       == 4, "带「段落」字段时也要读出 4")
+    ck(text_header_dyn("1=C 大调    4/4    ♩=120    声部：X\n") is None,
+       "没有力度字段时应返回 None")
+
+    # --- MusicXML 解析：按 part 各自数小节，聚合 ---
+    x1 = ("<part id='P1'><measure number='1'><direction><dynamics><mf/>"
+          "</dynamics></direction></measure><measure number='2'><direction>"
+          "<dynamics><p/></dynamics></direction></measure></part>"
+          "<part id='P2'><measure number='1'></measure><measure number='2'>"
+          "<direction><dynamics><p/></dynamics></direction></measure></part>")
+    xb1, xm1 = xml_marks_text(x1)
+    ck(xb1 == Counter({0: 1, 1: 2}),
+       "两个 part 按小节序号聚合应是 1 / 2：%r" % (xb1,))
+    ck(sorted(n for _, n in xm1) == ["mf", "p", "p"],
+       "MusicXML 记号名单应逐条读出：%r" % (xm1,))
+
+    # --- HTML 解析：两种类名都数，样式表不算 ---
+    h1 = ("<style>.dyn{color:#999}.dynx{position:absolute}</style><body>"
+          "<span class='dyn'>mf</span><span class='dynx'>p</span>"
+          "<span class='dynx pair'>f</span></body>")
+    hn1, d1, dx1 = html_marks_text(h1)
+    ck(sorted(hn1) == ["f", "mf", "p"], "HTML 应读出三个记号：%r" % (hn1,))
+    ck((d1, dx1) == (1, 2), "dyn 1 个 / dynx 2 个，实际 %r" % ((d1, dx1),))
+
+    # --- A：三端不同批要报 ---
+    tb = Counter({0: 1})
+    xb = Counter({0: 1})
+    ck(mark_errors("t", tb, [(0, "mf")], xb, [(0, "mf")], ["mf"]) == [],
+       "三端同批时不许报")
+    ck(mark_errors("t", tb, [(0, "mf")], xb, [(0, "mf")], ["mf", "p"]) != [],
+       "HTML 多一个记号必须报")
+    ck(mark_errors("t", tb, [(0, "mf")], xb, [(0, "p")], ["mf"]) != [],
+       "同一小节换了档位名也必须报（只比个数会漏）")
+
+    # --- B：总数相等但小节错位，只有逐小节那条抓得到 ---
+    tb2b = Counter({0: 1, 1: 0})
+    xb2b = Counter({0: 0, 1: 1})
+    same_total = (sum(tb2b.values()) == sum(xb2b.values()))
+    e = mark_errors("t", tb2b, [(0, "mf")], xb2b, [(1, "mf")], ["mf"])
+    ck(same_total and e != [],
+       "记号整体前移一个小节：总数相同，必须靠逐小节对位抓到（#72）")
+
+    # --- C：词汇表过期要报 ---
+    ck(vocab_errors("t", ["mf", "p"]) == [], "认得的档位不许报")
+    ck(vocab_errors("t", ["mf", "zzz"]) != [], "不认得的档位必须报")
+
+    # --- D：声明与实印 ---
+    ck(declare_errors("t", 3, 6) == [],
+       "双声部共用通道时声明 3 实印 6 是合法的（不许报）")
+    ck(declare_errors("t", 11, 4) == [],
+       "crescendo 中间档让声明大于实印也是合法的（不许报）")
+    ck(declare_errors("t", None, 2) != [], "有记号却没声明必须报")
+    ck(declare_errors("t", 2, 0) != [], "声明了却一处没印必须报")
+    ck(declare_errors("t", 0, 3) != [], "声明 0 却有记号必须报")
+
+    # --- E：覆盖不足必须报未核 ---
+    full = {"pieces": MIN_PIECES, "bars_cmp": MIN_BARS, "marks": MIN_MARKS,
+            "html_dyn": MIN_DYN_CLASS, "html_dynx": MIN_DYNX, "neg_cases": 2,
+            "track_cases": MIN_TRACK_CASES, "track_drops": 1}
+    ck(coverage_errors(full) == [], "齐备时不许报未核")
+    for key in ("pieces", "bars_cmp", "marks", "html_dyn", "html_dynx",
+                "neg_cases", "track_cases"):
+        broke = dict(full)
+        broke[key] = 0
+        ck(coverage_errors(broke) != [], "%s=0 必须报未核" % key)
+
+    # F：单轨选择下「一例都没减记号」= 选择没生效，必须报
+    broke = dict(full)
+    broke["track_drops"] = 0
+    ck(coverage_errors(broke) != [], "track_drops=0 必须报：选择没生效")
+
+    print("check_dyn_marks self-test: %d 项，%d 失败" % (n, len(failed)))
+    for f in failed:
+        print("  [FAIL]", f)
+    return 0 if not failed else 1
+
+
+def main():
+    args = sys.argv[1:]
+    if "--self-test" in args:
+        return self_test()
+    exe = os.path.join(ROOT, "build", "midi2jianpu.exe")
+    if not os.path.exists(exe):
+        exe = os.path.join(ROOT, "build", "midi2jianpu")
+    if "--exe" in args:
+        exe = args[args.index("--exe") + 1]
+    only = None
+    if "--fixture" in args:
+        only = args[args.index("--fixture") + 1]
+    return audit(exe, only)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

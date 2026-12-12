@@ -252,6 +252,23 @@ jobs:
           python3 tests/check_key_spelling.py --self-test
           python3 tests/check_key_spelling.py
 
+      - name: 力度记号三端对账（31 项自测 + 130 份素材 + edge/ 3 份）
+        # 三端里只有力度记号从没被数过：歌词有 check_lyric_sync、音高有
+        # check_pitch_truth、结构有 check_three_way，而 grep '<dynamics>' 在
+        # tests/ 下一条都不命中（v1.265.0）。它偏偏是一条改过 bug 的路径——
+        # html_writer.cpp 里记着旧实现只在 openBar 取一次 dynamicAt，小节中途
+        # 换档整体丢。HTML 侧还有两个类名：dyn（小节起点，在 marks 里）与
+        # dynx（音符粒度，绝对定位在音头旁），只数一种就等于少一半，而三端
+        # 一起少时逐字节比对仍然全等——所以这里两种都数，并断言两种都真出现过。
+        # 逐小节对位单独一条：总数相等而记号错位（整体前移一节、两节互换）只有
+        # 它抓得到。页眉「力度 N」与谱面实印只钉「有没有」，不钉「等不等」：
+        # 双声部共用同一通道时实印是 N 的倍数，crescendo 中间档又让 N 大于实印，
+        # 两种都合法。最后两路负向（--no-dynamics / --track）各自要能红，
+        # 否则这半边的判据等于没量。
+        run: |
+          python3 tests/check_dyn_marks.py --self-test
+          python3 tests/check_dyn_marks.py
+
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个
         # <voice> 的 <text> 序列（两边分块方式不同，按行对齐）；② 两边字数
