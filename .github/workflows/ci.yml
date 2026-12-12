@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2294 项）
+      - name: 单元测试（2296 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -268,6 +268,16 @@ jobs:
         run: |
           python3 tests/check_dyn_marks.py --self-test
           python3 tests/check_dyn_marks.py
+
+      - name: 和弦记号三端对账（25 项自测 + 130 份素材 + edge/ 3 份）
+        # 力度记号有了判据之后，和弦这条同類的三端路径仍是空白：`<harmony>` / `.chordx` 在 tests/ 下只出现在几个 smoke 断言里。
+        # 而它并不是「补一条空判据」：long_tie.mid --pickup 1 的一颗长音跨三小节，Bdim / F / C 三个换和弦落在音内部，只有文本谱的 emitHeld 不查和弦而丢掉，
+        # 另两端按 tick 写出——三端同批当场就能红（旧文本 6 个 / 另两端 9 个）。
+        # 词表独立写一份，产品多印一种品质时报「未知记号」而不是误报三端不一致；小标题「和弦: N 个」按不同名数记（力度按事件数记，两者口径不同）。
+        # --transpose 与 --pickup 1 两路都逐份跑 16 份带和弦素材，并断言移调真会改记号，避免判据空转。
+        run: |
+          python3 tests/check_chord_marks.py --self-test
+          python3 tests/check_chord_marks.py
 
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个

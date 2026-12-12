@@ -2259,8 +2259,30 @@ static std::string formatTrack(
             while (t < noteEnd) {
                 long bar = barOf(t);
                 switchToBar(bar, t, partChannel);
-                long seg = std::min(noteEnd, grid.barEnd(bar)) - t;
-                if (seg <= 0) break;                    // 防御：避免死循环
+                const long segEnd = std::min(noteEnd, grid.barEnd(bar));
+                // 一颗长音跨小节时，和弦可能在这颗音**内部**换档（弱起把小节线
+                // 挪开后尤其常见）。switchToBar 只在小节起点查一次 chordByBar，
+                // emitHeld 又只画延长线，于是这些中段和弦在文本谱上整条消失，
+                // 而 MusicXML / HTML 都按 tick 把它们写出来了——同一份谱三端
+                // 不同批。这里按和弦 tick 把延长线切开，与 emitRestUntil 的
+                // 休止里换和弦同一口径；切出来的每一段仍只画 '-'，拍数不变。
+                if (chords) {
+                    for (;;) {
+                        auto cit = chords->upper_bound(t);
+                        if (cit == chords->end() || cit->first >= segEnd) break;
+                        const long ct = cit->first;
+                        if (ct > t) emitHeld(ct - t, t, grid.barEnd(bar));
+                        if (cit->second != lastChord) {
+                            os << "[" << cit->second << "] ";
+                            if (usedChords) usedChords->insert(cit->second);
+                            lastChord = cit->second;
+                        }
+                        lastChordTick = std::max(lastChordTick, ct);
+                        t = ct;
+                    }
+                }
+                long seg = segEnd - t;
+                if (seg <= 0) continue;                 // 防御：推进到下一小节
                 emitHeld(seg, t, grid.barEnd(bar));
                 t += seg;
             }

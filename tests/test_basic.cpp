@@ -1200,6 +1200,89 @@ int main() {
     }
 
     {
+        // 长音跨小节时，和弦在**这颗音内部**换档必须在文本谱上印出来（v1.266.0）。
+        // 取证来自 long_tie.mid --pickup 1：旋律轨一颗持续两小节的长音里，
+        // Bdim / F / C 三个换和弦只有文本谱丢了（XML/HTML 按 tick 写出），
+        // 小标题却声明 5 个不同和弦，读者只数得到 4 个。
+        // 老版的 emitHeld 只画 '-'，switchToBar 又只在小节起点查一次 chordByBar，
+        // 小节中段（第 3 拍）的换档没有落点；休止里换和弦已有 upper_bound 切分，
+        // 这里要求长音走同一口径。
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.timeSig.numerator = 4;
+        d.timeSig.denomPow = 2;
+        d.tempoChanges.push_back({0, 120.0});
+        d.pickupTicks = 480;                 // 弱起把小节线挪开，换和弦落进长音中段
+        d.trackNames[0] = "Melody";
+        d.trackNames[1] = "Piano";
+        NoteEvent n;
+        n.velocity = 96;
+        n.durationSeconds = 0.5;
+        // 旋律轨：前 4 拍单音保证被挑成旋律轨，随后一颗长音横跨第 3~5 小节
+        for (int i = 0; i < 4; i++) {
+            n.track = 0; n.channel = 0;
+            n.pitch = 72 + i * 3;
+            n.startTicks = i * 480;
+            n.durationTicks = 480;
+            n.startSeconds = n.startTicks / 960.0;
+            d.notes.push_back(n);
+        }
+        n.track = 0; n.channel = 0;
+        n.pitch = 72;
+        n.startTicks = 1920;
+        n.durationTicks = 3840;              // 到第 6 小节起，跨 3/4/5 三小节
+        n.startSeconds = 2.0;
+        n.durationSeconds = 4.0;
+        d.notes.push_back(n);
+        auto triad = [&](long tick, long dur, int root) {
+            const int iv[3] = {0, 4, 7};
+            for (int k = 0; k < 3; k++) {
+                NoteEvent m;
+                m.track = 1; m.channel = 1; m.velocity = 80;
+                m.pitch = root + iv[k];
+                m.startTicks = tick;
+                m.durationTicks = dur;
+                m.startSeconds = tick / 960.0;
+                m.durationSeconds = dur / 960.0;
+                d.notes.push_back(m);
+            }
+        };
+        triad(1920, 960, 60);   // 小节起：C
+        triad(2880, 960, 65);   // 小节中段（长音内部）：F
+        triad(3360, 960, 67);   // 小节起：G
+        triad(4320, 960, 62);   // 小节中段（长音内部）：D
+        triad(4800, 960, 70);   // 小节起：Bb
+        triad(5760, 480, 60);   // 收尾：C
+
+        const KeyEstimate kc{0, true};
+        const std::string jp = formatJianpu(d, kc);
+        const std::string mx = renderMusicXml(d, kc);
+        const std::string ht = renderHtml(d, kc, "t.mid");
+        auto textChordCount = [](const std::string& s) {
+            size_t cnt = 0;
+            for (size_t i = 0; i + 1 < s.size(); ++i) {
+                if (s[i] != '[') continue;
+                const size_t j = s.find(']', i + 1);
+                if (j == std::string::npos) break;
+                const std::string lab = s.substr(i + 1, j - i - 1);
+                if (!lab.empty() && lab[0] >= 'A' && lab[0] <= 'G') cnt++;
+                i = j;
+            }
+            return cnt;
+        };
+        const size_t nc = textChordCount(jp);
+        check(nc == (size_t)occurrences(mx, "<harmony>") &&
+              nc == (size_t)occurrences(ht, "class='chordx'"),
+              "长音内部换和弦三端同批：文本 " + std::to_string(nc) +
+              " / XML " + std::to_string(occurrences(mx, "<harmony>")) +
+              " / HTML " + std::to_string(occurrences(ht, "class='chordx'")) +
+              "（旧版文本少两个）: " + jp);
+        check(nc == 5 && jp.find("· 和弦: 4 个") != std::string::npos,
+              "五个和弦落点 / 四个不同和弦名，旧版文本谱只画四个落点: " + jp);
+    }
+
+    {
         // 网页宫音下拉与 CLI --gong 共用 keyFromGongTransposed：整八度不动
         // 宫音，非整八度连升降号侧一起平移（Gb +2 要得 Ab，不是 G#）。
         MidiData gd;
