@@ -289,6 +289,15 @@ jobs:
           python3 tests/check_artic_marks.py --self-test
           python3 tests/check_artic_marks.py
 
+      - name: 楔形记号三端对账（24 项自测 + 130 份素材）
+        # 记号家族最后一个没被逐份量过的：<wedge> / .wedge 此前只有
+        # check_xml_staff 的「起止同谱表」单端判据。这一条钉三端方向同批、
+        # 含楔形小节数对位、页眉「渐强 N · 渐弱 M」== 实印数，
+        # --no-dynamics 清零 + pickup/transpose/track 三路仍同批。
+        run: |
+          python3 tests/check_wedge_marks.py --self-test
+          python3 tests/check_wedge_marks.py
+
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个
         # <voice> 的 <text> 序列（两边分块方式不同，按行对齐）；② 两边字数

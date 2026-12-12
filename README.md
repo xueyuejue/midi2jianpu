@@ -972,8 +972,8 @@ python tests/check_chord_marks.py --self-test           # 25 项和弦记号三�
 python tests/check_chord_marks.py                       # 全部 130 份素材 + edge/ 3 份：文本谱 [X] / MusicXML <harmony> / HTML .chordx 三端同批 + 逐小节对位 + 词表闭合 + 声明与实印 + --transpose 与 --pickup 两路
 python tests/check_artic_marks.py --self-test           # 27 项演奏法记号三端对账自测
 python tests/check_artic_marks.py                       # 全部 130 份素材 + edge/ 3 份：文本谱 ▼/·/>/↗/↘/tr / MusicXML <articulations>/<ornaments>/<slide> / HTML .artic 三端同批 + 逐小节对位 + 声明与实印 + --pickup/--transpose/--no-dynamics 三路
-python tests/check_artic_marks.py --self-test           # 27 项演奏法记号三端对账自测
-python tests/check_artic_marks.py                       # 全部 130 份素材 + edge/ 3 份：文本谱 ▼/·/>/↗/↘/tr / MusicXML <articulations>/<ornaments>/<slide> / HTML .artic 三端同批 + 逐小节对位 + 声明与实印 + --pickup/--transpose/--no-dynamics 三路
+python tests/check_wedge_marks.py --self-test          # 24 项渐强渐弱楔形三端对账自测
+python tests/check_wedge_marks.py                      # 全部 130 份素材 + edge/ 3 份：文本谱 [cresc.]/[dim.] / MusicXML <wedge> / HTML .wedge 三端方向同批 + 含楔形小节数 + 声明与实印 + --no-dynamics 清零 + --pickup/--transpose/--track 三路
 python tests/check_lyric_sync.py --self-test          # 13 项三端歌词守卫自测
 python tests/check_lyric_sync.py                      # 和弦列 / 同音相接 / 同轨复调 / 倚音与合法 pitch 0 的 14 组素材：逐行 HTML 歌词 == MusicXML <text>，且命令行「挂上 N 字」== 谱面字数
 node tests/check_html_copy.mjs                        # 11 项网页复制反馈：成功才说「已复制」，失败与连点都不谎报
