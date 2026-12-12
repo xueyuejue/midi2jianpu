@@ -119,6 +119,17 @@ MIN_PLAYER_NOTES = 2800
 # 既不许凭空多、也不许少）。下限按实测定。
 MIN_BEND_PIECES = 32
 MIN_BEND_NOTES = 900
+# 深侧调号那一趟（v1.264.0）：生成器默认只在 fifths ∈ [-3,+3] 上写调号 meta
+# （`SHALLOW` 一侧 14 种），深侧（±4..±7）从来没进过任何随机判据——固定素材
+# 里虽有这些调，但那是 16 份取样、固定谱面，没有「调号 × 拍号 × 三连音 ×
+# 弱起 × 抖动」的交叉。这一趟**按 8 个 sf 值轮转**（不靠随机抽签：40 份里
+# 漏一个的概率约 3.7%，偶发红会把「覆盖到了」讲成运气），下限钉在 8 种上；
+# 份数下限按实测留余量（40 份 → 8 种各 5 份）。深侧 8 个大调名里 -7 要 Cb、
+# +7 要 C#，调名表没有 Cb 字形（v1.261 折到 +5 = B），所以这一趟同时守着
+# 「折回之后页眉的 1=X、<fifths>、根音名仍是同一个调」（#70 / #73）。
+KEY_DEEP = (-7, -6, -5, -4, 4, 5, 6, 7)
+MIN_DEEP_PIECES = 32
+MIN_DEEP_FIFTHS = 8
 
 # 试听时值那一列（v1.250.0）：120 份里带倚音的份不核（谱面画在主音上、试听按
 # 自己的音头，两条口径不同），实测 115 份 / 4254 颗。下限挡住「一份都没核也通过」。
@@ -177,12 +188,17 @@ def key_meta(sharps, minor):
     return MF.meta(0x59, bytes([sharps & 0xFF, 1 if minor else 0]))
 
 
-def build_piece(rng, div, jitter=0, poly=False, bend=False):
+def build_piece(rng, div, jitter=0, poly=False, bend=False,
+                fifths_range=(-3, 3), fifths_fixed=None):
     """生成一份随机小曲，返回 (SMF 字节, 统计字典)。
 
     统计字典记的是**生成侧**的事实（小节数 / 三连音组数 / 拍号种类 / division），
     与 CLI 输出侧的「共提取 N 个音符」分开计——两者不是同一件事，混在一个
     计数器里归因就会错（#18）。
+
+    `fifths_range` 是调号的取值范围（默认 -3..+3，即 14 种「浅侧」调号 × 大/小调）。
+    `fifths_fixed` 给定时直接用该值、不消耗随机数——深侧调号那一趟按 8 个 sf
+    值轮转，就是为了让「覆盖到几种」是算出来的，不是抽出来的。
     """
     whole = 4 * div
     grid = durs(div)
@@ -203,7 +219,9 @@ def build_piece(rng, div, jitter=0, poly=False, bend=False):
                                         333333]).to_bytes(3, "big")))
     num, den = sections[0][0], sections[0][1]
     t0.add(0, MF.meta(0x58, bytes([num, den.bit_length() - 1, 24, 8])))
-    t0.add(0, key_meta(rng.randint(-3, 3), rng.random() < 0.5))
+    sf = rng.randint(*fifths_range) if fifths_fixed is None else fifths_fixed
+    sf_minor = rng.random() < 0.5
+    t0.add(0, key_meta(sf, sf_minor))
     for num, den, _bars, start in sections[1:]:
         t0.add(start, MF.meta(0x58, bytes([num, den.bit_length() - 1, 24, 8])))
         if rng.random() < 0.5:
@@ -211,7 +229,8 @@ def build_piece(rng, div, jitter=0, poly=False, bend=False):
                 [500000, 600000, 750000, 428571]).to_bytes(3, "big")))
 
     stats = {"bars": 0, "triplets": 0, "meters": set(), "notes_made": 0,
-             "crossbar": 0, "poly_bass": 0, "bends": 0}
+             "crossbar": 0, "poly_bass": 0, "bends": 0,
+             "fifths": {(sf, sf_minor)}}
     t1 = MF.Track()
     t1.add(0, MF.meta(0x03, b"Lead"))
     t1.program(0, rng.choice([0, 40, 73, 19]), 0)
@@ -589,7 +608,7 @@ def new_stats():
             "bend_pieces": 0, "bend_notes": 0, "bends_made": 0,
             "timing_pieces": 0, "timing_notes": 0, "timing_grace": 0,
             "divisions": set(), "meters": set(), "html_tracks": 0,
-            "hole_places": 0,
+            "hole_places": 0, "deep_pieces": 0, "deep_fifths": set(),
             "meter_cmp": 0, "meter_candidates": 0, "xml_tracks": 0}
 
 
@@ -656,6 +675,12 @@ def coverage_errors(stats):
                    % (stats.get("bend_notes", 0), MIN_BEND_NOTES))
     if stats.get("bends_made", 0) <= 0:
         out.append("这一趟一颗 0xE0 都没造出来：样本里没有弯音，判据在空转")
+    if stats.get("deep_pieces", 0) < MIN_DEEP_PIECES:
+        out.append("深侧调号只核过 %d 份（下限 %d）：±4..±7 这一轴本次未覆盖"
+                   % (stats.get("deep_pieces", 0), MIN_DEEP_PIECES))
+    if len(stats.get("deep_fifths", ())) < MIN_DEEP_FIFTHS:
+        out.append("深侧调号只造出 %d 种（下限 %d）：有 sf 值没进样本"
+                   % (len(stats.get("deep_fifths", ())), MIN_DEEP_FIFTHS))
     if stats.get("timing_pieces", 0) < MIN_TIMING_PIECES:
         out.append("试听时值只核过 %d 份（下限 %d）：起点 / 时值这一列本次未覆盖"
                    % (stats.get("timing_pieces", 0), MIN_TIMING_PIECES))
@@ -686,7 +711,7 @@ def render_player_html(exe, mid, opts):
 
 
 def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
-          poly=False, bend=False):
+          poly=False, bend=False, fifths_range=(-3, 3), deep=False):
     """跑若干份随机小曲，返回 (违规列表, 统计, 保留目录或 None)。
 
     `known` 是「已知边界」的 (seed, 份内序号) 集合：命中的那一份仍然进违规
@@ -705,14 +730,20 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
             div = 480 if rng.random() < 0.75 else rng.choice(
                 [96, 192, 240, 384, 960, 1024])
             # 半数素材加人性化抖动：只晚到 0~15 tick（真实演奏的提前量）。
+            # 深侧调号那一趟按 8 个 sf 值轮转：覆盖到几种由 k 算出来，不靠抽签。
+            fixed = KEY_DEEP[k % len(KEY_DEEP)] if deep else None
             data, gen = build_piece(rng, div,
                                     jitter=15 if rng.random() < 0.5 else 0,
-                                    poly=poly, bend=bend)
+                                    poly=poly, bend=bend,
+                                    fifths_range=fifths_range,
+                                    fifths_fixed=fixed)
             # 弯音那一趟固定用默认选项：`--transpose` 会把音高整体平移，而源侧
             # 的弯音模型（`bend_pitches`）算的是「原调 + 弯音修正」，两者叠在
             # 一起时先平移还是先修正由产品内部的先后决定——那是另一条轴，不该
             # 混进「弯音修正对不对」这条判据里（#18：一计数器一成因）。
-            opts = [] if bend else random_opts(rng)
+            # 弯音 / 深侧调号两趟都固定默认选项：`--transpose` 会把调号整体平移，
+            # 混进来就分不清红的是「调号」还是「移调」（#18 一计数器一成因）。
+            opts = [] if (bend or deep) else random_opts(rng)
             stats["divisions"].add(div)
             stats["bars"] += gen["bars"]
             stats["triplets"] += gen["triplets"]
@@ -725,6 +756,9 @@ def audit(exe, count=None, seed=None, keep=False, stats=None, known=(),
             if bend:
                 stats["bend_pieces"] += 1
             stats["meters"] |= gen["meters"]
+            if deep:
+                stats["deep_pieces"] += 1
+                stats["deep_fifths"] |= gen["fifths"]
             stats["option_args"] += len(opts)
             if opts:
                 stats["pieces_with_opts"] += 1
@@ -865,6 +899,28 @@ def self_test():
     ck(poly_bass >= 20,
        "poly=True 时 20 份里必须真造出同轨叠音，实测 %d 颗" % poly_bass)
 
+    # 深侧调号那一趟（v1.264.0）：清单定义 / 轮转覆盖 / 默认一侧不许被悄悄扩。
+    # 第四条是防空转的：把默认范围改成 -7..+7 会让主趟 120 份的产物全变，
+    # 已知边界登记册（按 seed+序号认具体字节）当场失效，而且「深侧」这个
+    # 判据会变成「顺带抽到就覆盖」，回到没判据的状态（#32）。
+    ck(len(set(KEY_DEEP)) == 8 and all(abs(f) >= 4 for f in KEY_DEEP),
+       "深侧调号清单必须是 8 个 |sf|>=4 的值：%r" % (KEY_DEEP,))
+    seen = set()
+    for k in range(len(KEY_DEEP) * 3):
+        _, g = build_piece(random.Random(k), 480,
+                           fifths_fixed=KEY_DEEP[k % len(KEY_DEEP)])
+        seen |= {f for f, _m in g["fifths"]}
+    ck(seen == set(KEY_DEEP), "深侧轮转必须每个 sf 都造到：%r" % (seen,))
+    _, gfix = build_piece(random.Random(3), 480, fifths_fixed=-5)
+    ck({f for f, _m in gfix["fifths"]} == {-5},
+       "fifths_fixed 必须真的压住随机取值：%r" % (gfix["fifths"],))
+    shallow = set()
+    for k in range(20):
+        shallow |= {f for f, _m in
+                    build_piece(random.Random(100 + k), 480)[1]["fifths"]}
+    ck(all(-3 <= f <= 3 for f in shallow) and len(shallow) >= 5,
+       "默认路径仍是 -3..+3（主趟产物必须逐字节不变），实测 %r" % (shallow,))
+
     # 3) 报告判据：缺行 / 有 FAIL / 非零 rc 都必须报错
     good = "x.mid: 输出自检通过：1 个 part × 2 小节\nx.mid: 文本谱核对 1 行 / 2 小节"
     ck(report_errors(0, good) == [], "完整报告 + rc=0 应无错：%r"
@@ -900,6 +956,8 @@ def self_test():
                 player_pieces=MIN_PLAYER_PIECES, player_notes=MIN_PLAYER_NOTES,
                 bend_pieces=MIN_BEND_PIECES, bend_notes=MIN_BEND_NOTES,
                 bends_made=MIN_BEND_PIECES,
+                deep_pieces=MIN_DEEP_PIECES,
+                deep_fifths={(f, False) for f in KEY_DEEP},
                 timing_pieces=MIN_TIMING_PIECES, timing_notes=MIN_TIMING_NOTES,
                 pitch_transposed=MIN_PITCH_TRANSPOSED,
                 html_tracks=10, divisions={480, 960}, meters={(4, 4)})
@@ -910,11 +968,16 @@ def self_test():
                 "poly_bass", "pitch_pieces", "pitch_notes",
                 "text_pieces", "text_notes", "pitch_transposed",
                 "player_pieces", "player_notes",
-                "bend_pieces", "bend_notes", "bends_made",
+                "bend_pieces", "bend_notes", "bends_made", "deep_pieces",
                 "timing_pieces", "timing_notes"):
         broke = dict(full)
         broke[key] = 0
         ck(len(coverage_errors(broke)) >= 1, "%s=0 必须报未核" % key)
+    # deep_fifths 是集合，不是计数：掉到 7 种就要报（「8 个 sf 值有一个没进样本」）
+    few = dict(full)
+    few["deep_fifths"] = {(f, False) for f in KEY_DEEP[:7]}
+    ck(any("深侧调号只造出 7 种" in e for e in coverage_errors(few)),
+       "深侧调号少一种必须报：%r" % (coverage_errors(few),))
     # 空统计必须把**每一条**判据都报出来，所以这里数的是确切条数而不是
     # 「六条以上」：v1.247 给这道守卫加了文本谱音高的两条下限，原来那句
     # 「六条以上」照旧成立、`full` 里却没补这两项，于是「覆盖齐全时不许
@@ -929,7 +992,8 @@ def self_test():
     # 20 → 23；三条都是「这一轴本次未覆盖」的不同说法，缺一条就等于默认
     # 「弯音那趟没跑也算通过」。
     # v1.250.0 又加了试听时值的两条（份数 / 颗数），23 → 25。
-    EMPTY_ERR_ITEMS = 25
+    # v1.264.0 又加深侧调号的两条（份数 / 造出几种 sf），25 → 27。
+    EMPTY_ERR_ITEMS = 27
     ck(len(coverage_errors(new_stats())) == EMPTY_ERR_ITEMS,
        "空统计必须把 %d 条判据全部报出来，实报 %d 条：%r"
        % (EMPTY_ERR_ITEMS, len(coverage_errors(new_stats())),
@@ -1170,6 +1234,14 @@ def main():
     bend_bad, _, _ = audit(exe, count, seed, False, stats, (), bend=True)
     for line in bend_bad:
         print("[FAIL] " + line)
+
+    # 第四趟（v1.264.0）：深侧调号（±4..±7）。生成器默认只在 -3..+3 上写调号
+    # meta，深侧从来没进过随机判据；这一趟固定默认选项、按 8 个 sf 值轮转，
+    # 判据与主趟完全相同（三端 + --verify），变化的只有「调号落在哪一侧」——
+    # 所以红的是调号这一轴，不是选项或节奏（#18）。
+    deep_bad, _, _ = audit(exe, count, seed, False, stats, (), deep=True)
+    for line in deep_bad:
+        print("[FAIL] " + line)
     if keep_dir:
         print("失败/保留样本目录：" + keep_dir)
 
@@ -1192,9 +1264,10 @@ def main():
         print("[FAIL] 报告侧只核到 %d 处「印不出来的空档」（下限 %d）——三条"
               "提示的形状可能变了，空桶判据在空样本上「通过」说明不了任何事"
               % (stats.get("hole_places", 0), MIN_HOLE_PLACES))
-    if bad or poly_bad or bend_bad or kb or hole_low:
+    if bad or poly_bad or bend_bad or deep_bad or kb or hole_low:
         print("随机小曲自检失败：%d 份（核过 %d 份 / %d 个音符）"
-              % (len(bad) + len(poly_bad) + len(bend_bad) + len(kb),
+              % (len(bad) + len(poly_bad) + len(bend_bad) + len(deep_bad)
+                 + len(kb),
                  stats["pieces"], stats["notes"]))
         return 1
     if cov:
@@ -1206,8 +1279,8 @@ def main():
           "%d 种拍号 / 音高对账 %d 份 %d 颗（其中 %d 份带移调、%d 颗越界剔除）/ "
           "文本谱音高 %d 份 %d 颗 / 试听音高 %d 份 %d 颗 / "
           "试听时值 %d 份 %d 颗（%d 份带倚音未核）/ "
-          "弯音 %d 份 %d 颗（挂了 %d 条 0xE0）/ 报告分桶：空档 %d 处、"
-          "approxGrid 0 处、归不了因 0 处"
+          "弯音 %d 份 %d 颗（挂了 %d 条 0xE0）/ 深侧调号 %d 份 %d 种（%s）/ "
+          "报告分桶：空档 %d 处、approxGrid 0 处、归不了因 0 处"
           % (stats["pieces"], stats["notes"], stats["bars_checked"],
              stats["meter_cmp"], stats["triplets"], stats["crossbar"],
              stats["poly_bass"], stats["poly_pieces"], stats["bars"],
@@ -1218,6 +1291,9 @@ def main():
              stats["player_pieces"], stats["player_notes"],
              stats["timing_pieces"], stats["timing_notes"], stats["timing_grace"],
              stats["bend_pieces"], stats["bend_notes"], stats["bends_made"],
+             stats["deep_pieces"], len({f for f, _m in stats["deep_fifths"]}),
+             ",".join("%+d" % f for f in sorted({f for f, _m in
+                                                 stats["deep_fifths"]})),
              stats.get("hole_places", 0)))
     if KNOWN_BAD:
         print("已知边界登记：%d 处（seed %d 的 %d 份里）——判据是双向的，"
