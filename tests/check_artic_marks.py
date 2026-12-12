@@ -404,6 +404,11 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         sys.exit(self_test())
     exe = EXE
+    if not os.path.exists(exe):
+        # CI 在 Ubuntu 上由 CMake 产出无扩展名的 build/midi2jianpu；
+        # 与 check_chord_marks / check_dyn_marks 同一套回退，别让判据
+        # 在跨平台时把自己的「找不到 CLI」报成产品回归（rc=2）。
+        exe = os.path.join(ROOT, "build", "midi2jianpu")
     only = None
     if "--exe" in sys.argv:
         exe = os.path.abspath(sys.argv[sys.argv.index("--exe") + 1])
