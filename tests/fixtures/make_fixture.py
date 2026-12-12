@@ -2935,6 +2935,70 @@ def build_dyn_step() -> bytes:
     return bytes(header + t0.render() + t1.render())
 
 
+def build_dyn_inside(division: int = DIV, mark_offset: int = 0) -> bytes:
+    """休止 / 长音**内部**的换力度档（v1.268.0 回归闸门）。
+
+    `dyn_step` 守的是「小节中途换档落在音头上」：那些换档都有音头可挂，
+    文本谱在主循环里按 tick 补印即可。这份素材守的是另外两条支路——
+    换档落点**没有音头**：
+
+        第 2 小节  Vocal(ch0) 整小节休止，第 3 拍 ff→mp
+        第 4 小节  Piano(ch1) 一颗 8 拍长音（跨第 3~4 小节）的内部，第 3 拍 ff→p
+
+    旧实现里 `emitRestUntil()` 只按和弦 tick 切休止、`emitHeld()` 只画 `-`，
+    力度换档于是被推迟到下一个音头：Vocal 的 mp 从第 2 小节跑到第 3 小节
+    开头（整整晚一行），Piano 的 p 更因为后面没有音头而**整条消失**，
+    页眉却照样声明「力度 4」。MusicXML 用 `<offset>`、HTML 用 `.dynx`
+    都标在原小节——同一份谱三端不同批，靠「记号总数」这一把尺子看不出来
+    （Vocal 那条总数还是对的），只有逐小节对位才抓得到。
+
+    两条换档刻意分在不同通道：同一通道连续两次同向跳变会被渐变检测
+    认成一条楔形，两个档位就都被「中间档位由楔形表达」吞掉。
+
+    **不落盘**：`tests/check_dyn_marks.py` 在内存里调这个构造函数、写到临时
+    目录再核，所以 `tests/fixtures` 的素材份数不变（这份形状只服务一条判据，
+    不值得动到 README / BUILD / ci.yml 里 60 多处「N 份素材」与几处派生计数）。
+
+    `division` 可换成非 24 倍数的奇数（判据另跑一份 425）：那样 1/8 拍网格
+    不是整 tick，切点两侧凑不出「都能精确记出来」的时值，记号只能退到这一
+    段的开头印。再让 `mark_offset` 偏离拍点 20 tick，切出来的两段就都是
+    「差一点点」的时值——直接按原 tick 切，两段各自向最近档上取整，
+    这一小节会印成 4 拍多一点（产品自判「拍数不守恒」）。退路必须同时
+    保住两件事：记号不被吞、这一小节不被印超拍。
+    """
+    bar = division * 4
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))   # 500000us -> 120BPM
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))        # 4/4
+    t0.add(0, meta(0x59, bytes([0, 0])))               # C 大调
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Vocal"))
+    t1.program(0, 0, 0)
+    t1.cc(0, 11, 100, 0)                               # ff（第 1 小节头）
+    for i, pitch in enumerate((60, 62, 64, 65)):
+        t1.note(0, pitch, 96, i * division, division)  # 第 1 小节四个四分音符
+    # mark_offset=0 时换档落在第 3 拍（记号的常规位置）；非 0 时改落到
+    # 「小节头过 mark_offset 个 tick」——那是切出来最短的那一段（20 tick），
+    # 直接按原 tick 切就会把它折算成 1/32 拍印出去，这一小节被撑爆。
+    m1 = bar + (mark_offset if mark_offset else 2 * division)
+    m2 = 3 * bar + (mark_offset if mark_offset else 2 * division)
+    t1.cc(0, 11, 60, m1)                               # mp：第 2 小节（整小节休止）
+    for i, pitch in enumerate((67, 69, 71, 72)):
+        t1.note(0, pitch, 96, 2 * bar + i * division, division)  # 第 3 小节
+
+    t2 = Track()
+    t2.add(0, meta(0x03, b"Piano"))
+    t2.program(1, 0, 0)
+    t2.cc(1, 11, 100, 0)                               # ff（第 1 小节头，先落在休止行上）
+    t2.note(1, 48, 80, 2 * bar, 2 * bar)               # 第 3~4 小节一颗 8 拍长音
+    t2.cc(1, 11, 40, m2)                               # p：长音内部第 4 小节
+
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, 3, division)
+    return bytes(header + t0.render() + t1.render() + t2.render())
+
+
 def build_beam_levels() -> bytes:
     """v1.66.0：连梁压力样本，让 CI 在真实素材上覆盖二级梁与复拍子。
 

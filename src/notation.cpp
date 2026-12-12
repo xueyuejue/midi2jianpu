@@ -1816,6 +1816,44 @@ static long emitDurationTokens(std::ostringstream& os, const std::string& head,
     return left;
 }
 
+// ---- 记号切点（延长线 / 休止里换档） ----
+
+// 力度换档、换和弦要「印在它生效的那一栏」，就得把延长线或整段休止按记号的
+// tick 切开。但切开以后每一段都要各自折算成谱面时值，而**两段取整之和未必
+// 等于整段**：切在记号的原 tick 上，前段可能只剩十几个 tick（`.047 拍`），
+// 折算时被吸到最近的 1/32 拍（`0%%`），凭空多印 0.078 拍；后段再按「填满
+// 小节」折算，这一小节就印成 4.125 拍，`--verify` 直接报「拍数不守恒」。
+// 这是 v1.268.0 加切分时在突变趟（`dyn_step.mid` flip_bit 那一例，division
+// 480、记号落在非网格 tick 上）撞出来的：产品自己判自己「缺陷」。
+//
+// 所以切点必须落在「两段各自都正好是一档时值」的位置：前后两段的 tick 数
+// 都满足 `nearestNotatableTicks(p) == p`。这个判据比 `canNotateExactly()`
+// 更严——后者允许「拆成两三段拼起来正好」，而 `emitDurationTokens()` 在
+// 休止符上并不总是拆（`smallOver` 容差内它按最近档上取整），两边尺子不一
+// 样就会重演同一个超拍。宁可切得保守：找不到合格切点就返回 0，由调用方
+// 退回「整段不切、记号印在这一段开头」——位置误差不超过一段，但始终落在
+// 同一小节里（本函数只在小节内用），时值流一个 tick 都不动，下游的空档
+// 模型也就不必跟着改。
+static long pickMarkCut(long t, long end, long markTick, int division) {
+    if (division <= 0 || markTick <= t || markTick >= end) return 0;
+    const long unit = std::max<long>(1, division / 8);
+    const long k = (markTick - t) / unit;          // 向下取整的网格点
+    const long cand[2] = {t + k * unit, t + (k + 1) * unit};
+    long best = 0;
+    long bestDist = -1;
+    for (int i = 0; i < 2; i++) {
+        const long T = cand[i];
+        if (T <= t || T >= end) continue;
+        const long dist = std::abs(T - markTick);
+        if (bestDist >= 0 && dist >= bestDist) continue;  // 另一个更近且合格
+        if (nearestNotatableTicks(T - t, division) != T - t) continue;
+        if (nearestNotatableTicks(end - T, division) != end - T) continue;
+        best = T;
+        bestDist = dist;
+    }
+    return best;
+}
+
 // ---- 调性 map（中途转调） ----
 
 std::vector<KeySigPoint> keyChangesOf(const MidiData& data) {
@@ -2049,14 +2087,61 @@ static std::string formatTrack(
         // 小节内更晚会由下面的 dynamicStepsInside 接着往后补。
         lastDynTick = atTick;
     };
-    // 跨小节时，后段用延长线续写：整拍输出 "-"，不足一拍带时值后缀
+    // 跨小节时，后段用延长线续写：整拍输出 "-"，不足一拍带时值后缀。
+    // 力度换档可能落在这颗长音的**内部**（第 3 拍 ff→p 之类）：旧实现只画
+    // `-`，换档被推迟到下一个音头——跨过小节线就整条挪到下一行，后面没有
+    // 音头时干脆消失（v1.268.0）。这里按换档 tick 切开，记号落在它真正
+    // 生效的那一栏，与 emitRestUntil 的休止里换档同一口径。
     auto emitHeld = [&](long segTicks, long atTick, long barEndTick) {
         if (segTicks <= 0) return;
-        if (segTicks % data.division == 0) {
-            for (long k = 0; k < segTicks / data.division; ++k) os << "- ";
-        } else {
-            emitDurationTokens(os, "-", segTicks, atTick, barEndTick, data.division,
-                               "", false, atTick + segTicks == barEndTick);
+        long cur = atTick;
+        const long end = atTick + segTicks;
+        // 一段延长线（可能整小节、也可能是同小节的后半截）：
+        // 整拍输出 "-"，不足一拍带时值后缀。
+        auto emitSpan = [&](long a, long b) {
+            const long seg = b - a;
+            if (seg <= 0) return;
+            if (seg % data.division == 0) {
+                for (long k = 0; k < seg / data.division; ++k) os << "- ";
+            } else {
+                emitDurationTokens(os, "-", seg, a, barEndTick, data.division,
+                                   "", false, b == barEndTick);
+            }
+        };
+        while (cur < end) {
+            long markTick = -1;
+            std::string markText;
+            for (const auto& m : expr.dynamicStepsInside(cur, end, partChannel)) {
+                if (m.dynamic.empty() || m.dynamic == lastDyn) continue;
+                markTick = m.tick;
+                markText = m.dynamic;
+                break;
+            }
+            const long cut = (markTick >= 0)
+                                 ? pickMarkCut(cur, end, markTick, data.division) : 0;
+            if (markTick >= 0 && cut == 0) {
+                // 切点会印歪这一小节的拍数：这一段整段画完，记号印在段头。
+                os << "[" << markText << "] ";
+                lastDyn = markText;
+                lastDynTick = std::max(lastDynTick, cur);
+                emitSpan(cur, end);
+                break;
+            }
+            const long stop = (cut > cur) ? cut : end;
+            emitSpan(cur, stop);
+            if (markTick < 0 || stop >= end) {
+                // 没有记号要印；或记号正好落在段尾（这一栏画完才轮到它）
+                if (markTick >= 0) {
+                    os << "[" << markText << "] ";
+                    lastDyn = markText;
+                    lastDynTick = std::max(lastDynTick, stop);
+                }
+                break;
+            }
+            os << "[" << markText << "] ";
+            lastDyn = markText;
+            lastDynTick = std::max(lastDynTick, stop);
+            cur = stop;
         }
     };
 
@@ -2108,34 +2193,61 @@ static std::string formatTrack(
                 // 「和弦: N 个」按整张和弦表去数，把它算进去了，于是声明 3 个、
                 // 谱面只画出 2 个。这里按和弦 tick 把休止切开，让每个和弦都有
                 // 落点；切出来的每一小段仍按原来的档位规则折算是休止符。
-                if (chords) {
-                    for (;;) {
+                // 休止里换记号（v1.196.0 和弦 / v1.268.0 力度档）：整段休止里
+                // 没有任何音头，落在休止中间的记号会被整条吞掉，或者被推迟到
+                // 下一个音头——跨小节就整条落到下一行，而 MusicXML 用 <offset>、
+                // HTML 用 .dynx 都标在原小节。按记号 tick 把休止切开，切出来的
+                // 每一小段仍按原来的档位规则折算是休止符。
+                for (;;) {
+                    long cut = segEnd;
+                    if (chords) {
                         auto cit = chords->upper_bound(t);
-                        if (cit == chords->end() || cit->first >= segEnd) break;
-                        const long ct = cit->first;
-                        if (ct > t) {
-                            const long h = emitDurationTokens(os, "0", ct - t, t, barEnd,
-                                                              data.division, "", true, false);
-                            if (h > 0) { holeTicks = h; holeBar = bar; }
-                        }
-                        if (cit->second != lastChord) {
-                            os << "[" << cit->second << "] ";
-                            if (usedChords) usedChords->insert(cit->second);
-                            lastChord = cit->second;
-                        }
-                        lastChordTick = std::max(lastChordTick, ct);
-                        t = ct;
+                        if (cit != chords->end() && cit->first < cut) cut = cit->first;
                     }
+                    // 力度换档：切点交给 pickMarkCut——切出来的两段都得是精确
+                    // 可记的时值，否则这一小节会被两段各自吸附、印成 4.125 拍。
+                    // 找不到合格切点就整段不切，记号退到这一段开头印（v1.268.0）。
+                    std::string pendingDyn;
+                    for (const auto& m : expr.dynamicStepsInside(t, segEnd, partChannel)) {
+                        if (m.dynamic.empty() || m.dynamic == lastDyn) continue;
+                        const long c = pickMarkCut(t, segEnd, m.tick, data.division);
+                        if (c > t && c < cut) cut = c;
+                        else if (c == 0 && m.tick < cut) pendingDyn = m.dynamic;
+                        break;
+                    }
+                    if (!pendingDyn.empty()) {
+                        os << "[" << pendingDyn << "] ";
+                        lastDyn = pendingDyn;
+                    }
+                    if (cut > t) {
+                        // 这一段延伸到小节末 = 后面没有别的列，按最近档把小节
+                        // 填满只是观感上的事；否则上取整会把后面的音头整体
+                        // 推后一位。
+                        const bool fills = (cut == barEnd);
+                        const long h = emitDurationTokens(os, "0", cut - t, t, barEnd,
+                                                          data.division, "", true, fills);
+                        if (h > 0) { holeTicks = h; holeBar = bar; }
+                        t = cut;
+                    }
+                    if (t >= segEnd) break;             // 本小节画完了
+                    if (chords) {
+                        auto cit = chords->find(t);
+                        if (cit != chords->end()) {
+                            if (cit->second != lastChord) {
+                                os << "[" << cit->second << "] ";
+                                if (usedChords) usedChords->insert(cit->second);
+                                lastChord = cit->second;
+                            }
+                            lastChordTick = std::max(lastChordTick, t);
+                        }
+                    }
+                    const std::string d = expr.dynamicAt(t, partChannel);
+                    if (!d.empty() && d != lastDyn) {
+                        os << "[" << d << "] ";
+                        lastDyn = d;
+                    }
+                    lastDynTick = std::max(lastDynTick, t);
                 }
-                long seg = segEnd - t;
-                if (seg <= 0) break;                    // 防御：避免死循环
-                // 这一段延伸到小节末 = 后面没有别的列，按最近档把小节填满只是
-                // 观感上的事；否则上取整会把后面的音头整体推后一位。
-                const bool fills = (t + seg == barEnd);
-                const long h = emitDurationTokens(os, "0", seg, t, barEnd,
-                                                  data.division, "", true, fills);
-                if (h > 0) { holeTicks = h; holeBar = bar; }
-                t += seg;
             }
         };
 

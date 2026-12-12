@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2300 项）
+      - name: 单元测试（2308 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -252,7 +252,7 @@ jobs:
           python3 tests/check_key_spelling.py --self-test
           python3 tests/check_key_spelling.py
 
-      - name: 力度记号三端对账（31 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 力度记号三端对账（33 项自测 + 130 份素材 + edge/ 3 份）
         # 三端里只有力度记号从没被数过：歌词有 check_lyric_sync、音高有
         # check_pitch_truth、结构有 check_three_way，而 grep '<dynamics>' 在
         # tests/ 下一条都不命中（v1.265.0）。它偏偏是一条改过 bug 的路径——

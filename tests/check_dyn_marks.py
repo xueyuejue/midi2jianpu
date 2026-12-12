@@ -37,6 +37,17 @@
   F 单轨选择：`--track 0/1/2` 时三端仍须同批（页眉统计按选中的轨算，而三端
     铺轨方式各不相同，这条路上最容易分叉），并断言选择真会减记号——否则
     「部分输出」这一路的判据在空转。
+  G 没有音头的两条支路（v1.268.0）：换档落在**整小节休止**或**长音内部**时，
+    两条支路都不经过音头。130 份素材里的换档全落在音头上，这条路径于是从没
+    被核过——判据的取值域就是判据的强度（#74）。这里用
+    `make_fixture.build_dyn_inside()` 在内存里造一份（不落盘），要求四个档位
+    一个不少、且两处中间换档都在；`--no-dynamics` 也要把它清零。
+    旧实现在这里把休止里的换档推到下一小节开头、把长音里的换档整条丢掉。
+    同一形状再跑一份奇数 division（425）并把换档点挪到小节头过 20 tick：
+    切点凑不出「两段各自正好一档」时，记号只能退到这一段的开头印——那一版
+    「按原 tick 直切」会把 20 tick 的小段印成 1/32 拍，整小节印成 4.125 拍，
+    产品用 `--verify` 判自己「拍数不守恒」。随机突变趟先撞到过这个形状，
+    但随机样本不该是唯一的尺子，所以补一份确定性的、走 `--verify` 的。
 
 用法：
     python tests/check_dyn_marks.py [--exe PATH] [--fixture NAME]
@@ -56,6 +67,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 EDGE = os.path.join(ROOT, "tests", "fixtures", "edge")
 
+# 没有音头的那两条支路（休止内部 / 长音内部换档）在 130 份素材里没有形状，
+# 由构造器在内存里生成一份（不落盘：素材份数不动，派生计数也不用跟着改）。
+sys.path.insert(0, FIX)
+import make_fixture  # noqa: E402
+
 # 产品的力度档位名。手写一份：判据不许 include 被测代码的表，否则表写错了两边
 # 一起错（#27 同口径独立实现）。C 判据专门盯「产品多了一个本表不认识的档位」。
 DYN_LABELS = ("ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "sfz", "fp")
@@ -70,9 +86,9 @@ RE_HTML_BODY = re.compile(r"<body")
 RE_STAT_DYN = re.compile(r"力度 (\d+)")
 
 # 下限（都按实测值留出余量，各自能红）。
-MIN_PIECES = 128      # 实测 130（+ edge/ 里能出谱的）
-MIN_BARS = 26         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 31
-MIN_MARKS = 40        # 记号总数下界，实测见通过行
+MIN_PIECES = 133      # 实测 134（130 份素材 + edge/ 3 份里的 2 份 + 内存生成 2 份）
+MIN_BARS = 36         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 37
+MIN_MARKS = 54        # 记号总数下界，实测见通过行（55）
 MIN_DYNX = 1          # HTML 的 `dynx`（音符粒度换档）必须真出现过
 MIN_DYN_CLASS = 1     # HTML 的 `dyn`（小节起点记号）必须真出现过
 MIN_TRACK_CASES = 6   # --track 单轨选择下核到的例数下界（实测 7：轨道号不存在的不算）
@@ -303,6 +319,69 @@ def audit(exe, only=None):
                                      [n for _, n in xm] + hn))
             errs.extend(declare_errors(name, declared, len(tm)))
 
+        # G：没有音头的两条支路（v1.268.0）。换档落在整小节休止、或落在一颗
+        # 长音的内部时，两条绘制支路都不经过音头：旧实现把它们推到下一个音头
+        # （跨小节就整条挪到下一行），后面没有音头时干脆消失。
+        #
+        # 同一形状跑两个 division：
+        #   480  1/8 拍网格是整 tick，记号能切在它真正生效的那一栏；
+        #   425  奇数（1/8 拍 = 53.125 tick），切点两侧凑不出「都能精确记出来」
+        #        的时值，只能退到这一段的开头印。退路必须同时保住「记号不被吞」
+        #        与「这一小节不被印超拍」——第一版切分在这条路上把一小节印成
+        #        4.125 拍，产品自己报「拍数不守恒」（突变趟 seed 0x5EED 的
+        #        `dyn_step.mid` flip_bit 那一例先撞出来的，随机样本不该是唯一
+        #        的尺子），所以这里补一份确定性的形状，并要求 `--verify` 通过。
+        for division, offset, extra, label in (
+                (480, 0, (), "dyn_inside（内存生成：休止/长音内部换档）"),
+                (425, 20, ("--verify",),
+                 "dyn_inside_odd（内存生成：切点落在非网格 tick 上）")):
+            synth = os.path.join(td, "dyn_inside%d.mid" % division)
+            try:
+                with open(synth, "wb") as f:
+                    f.write(make_fixture.build_dyn_inside(division, offset))
+            except Exception as exc:  # 生成器坏了不许静默跳过（否则判据空转）
+                errs.append("内存素材 dyn_inside%d 构造失败：%r" % (division, exc))
+                continue
+            r, p, h, x = run(exe, synth, td, extra)
+            if r.returncode != 0:
+                errs.append("%s：退出码 %d（这份素材必须能出谱、拍数必须守恒；"
+                            "rc=5 就是产品自己判自己「谱面写错」）"
+                            % (label, r.returncode))
+            else:
+                st["pieces"] += 1
+                ts, xs, hs = read(p), read(x), read(h)
+                tb, tm = text_marks_text(ts)
+                xb, xm = xml_marks_text(xs)
+                hn, n_dyn, n_dynx = html_marks_text(hs)
+                st["bars_cmp"] += len(set(tb) | set(xb))
+                st["marks"] += len(tm)
+                st["html_dyn"] += n_dyn
+                st["html_dynx"] += n_dynx
+                declared = text_header_dyn(ts)
+                if declared is not None:
+                    st["events"] += declared
+                errs.extend(mark_errors(label, tb, tm, xb, xm, hn))
+                errs.extend(vocab_errors(label, [n for _, n in tm] +
+                                         [n for _, n in xm] + hn))
+                errs.extend(declare_errors(label, declared, len(tm)))
+                # 形状本身必须真到位：两处中间换档（ff 之外的两档）都得印出来。
+                # 少一处就说明「没有音头」这条支路根本没被走到，判据在空转
+                # （#28 零样本不是通过）。
+                inner = [n for _, n in tm if n != "ff"]
+                if len(tm) != 4 or len(inner) != 2:
+                    errs.append("%s：应印 4 个档位、其中 2 个是中间换档，实际 %s"
+                                % (label, dict(Counter(n for _, n in tm))))
+                # 本形状自己的负向：--no-dynamics 也必须清零
+                r2, p2, h2, x2 = run(exe, synth, td, ["--no-dynamics"])
+                if r2.returncode == 0:
+                    st["neg_cases"] += 1
+                    left = (len(text_marks_text(read(p2))[1]) +
+                            len(xml_marks_text(read(x2))[1]) +
+                            len(html_marks_text(read(h2))[0]))
+                    if left:
+                        errs.append("%s [--no-dynamics]：还剩 %d 个记号"
+                                    % (label, left))
+
         # E：关得掉 —— 至少两份真带记号的素材上，三端必须清零
         for name in neg_from[:2]:
             mid = os.path.join(FIX, name)
@@ -478,6 +557,18 @@ def self_test():
         broke = dict(full)
         broke[key] = 0
         ck(coverage_errors(broke) != [], "%s=0 必须报未核" % key)
+
+    # G：内存构造器必须真能造出素材（造不出来时 G 会静默空转）
+    blob = make_fixture.build_dyn_inside()
+    ck(len(blob) > 100 and blob[:4] == b"MThd",
+       "内存素材构造器产出了合法 SMF 头（%d 字节）" % len(blob))
+    # 奇数 division 那一份也要真造得出来：它守的是「切点不合格 → 退到段头
+    # 印」，构造器认了 division 参数却没生效的话，两份素材会一模一样，这条
+    # 判据就退化成重复核同一份（#70 同数≠同义）。
+    blob_odd = make_fixture.build_dyn_inside(425)
+    ck(len(blob_odd) > 100 and blob_odd[:4] == b"MThd" and blob_odd != blob,
+       "奇数 division（425）的构造器另造出一份不同素材（%d 字节）"
+       % len(blob_odd))
 
     # F：单轨选择下「一例都没减记号」= 选择没生效，必须报
     broke = dict(full)

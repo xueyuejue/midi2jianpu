@@ -1329,6 +1329,95 @@ int main() {
     }
 
     {
+        // 休止 / 长音内部的换力度档要在它真正生效的那一栏有落点（v1.268.0）。
+        // 旧实现：emitRestUntil() 只按和弦 tick 切休止、emitHeld() 只画 `-`，
+        // 换档一律被推迟到下一个音头——跨小节就整条挪到下一行，后面没有
+        // 音头时干脆消失（页眉照样声明「力度 4」）。这里用两条没有音头的
+        // 支路各钉一次，并断言「只印一次」（没被补印成两处）。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Vocal";
+        d.trackNames[1] = "Piano";
+        NoteEvent n;
+        n.velocity = 96;
+        auto put = [&](int track, int ch, int pitch, long start, long dur) {
+            NoteEvent m = n;
+            m.track = track; m.channel = ch; m.pitch = pitch;
+            m.startTicks = start; m.durationTicks = dur; m.rawDurationTicks = dur;
+            m.startSeconds = start / 960.0; m.durationSeconds = dur / 960.0;
+            d.notes.push_back(m);
+        };
+        // 旋律轨：第 1 小节四个四分音符，第 2 小节整小节休止，第 3 小节再唱
+        for (int i = 0; i < 4; i++) put(0, 0, 60 + i, i * 480, 480);
+        for (int i = 0; i < 4; i++) put(0, 0, 67 + i, 2 * 1920 + i * 480, 480);
+        // 伴奏轨：第 3~4 小节一颗 8 拍长音（内部换档）
+        put(1, 1, 48, 2 * 1920, 2 * 1920);
+        // 两条换档分在不同通道：同一通道连续两次同向跳变会被渐变检测认成
+        // 一条楔形，两个档位就都被「中间档位由楔形表达」吞掉。
+        d.dynamics = {{0, 100, 0}, {1920 + 960, 60, 0},      // ff -> mf（第 2 小节第 3 拍，休止里）
+                      {0, 100, 1}, {3 * 1920 + 960, 40, 1}}; // ff -> mp（第 4 小节第 3 拍，长音内部）
+
+        const KeyEstimate kc{0, true};
+        const std::string jp = formatJianpu(d, kc);
+        check(jp.find("0 - [mf]") != std::string::npos,
+              "整小节休止里的换档印在休止中间那一栏，旧版挪到下一小节开头: "
+              + jp);
+        check(jp.find("- - [mp]") != std::string::npos,
+              "长音内部的换档印在延长线中间那一栏，旧版整条丢失: " + jp);
+        check(occurrences(jp, "[mf]") == 1 && occurrences(jp, "[mp]") == 1,
+              "两处换档各只印一次（旧版 [mf] 挪位、[mp] 消失）: " + jp);
+
+        // MusicXML / HTML 本来就按 tick 标在原小节，修复只动文本谱
+        const std::string mx = renderMusicXml(d, kc);
+        const std::string ht = renderHtml(d, kc, "t.mid");
+        check(occurrences(mx, "<dynamics>") == 4 && occurrences(mx, "<offset>960</offset>") == 2,
+              "MusicXML 四条力度各带自己的 <offset> 960: "
+              + std::to_string(occurrences(mx, "<offset>960</offset>")));
+        check(occurrences(ht, "class='dyn'") + occurrences(ht, "class='dynx") == 4,
+              "HTML 四条力度记号一个不少: "
+              + std::to_string(occurrences(ht, "class='dyn'")
+                               + occurrences(ht, "class='dynx")));
+    }
+
+    {
+        // 切点凑不出「两段各自正好一档」时，记号只能退到**这一段的开头**印
+        // （v1.268.0）。division 425 的 1/8 拍是 53.125 tick，换档点再挪到
+        // 小节头过 20 tick，前后两段都不是整档时值：按原 tick 直切，前段
+        // 20 tick 被印成 1/32 拍（`0%%`），两段各自向最近档上取整，这一小节
+        // 印成 4.125 拍，`--verify` 判自己「拍数不守恒」。退路要同时守住
+        // 「记号还在」与「拍数没被印歪」——后者正是这条支路最容易失守的。
+        MidiData d;
+        d.division = 425;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Vocal";
+        const long q = d.division;          // 一拍 425 tick，一小节 1700 tick
+        NoteEvent n;
+        n.velocity = 96;
+        auto put = [&](int pitch, long start, long dur) {
+            NoteEvent m = n;
+            m.track = 0; m.channel = 0; m.pitch = pitch;
+            m.startTicks = start; m.durationTicks = dur; m.rawDurationTicks = dur;
+            d.notes.push_back(m);
+        };
+        for (int i = 0; i < 4; i++) put(60 + i, i * q, q);            // 第 1 小节
+        for (int i = 0; i < 4; i++) put(67 + i, 2 * 4 * q + i * q, q); // 第 3 小节
+        // 换档落在第 2 小节（整小节休止）里、离小节头只剩 20 tick
+        d.dynamics = {{0, 100, 0}, {4 * q + 20, 60, 0}};
+
+        const std::string jp = formatJianpu(d, KeyEstimate{0, true});
+        check(jp.find("[mf] 0 - - -") != std::string::npos,
+              "切点不合格时记号退到这一段的开头，整小节仍是 4 拍: " + jp);
+        check(jp.find("%%") == std::string::npos,
+              "不许为了切一刀印出 1/32 碎列（那会把这一小节撑到 4.125 拍）: "
+              + jp);
+        check(occurrences(jp, "[mf]") == 1,
+              "退到段头也要只印一次: " + std::to_string(occurrences(jp, "[mf]")));
+    }
+
+    {
         // 网页宫音下拉与 CLI --gong 共用 keyFromGongTransposed：整八度不动
         // 宫音，非整八度连升降号侧一起平移（Gb +2 要得 Ab，不是 G#）。
         MidiData gd;
