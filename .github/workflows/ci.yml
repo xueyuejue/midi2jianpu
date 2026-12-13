@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2337 项）
+      - name: 单元测试（2342 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -317,6 +317,16 @@ jobs:
         run: |
           python3 tests/check_row_marks.py --self-test
           python3 tests/check_row_marks.py
+
+      - name: 速度记号三端对账（36 项自测 + 130 份素材）
+        # 速度是记号家族里最后一个没被逐份量过的：check_xml_tempo 只核开关表情。
+        # 分叉点在同小节内多次变速——midtempo.mid 第 1 小节 120→90→60，
+        # 旧版 HTML 每小节只留第一个记号，中途两次整条消失，而页眉链与
+        # MusicXML 都列全了。判据比三端记号序列 / 小节位置 / 声明==实印，
+        # 外加同小节三次变速的内存样本与三条选项路。
+        run: |
+          python3 tests/check_tempo_marks.py --self-test
+          python3 tests/check_tempo_marks.py
 
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个

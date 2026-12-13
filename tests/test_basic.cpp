@@ -15384,6 +15384,51 @@ int main() {
         }
     }
 
+    std::cout << "\n测试 同一小节内多次变速的 HTML 标记行 (v1.272.0)\n";
+    {
+        // MIDI 的 tempo map 允许同一小节里变几次速：产品自带素材 midtempo.mid
+        // 第 1 小节就是 120（tick 0）-> 90（tick 480）-> 60（tick 1440）。
+        // 页眉链列全 4 个记号、MusicXML 在 measure 1 写 3 个 <metronome>，
+        // 旧版 HTML 的 tempoAtBar 用 map<long,size_t> 每小节只留第一个，
+        // 于是标记行只印 ♩=120，90 / 60 整条消失，照 HTML 唱的人从头到尾 120。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.keySig = KeySignature{0, false, true};
+        d.tempoChanges = {{0, 120.0}, {480, 90.0}, {1440, 60.0}, {5760, 120.0}};
+        d.trackNames[0] = "Vocal";
+        d.channelProgram[0] = 54;
+        for (int i = 0; i < 16; i++) {
+            NoteEvent n;
+            n.track = 0; n.channel = 0; n.pitch = 60 + (i % 4); n.velocity = 90;
+            n.startTicks = (long)i * 480; n.durationTicks = 480;
+            n.rawDurationTicks = 480;
+            d.notes.push_back(n);
+        }
+        const KeyEstimate key{0, true};
+        const std::string html = renderHtml(d, key, "t.mid");
+        const std::string xml = renderMusicXml(d, key);
+        const std::string txt = formatJianpu(d, key);
+        auto count = [](const std::string& s, const std::string& sub) {
+            size_t n = 0, pos = 0;
+            while ((pos = s.find(sub, pos)) != std::string::npos) { ++n; pos += sub.size(); }
+            return n;
+        };
+
+        check(txt.find("♩=120 -> 90") != std::string::npos ||
+              txt.find("♩=120 → 90") != std::string::npos,
+              "文本谱页眉列出第 1 小节内的 120 -> 90");
+        check(count(txt, "(第1小节)") == 2,
+              "页眉把同小节两次变速都标了小节号");
+        check(count(xml, "<metronome>") == 4,
+              "MusicXML 第 1 小节 3 个 + 第 4 小节 1 个共 4 个速度记号");
+        check(count(html, "class='tempo'>") == 4,
+              "HTML 标记行印出 4 个速度记号（旧版只印 2 个，吞掉 90/60）");
+        check(html.find("class='tempo'>♩=90</span>") != std::string::npos &&
+              html.find("class='tempo'>♩=60</span>") != std::string::npos,
+              "HTML 第 1 小节内两个中途变速都印出来了");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

@@ -5192,5 +5192,42 @@ def build_row_marks() -> bytes:
             + t0.render() + t1.render() + t2.render())
 
 
+def build_bar_tempo() -> bytes:
+    """同一小节内三次变速的内存样本（v1.272.0）。
+
+    MIDI 的 tempo map 允许一小节内变几次速。第 1 小节（0~1920 tick）里
+    120（tick 0）→ 90（tick 480）→ 60（tick 1440），第 4 小节起回 120。
+    产品自带 midtempo.mid 就是这个形状，但守卫要能独立造、不依赖素材。
+    两条轨：Pad 柱式和弦（伴奏）、Vocal 每拍一音（旋律在第二条轨）。
+    """
+    def us(bpm):
+        return round(60_000_000 / bpm).to_bytes(3, "big")
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, us(120)))
+    t0.add(DIV, meta(0x51, us(90)))
+    t0.add(3 * DIV, meta(0x51, us(60)))
+    t0.add(12 * DIV, meta(0x51, us(120)))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Pad"))
+    t1.program(0, 0, 0)
+    for bar in range(4):
+        for p in (48, 52, 55):
+            t1.note(0, p, 70, bar * BAR, BAR)
+
+    t2 = Track()
+    t2.add(0, meta(0x03, b"Vocal"))
+    t2.program(1, 54, 0)
+    for i in range(16):
+        t2.note(1, 62 + (i % 4), 90, i * DIV, DIV)
+
+    return (b"MThd" + struct.pack(">IHHH", 6, 1, 3, DIV)
+            + t0.render() + t1.render() + t2.render())
+
+
 if __name__ == "__main__":
     main()

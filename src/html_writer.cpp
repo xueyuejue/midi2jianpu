@@ -684,14 +684,15 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
     for (const auto& c : chords) chordAt[c.startTick] = c.name;
 
     // 速度标记：折叠后的记号（阶跃 / 渐快 / 渐慢），再把「记号落在第几小节」
-    // 预先算成一张表。同一个小节里有多个记号时保留第一个（后面的会在
-    // 标记行里挤成一团，而且实用上也不会有一小节里变两次速的谱子）。
+    // 预先算成一张表。同一个小节里可以有多个记号——MIDI 的 tempo map 完全
+    // 允许一小节内变几次速（产品自带 midtempo.mid 第 1 小节就是
+    // 120→90→60），MusicXML 也把三条都写了、页眉链也列全了。旧版这里用
+    // map<long,size_t> 只留第一个，HTML 标记行于是只印 ♩=120，中途两次
+    // 变速整条消失；改成 vector 后每条都印（v1.272.0）。
     const std::vector<TempoMark> tempoMarks = tempoMarksOf(data);
-    std::map<long, size_t> tempoAtBar;
-    for (size_t i = 0; i < tempoMarks.size(); i++) {
-        const long b = grid.barIndex(tempoMarks[i].tick);
-        if (tempoAtBar.find(b) == tempoAtBar.end()) tempoAtBar[b] = i;
-    }
+    std::map<long, std::vector<size_t>> tempoAtBar;
+    for (size_t i = 0; i < tempoMarks.size(); i++)
+        tempoAtBar[grid.barIndex(tempoMarks[i].tick)].push_back(i);
 
     // 歌词分配：HTML 的连音线弧线和 MusicXML 的 syllabic/slur 共用同一份结果。
     // 早先这里自己拆字、自己算「第几个音领第几个字」，导出 MusicXML 时整份
@@ -1127,18 +1128,24 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
             // `♩=90`，渐变标一次 `rit. 120→60`（只标起点，不再逐小节采样）。
             if (showTempo && tempoMarks.size() > 1) {
                 auto tm = tempoAtBar.find(bar);
-                if (tm != tempoAtBar.end() && tm->second != lastTempoIdx) {
-                    const TempoMark& m = tempoMarks[tm->second];
-                    if (m.kind == TempoMarkKind::Ritardando) {
-                        body << "<span class='tempo ramp'>rit. " << m.bpm
-                             << "→" << m.toBpm << "</span>";
-                    } else if (m.kind == TempoMarkKind::Accelerando) {
-                        body << "<span class='tempo ramp'>accel. " << m.bpm
-                             << "→" << m.toBpm << "</span>";
-                    } else {
-                        body << "<span class='tempo'>♩=" << m.bpm << "</span>";
+                if (tm != tempoAtBar.end()) {
+                    // 同小节的多条记号按 tick 顺序全印；lastTempoIdx 只用来
+                    // 跳过「上一条已经印过的同一记号」，避免同一小节被拆到
+                    // 多个声部/分栏时重复印（旧版每小节一条时也靠它去重）。
+                    for (size_t idx : tm->second) {
+                        if (idx == lastTempoIdx) continue;
+                        const TempoMark& m = tempoMarks[idx];
+                        if (m.kind == TempoMarkKind::Ritardando) {
+                            body << "<span class='tempo ramp'>rit. " << m.bpm
+                                 << "→" << m.toBpm << "</span>";
+                        } else if (m.kind == TempoMarkKind::Accelerando) {
+                            body << "<span class='tempo ramp'>accel. " << m.bpm
+                                 << "→" << m.toBpm << "</span>";
+                        } else {
+                            body << "<span class='tempo'>♩=" << m.bpm << "</span>";
+                        }
+                        lastTempoIdx = idx;
                     }
-                    lastTempoIdx = tm->second;
                 }
             }
 
