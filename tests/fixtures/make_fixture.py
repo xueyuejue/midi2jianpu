@@ -5258,5 +5258,41 @@ def build_empty_bar_tempo() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_empty_bar_dyn() -> bytes:
+    """力度档位落在整小节静默处的内存样本（v1.274.0）。
+
+    第 2 小节没有任何音符，但 CC11 在小节线把力度从 f 改成 p，第 3 小节
+    再改成 ff。文本谱在静默小节印 `[p] 0 - - -`、MusicXML 在 measure 2
+    写 `<dynamics><p/>`；HTML 的补齐空小节路径旧版只印小节号 / 拍号 /
+    段落 / 楔形 / 和弦 / 速度，唯独漏了小节起点力度，于是三端里只有
+    HTML 少一条。中途换档的 dynx 由 dynamicStepsInside 处理（它按设计
+    排除落在小节线上的换档），盖不到这一条。
+
+    与 build_empty_bar_tempo 同族：都是「变速/换档恰好落在没有音头的
+    小节」这一语料盲区（#79 / #85）。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])   # CC11 Expression，通道 0
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    # f=90 / p=20 / ff=110，都落在小节线（dynamicAt 的取样点）
+    t1.add(0, cc(90))
+    t1.add(BAR, cc(20))
+    t1.add(2 * BAR, cc(110))
+    for bar in (0, 2):
+        for i, p in enumerate((60, 62, 64, 65)):
+            t1.note(0, p, 90, bar * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

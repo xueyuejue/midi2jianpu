@@ -1118,6 +1118,20 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
         // 早先把这三样直接塞进音符的 flex 流里，结果它们全挤在音符基线上：
         // 「Cmaj7 ff 1̇」看起来像一个词的三个字母，和弦与力度根本分不开。
         // 分成上下两层后，标记有固定的 17px 高度，各小节音符行也随之顶部对齐。
+        // 小节起点的力度记号：正常小节与「整小节静默、由补齐路径造出来的
+        // 空小节」必须用同一把尺子。旧版只在 openBar 里印，力度档位恰好在
+        // 整小节静默处变化时，文本谱的 [p] 与 MusicXML 的 <dynamics> 都有
+        // 那一条，HTML 谱面却一个字都没有（v1.274.0，同 v1.273.0 的速度）。
+        // 两处共用 lastDyn 去重游标，与另两端「同档不重印」的口径一致。
+        // tick 由调用方给：有音符的小节按第一个音头，静默小节按小节起点。
+        auto emitBarStartDyn = [&](long tick, int channel) {
+            const std::string dyn = expr.dynamicAt(tick, channel);
+            if (!dyn.empty() && lastDyn != dyn) {
+                body << "<span class='dyn'>" << dyn << "</span>";
+                lastDyn = dyn;
+            }
+        };
+
         auto openBar = [&](int bar, long firstTick, int channel) {
             long barStart = grid.barStart(bar);
             if (prevEnd < barStart) prevEnd = barStart;
@@ -1156,11 +1170,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
 
             // 力度记号按通道取、变化时才写。分级表由 ExpressionMap 提供，
             // 与文本谱、MusicXML 完全一致（旧版这里自己写了一套阈值）。
-            const std::string dyn = expr.dynamicAt(firstTick, channel);
-            if (!dyn.empty() && lastDyn != dyn) {
-                body << "<span class='dyn'>" << dyn << "</span>";
-                lastDyn = dyn;
-            }
+            emitBarStartDyn(firstTick, channel);
             // 段落名是整份谱的全局标记，只印一次，而且要印在**旋律行**上：
             // 简谱读者在旋律行上看「[副歌] 从这里开始」，文本谱与 MusicXML
             // 都是这么排的。旧版用 showTempo（= 第一行谱）门控，旋律不在
@@ -1345,6 +1355,12 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                         if (m.wedge > 0) body << "<span class='wedge'>cresc.</span>";
                         else if (m.wedge < 0) body << "<span class='wedge'>dim.</span>";
                     }
+                    // 力度档位也可能落在整小节静默处：页眉与其余两端都在
+                    // barStart 取到并印了，这里不补就只剩 HTML 谱面缺一条
+                    // （v1.274.0）。与正常小节共用 emitBarStartDyn / lastDyn，
+                    // 同档不重印；放在 dynMarkFor 之前，保证中途换档的游标
+                    // 从正确的档位起算。
+                    emitBarStartDyn(grid.barStart(b), partChannel);
                     // 旋律还没进来、伴奏已经在走的前奏小节：和弦照标，
                     // 否则开头的 4 小节就是四块空白，看不出和声进行。
                     // 休止时值按本小节的实际长度算——弱起小节比正常小节短。

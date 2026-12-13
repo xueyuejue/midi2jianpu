@@ -15477,6 +15477,54 @@ int main() {
               "HTML 空小节第 2 小节印出 ♩=90");
     }
 
+    std::cout << "\n测试 空小节里的力度档位也要印到 HTML 标记行 (v1.274.0)\n";
+    {
+        // 第 2 小节没有任何音符，CC11 却在它的小节线把 f 改成 p（第 3 小节
+        // 再改 ff）。文本谱在静默小节印 [p] 0 - - -、MusicXML 在 measure 2
+        // 写 <dynamics><p/>；旧版 HTML 的补齐路径只印小节号 / 拍号 / 段落 /
+        // 楔形 / 和弦 / 速度，小节起点力度整条丢失（同 v1.273.0 的速度）。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.keySig = KeySignature{0, false, true};
+        d.trackNames[0] = "Melody";
+        d.channelProgram[0] = 0;
+        d.dynamics = {{0, 90, 0}, {1920, 20, 0}, {3840, 110, 0}};
+        for (int bar : {0, 2}) {
+            for (int i = 0; i < 4; i++) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.pitch = 60 + i; n.velocity = 90;
+                n.startTicks = (long)bar * 1920 + (long)i * 480;
+                n.durationTicks = 480; n.rawDurationTicks = 480;
+                d.notes.push_back(n);
+            }
+        }
+        const KeyEstimate key{0, true};
+        const std::string html = renderHtml(d, key, "t.mid");
+        const std::string xml = renderMusicXml(d, key);
+        const std::string txt = formatJianpu(d, key);
+        auto count = [](const std::string& s, const std::string& sub) {
+            size_t n = 0, pos = 0;
+            while ((pos = s.find(sub, pos)) != std::string::npos) { ++n; pos += sub.size(); }
+            return n;
+        };
+
+        check(txt.find("[p] 0 - - -") != std::string::npos,
+              "文本谱在静默小节印 [p] 加整小节休止");
+        const size_t x2 = xml.find("<measure number=\"2\">");
+        check(x2 != std::string::npos &&
+              xml.find("<dynamics><p/></dynamics>", x2) != std::string::npos,
+              "MusicXML measure 2 写着 <p/>");
+        check(count(xml, "<dynamics>") == 3,
+              "MusicXML 三小节各一个力度记号");
+        check(count(html, "class='dyn'>") == 3,
+              "HTML 标记行印出三个力度（旧版只有 f / ff 两个）");
+        const size_t h2 = html.find("<span class='barno'>2</span>");
+        check(h2 != std::string::npos &&
+              html.find("class='dyn'>p</span>", h2) != std::string::npos,
+              "HTML 静默小节第 2 小节印出 p");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;
