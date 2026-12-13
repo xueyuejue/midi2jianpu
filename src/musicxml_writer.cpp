@@ -427,6 +427,9 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
 
         // 和弦符号只写一份：旋律声部优先，没有旋律声部时写进第一个 part。
         const bool writeChords = (chordTrack >= 0) ? (t == chordTrack) : (partIdx == 1);
+        // 段落名同理，也跟旋律声部走（v1.270.0）：全局标记只写一份，但要写在
+        // 读者看谱的那一行上——文本谱与 HTML 都是这么排的。
+        const bool writeSections = (chordTrack >= 0) ? (t == chordTrack) : (partIdx == 1);
         std::vector<const ChordMark*> pendingChords;  // 当前小节待写的和弦（按 tick 升序）
         size_t pendingIdx = 0;
         // 把 tick <= uptoTick 的和弦写出来。MusicXML 的 <harmony> 与音符按文档
@@ -927,12 +930,24 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                     << "<sound tempo=\"" << m.toBpm << "\"/>\n"
                     << "      </direction>\n";
             }
+        };
+
+        // 段落名（0x06）是整份谱的全局标记，只写一份，而且要写在**旋律声部**
+        // 那一行——简谱读者是在旋律行上看「[副歌] 从这里开始」的，文本谱与
+        // HTML 一直如此（文本谱把和弦表传成 nullptr 就走不到那一段，HTML 用
+        // isMainTop 门控）。旧实现把段落名和速度一起塞进「partIdx == 1」的
+        // 门里，旋律不在第一条轨时（DAW 导出常见：第 1 轨钢琴、第 2 轨人声）
+        // 段落名就挂到伴奏股上了：`section_part.mid` 文本谱印在 `[Vocal]` 行、
+        // HTML / MusicXML 却印在 `Pad` 行（v1.270.0）。
+        // 没有明确旋律轨时退回第一个 part，与 writeChords 同一条兜底规则。
+        auto emitSectionDirections = [&](int bar, int ch) {
+            const long bs = grid.barStart(bar), be = grid.barEnd(bar);
             for (const auto& m : expr.inRange(bs, be, ch)) {
-                if (!m.section.empty())
-                    xml << "      <direction placement=\"above\">\n"
-                        << "        <direction-type><words>"
-                        << xmlEscape(m.section) << "</words></direction-type>\n"
-                        << "      </direction>\n";
+                if (m.section.empty()) continue;
+                xml << "      <direction placement=\"above\">\n"
+                    << "        <direction-type><words>"
+                    << xmlEscape(m.section) << "</words></direction-type>\n"
+                    << "      </direction>\n";
             }
         };
 
@@ -1017,9 +1032,11 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                         << "      </direction>\n";
                     lastDyn[v] = m.dynamic;
                 }
-                // 速度与段落名属于整份谱，只在第一个 part 的第一个声部写
-                // 一次；力度与渐强渐弱按各自声部的通道写。
+                // 速度属于整份谱，只在第一个 part 的第一个声部写一次；
+                // 段落名跟着旋律声部走（见 emitSectionDirections 的说明）；
+                // 力度与渐强渐弱按各自声部的通道写。
                 if (partIdx == 1 && v == 0) emitTempoDirections(bar, ch);
+                if (writeSections && v == 0) emitSectionDirections(bar, ch);
                 // 渐强渐弱是通道级演奏表情：每个 part / 每个 voice 按自己的
                 // 主导通道各写一份，方向记号用 <voice> 标明归属。
                 // 一条楔形必须落同一谱表：以起点音头所在谱表为锚，stop 复用

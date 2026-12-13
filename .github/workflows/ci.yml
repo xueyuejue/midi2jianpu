@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2314 项）
+      - name: 单元测试（2323 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -297,6 +297,15 @@ jobs:
         run: |
           python3 tests/check_wedge_marks.py --self-test
           python3 tests/check_wedge_marks.py
+
+      - name: 段落名三端对账（46 项自测 + 130 份素材）
+        # 段落名看着只是一段文字，分叉的是画在哪一行：文本谱印在旋律行，
+        # HTML / MusicXML 旧版按「第一行谱 / 第一个 part」落笔，旋律不在第一条轨时就挂到伴奏行。
+        # 判据另核页眉「段落 N」 == 实印数、 --no-dynamics 清零、三条选项路；
+        # 样本由 make_fixture.build_section_part() 在内存里造（旋律在第二条轨）。
+        run: |
+          python3 tests/check_section_marks.py --self-test
+          python3 tests/check_section_marks.py
 
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个

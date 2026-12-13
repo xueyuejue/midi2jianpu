@@ -15193,6 +15193,89 @@ int main() {
         check(s67c == 368, "没有收在同一点上的上一颗音时不动，实际 " + std::to_string(s67c));
     }
 
+    std::cout << "\n测试 段落名跟着旋律声部走 (v1.270.0)\n";
+    {
+        // 两条轨：Pad 每小节一个整小节柱式和弦（音符少），Vocal 每拍一个
+        // 八分音符（音符多 -> 旋律轨），段落名写在整份文件上。旋律不在第一
+        // 条轨是 DAW 导出最常见的排法（第 1 轨钢琴、第 2 轨人声）。文本谱
+        // 一直把段落名印在旋律行；HTML / MusicXML 旧版按「第一行谱 / 第一个
+        // part」落笔，段落名因此挂到 Pad 行（v1.270.0）。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Pad";
+        d.trackNames[1] = "Vocal";
+        d.channelProgram[0] = 0;
+        d.channelProgram[1] = 54;
+        for (int bar = 0; bar < 2; bar++) {
+            for (int p : {48, 52, 55}) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.pitch = p; n.velocity = 70;
+                n.startTicks = (long)bar * 1920; n.durationTicks = 1920;
+                n.rawDurationTicks = 1920;
+                d.notes.push_back(n);
+            }
+            for (int i = 0; i < 8; i++) {
+                NoteEvent n;
+                n.track = 1; n.channel = 1; n.pitch = 60 + i; n.velocity = 90;
+                n.startTicks = (long)bar * 1920 + (long)i * 240;
+                n.durationTicks = 240; n.rawDurationTicks = 240;
+                d.notes.push_back(n);
+            }
+        }
+        d.markers = {{0, "Intro"}, {1920, "Chorus"}};
+        const KeyEstimate key{0, true};
+
+        const std::string jp = formatJianpu(d, key);
+        const std::string xml = renderMusicXml(d, key);
+        const std::string html = renderHtml(d, key, "t.mid");
+
+        // 文本谱：段落名在 Vocal 行，Pad 行一个都没有。
+        const size_t jpPad = jp.find("[Pad]");
+        const size_t jpVocal = jp.find("[Vocal]");
+        check(jpPad != std::string::npos && jpVocal != std::string::npos &&
+              jpPad < jpVocal,
+              "测试样本的第一行是伴奏 Pad、第二行才是旋律 Vocal");
+        if (jpPad != std::string::npos && jpVocal != std::string::npos) {
+            check(jp.substr(jpPad, jpVocal - jpPad).find("[Intro]") ==
+                      std::string::npos,
+                  "文本谱：Pad 行没有段落名");
+            check(jp.substr(jpVocal).find("[Intro]") != std::string::npos &&
+                  jp.substr(jpVocal).find("[Chorus]") != std::string::npos,
+                  "文本谱：两个段落名都印在 Vocal 行");
+        }
+
+        // MusicXML：<words> 必须落在 P2（Vocal），P1 一条都不许有。
+        const size_t p1 = xml.find("<part id=\"P1\">");
+        const size_t p2 = xml.find("<part id=\"P2\">");
+        check(p1 != std::string::npos && p2 != std::string::npos && p1 < p2,
+              "MusicXML 两个 part 按轨序写出（P1=Pad、P2=Vocal）");
+        if (p1 != std::string::npos && p2 != std::string::npos) {
+            check(xml.substr(p1, p2 - p1).find("<words>") == std::string::npos,
+                  "MusicXML：段落名不写在第一个 part（旧版挂在伴奏上）");
+            const std::string tail = xml.substr(p2);
+            check(tail.find("<words>Intro</words>") != std::string::npos &&
+                  tail.find("<words>Chorus</words>") != std::string::npos,
+                  "MusicXML：两个段落名都写在 Vocal 那个 part");
+        }
+
+        // HTML：.section 只出现在 Vocal 那个 track 块里。
+        const size_t hPad = html.find("<h3>Pad");
+        const size_t hVocal = html.find("<h3>Vocal");
+        check(hPad != std::string::npos && hVocal != std::string::npos &&
+              hPad < hVocal,
+              "HTML 第一行是 Pad、第二行是 Vocal");
+        if (hPad != std::string::npos && hVocal != std::string::npos) {
+            check(html.substr(hPad, hVocal - hPad).find("class='section'") ==
+                      std::string::npos,
+                  "HTML：段落名不印在第一行谱（旧版 showTempo 门控）");
+            check(html.substr(hVocal).find("class='section'>Intro") !=
+                      std::string::npos,
+                  "HTML：段落名印在旋律行");
+        }
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

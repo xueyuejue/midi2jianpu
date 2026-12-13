@@ -1144,11 +1144,15 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                 body << "<span class='dyn'>" << dyn << "</span>";
                 lastDyn = dyn;
             }
-            // 段落名是整份谱的全局标记，只印第一行谱；渐强渐弱是通道级
-            // 演奏表情，每一行谱都按自己的主导通道各印一次。旧版两者共用
-            // showTempo（= 第一行谱），第二行起的 cresc./dim. 全被吞掉。
+            // 段落名是整份谱的全局标记，只印一次，而且要印在**旋律行**上：
+            // 简谱读者在旋律行上看「[副歌] 从这里开始」，文本谱与 MusicXML
+            // 都是这么排的。旧版用 showTempo（= 第一行谱）门控，旋律不在
+            // 第一条轨时（DAW 常见：第 1 轨钢琴、第 2 轨人声）段落名就挂到
+            // 伴奏行去了（v1.270.0）。渐强渐弱是通道级演奏表情，每一行谱都
+            // 按自己的主导通道各印一次；旧版两者共用 showTempo，第二行起的
+            // cresc./dim. 全被吞掉（v1.43.0 已修）。
             for (const auto& m : expr.inRange(grid.barStart(bar), grid.barEnd(bar), channel)) {
-                if (showTempo && !m.section.empty())
+                if (isMainTop && !m.section.empty())
                     body << "<span class='section'>" << htmlEscape(m.section) << "</span>";
                 if (m.wedge > 0) body << "<span class='wedge'>cresc.</span>";
                 else if (m.wedge < 0) body << "<span class='wedge'>dim.</span>";
@@ -1316,7 +1320,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                     // 取，与正常小节的 openBar 保持同一口径（不能用 n.channel，
                     // 它可能是同轨混进来的伴奏通道）。
                     for (const auto& m : expr.inRange(grid.barStart(b), grid.barEnd(b), partChannel)) {
-                        if (showTempo && !m.section.empty())
+                        if (isMainTop && !m.section.empty())
                             body << "<span class='section'>" << htmlEscape(m.section) << "</span>";
                         if (m.wedge > 0) body << "<span class='wedge'>cresc.</span>";
                         else if (m.wedge < 0) body << "<span class='wedge'>dim.</span>";

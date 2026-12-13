@@ -5104,6 +5104,44 @@ def build_onset_grace() -> bytes:
             + t0.render() + t1.render())
 
 
+# ---------------------------------------------------------------------------
+# 段落名（0x06）与「旋律不在第一条轨」的组合（v1.270.0）。
+#
+# 轨 1 Pad 每小节一个整小节柱式和弦（音符少），轨 2 Vocal 每拍一个八分音符
+# （音符多 -> 旋律轨），两个段落名写在 conductor 轨上（DAW 常见写法）。
+# 文本谱一直把段落名印在旋律行、伴奏行一个都没有；MusicXML / HTML 旧版按
+# 「第一个 part / 第一行谱」落笔，旋律不在第一条轨时就挂到伴奏行——三端
+# 不同批，而 130 份素材里每一份的旋律都恰好是第一条轨，判据看不见（#79）。
+# 8 小节是为了让打印折行（每行 4 小节）与小节序号能分开核：Intro 在第 1 行、
+# Chorus 在第 2 行，位置错一位也能看出来。
+# ---------------------------------------------------------------------------
+def build_section_part() -> bytes:
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))   # 120 BPM
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))        # 4/4
+    t0.add(0, meta(0x59, bytes([0, 0])))               # C 大调
+    t0.add(0, meta(0x06, b"Intro"))
+    t0.add(4 * BAR, meta(0x06, b"Chorus"))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Pad"))
+    t1.program(0, 0, 0)
+    for bar in range(8):
+        for p in (48, 52, 55):
+            t1.note(0, p, 70, bar * BAR, BAR)
+
+    t2 = Track()
+    t2.add(0, meta(0x03, b"Vocal"))
+    t2.program(1, 54, 0)
+    scale = [60, 62, 64, 65, 67, 69, 71, 72]
+    for i in range(64):
+        t2.note(1, scale[i % 8], 90, i * DIV // 2, DIV // 2)
+
+    return (b"MThd" + struct.pack(">IHHH", 6, 1, 3, DIV)
+            + t0.render() + t1.render() + t2.render())
+
+
 
 if __name__ == "__main__":
     main()
