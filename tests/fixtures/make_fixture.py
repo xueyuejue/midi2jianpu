@@ -5294,5 +5294,58 @@ def build_empty_bar_dyn() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_rest_dyn() -> bytes:
+    """换档正好落在**休止段起点**的内存样本（v1.275.0）。
+
+    `build_dyn_inside` 把换档放在第 3 拍——严格落在休止**内部**，切点两侧
+    都是整拍，文本谱按 `pickMarkCut` 切开就印得出来。真实 MIDI 里 CC11 的
+    采样点常常画在音符收尾处：那一 tick 正好是休止段的起点，既不在休止段内
+    部、也不在小节线上。`dynamicStepsInside()` 按「from 是小节线」的口径把
+    `tick == from` 排除掉，于是这一档整条消失，最后被下一小节的
+    `switchToBar()` 顶出来——文本谱晚一整行，而 HTML 的 `.dynx`、
+    MusicXML 的 `<offset>` 都在本小节原位。
+
+    样本四小节：
+        第 1 小节  一个四分音符 + 三拍休止，CC11 在**休止段起点**（第 2 拍）ff→p
+        第 2 小节  四个四分音符（用来暴露「p 跑到下一小节行首」）
+        第 3 小节  一颗二分音符 + 两拍休止，CC11 在**休止段起点**（第 3 拍）p→f
+        第 4 小节  四个四分音符
+
+    两条换档都落在「音符收尾 = 休止段起点」这一 tick 上，是同一个缺陷的
+    两个不同拍位（第 2 拍 / 第 3 拍），只补一条会漏掉「from 在拍中间」的另一半。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])   # CC11 Expression，通道 0
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+
+    # 第 1 小节：ff，四分音符之后休止；第 2 拍（= 音符收尾）换 p
+    t1.add(0, cc(100))
+    t1.note(0, 60, 90, 0, DIV)
+    t1.add(DIV, cc(20))
+
+    # 第 2 小节：四个四分音符，力度保持 p（不许在行首重印）
+    for i, p in enumerate((62, 64, 65, 67)):
+        t1.note(0, p, 90, BAR + i * DIV, DIV)
+
+    # 第 3 小节：二分音符之后休止；第 3 拍（= 音符收尾）换 f
+    t1.note(0, 69, 90, 2 * BAR, 2 * DIV)
+    t1.add(2 * BAR + 2 * DIV, cc(90))
+
+    # 第 4 小节：四个四分音符，力度保持 f
+    for i, p in enumerate((72, 71, 69, 67)):
+        t1.note(0, p, 90, 3 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

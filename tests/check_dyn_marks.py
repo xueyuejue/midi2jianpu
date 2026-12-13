@@ -60,6 +60,13 @@
     `make_fixture.build_empty_bar_dyn()`：三小节、第 2 小节全空，CC11 在三条
     小节线分别给 f / p / ff，要求三小节各一条、HTML 第 2 小节也有 `.dyn`。
     `dynamicStepsInside` 按设计排除小节线换档，dynx 那一路盖不到这里。
+  J 第五条支路（v1.275.0）：换档正好落在**休止段起点**。G 是把换档放在第 3 拍
+    （休止内部），切点两侧都是整拍，切得开就印得出；真实 MIDI 里 CC11 采样点
+    常画在音符收尾处，那一 tick 正好是休止段的起点——既不在段内部、也不在小节
+    线上，`dynamicStepsInside` 的 `tick == from` 排除把它整条吃掉，最后被下一
+    小节的 `switchToBar()` 顶出来。样本 `make_fixture.build_rest_dyn()`：第 1
+    小节第 2 拍 ff→p、第 3 小节第 3 拍 p→f，要求文本谱记号落在第 0/2 小节
+    （第 1/3 小节出现记号 = 又被推到下一行行首），HTML 对应小节有 `.dynx`。
 
 用法：
     python tests/check_dyn_marks.py [--exe PATH] [--fixture NAME]
@@ -98,9 +105,9 @@ RE_HTML_BODY = re.compile(r"<body")
 RE_STAT_DYN = re.compile(r"力度 (\d+)")
 
 # 下限（都按实测值留出余量，各自能红）。
-MIN_PIECES = 135      # 实测 136（130 份素材 + edge/ 3 份里的 2 份 + 内存生成 4 份）
-MIN_BARS = 38         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 39
-MIN_MARKS = 61        # 记号总数下界（新增静默样本 3 条；原实测 59 → 62）
+MIN_PIECES = 136      # 实测 137（130 份素材 + edge/ 3 份里的 2 份 + 内存生成 5 份）
+MIN_BARS = 40         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 41
+MIN_MARKS = 64        # 记号总数下界（原实测 59 → 62，新增休止段起点样本 3 条 → 65）
 MIN_DYNX = 1          # HTML 的 `dynx`（音符粒度换档）必须真出现过
 MIN_DYN_CLASS = 1     # HTML 的 `dyn`（小节起点记号）必须真出现过
 MIN_TRACK_CASES = 6   # --track 单轨选择下核到的例数下界（实测 7：轨道号不存在的不算）
@@ -254,6 +261,8 @@ def coverage_errors(st):
         out.append("同小节长音内部换档的内存样本一份都没跑（H 判据空转）")
     if st.get("silent_cases", 0) < 1:
         out.append("整小节静默处换档的内存样本一份都没跑（I 判据空转）")
+    if st.get("rest_cases", 0) < 1:
+        out.append("换档落在休止段起点的内存样本一份都没跑（J 判据空转）")
     if st.get("html_dyn", 0) < MIN_DYN_CLASS:
         out.append("HTML 的 `.dyn`（小节起点记号）一处都没数到：判据只量了"
                    "音符粒度那一半")
@@ -298,7 +307,7 @@ def audit(exe, only=None):
     st = {"pieces": 0, "bars_cmp": 0, "marks": 0, "html_dyn": 0,
           "html_dynx": 0, "neg_cases": 0, "rejected": [], "events": 0,
           "track_cases": 0, "track_drops": 0, "track_drop_names": [],
-          "in_bar_cases": 0, "silent_cases": 0}
+          "in_bar_cases": 0, "silent_cases": 0, "rest_cases": 0}
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
         files = [os.path.join(FIX, only)]
@@ -516,6 +525,83 @@ def audit(exe, only=None):
                         errs.append("%s [--no-dynamics]：还剩 %d 个记号"
                                     % (label, left))
 
+        # J：第五条「没有音头」的支路——换档正好落在**休止段起点**
+        # （v1.275.0）。G 的样本把换档放在第 3 拍：严格落在休止**内部**，
+        # 切点两侧都是整拍，切得开也就印得出来。真实 MIDI 里 CC11 的采样点
+        # 常画在音符收尾处，那一 tick 正好是休止段的起点——既不在段内部、
+        # 也不在小节线上。`dynamicStepsInside()` 原来按「from 是小节线」的
+        # 口径把 `tick == from` 排除掉，这一档于是整条消失，最后被下一小节的
+        # `switchToBar()` 顶出来：文本谱晚一整行，而 HTML 的 `.dynx` 与
+        # MusicXML 的 `<offset>` 都在本小节原位。
+        # 样本第 1 小节第 2 拍、第 3 小节第 3 拍各一条——同一缺陷的两个拍位，
+        # 只补一条会漏掉「from 落在拍中间」的另一半（#80 切点与发射器同一把尺）。
+        synth = os.path.join(td, "rest_dyn.mid")
+        try:
+            with open(synth, "wb") as f:
+                f.write(make_fixture.build_rest_dyn())
+        except Exception as exc:      # 生成器坏了不许静默跳过（#28）
+            errs.append("内存素材 rest_dyn 构造失败：%r" % (exc,))
+            synth = None
+        if synth is not None:
+            label = "rest_dyn（内存生成：换档落在休止段起点）"
+            r, p, h, x = run(exe, synth, td, ("--verify",))
+            if r.returncode != 0:
+                errs.append("%s：退出码 %d（素材必须能出谱、拍数必须守恒）"
+                            % (label, r.returncode))
+            else:
+                st["pieces"] += 1
+                st["rest_cases"] += 1
+                ts, xs, hs = read(p), read(x), read(h)
+                tb, tm = text_marks_text(ts)
+                xb, xm = xml_marks_text(xs)
+                hn, n_dyn, n_dynx = html_marks_text(hs)
+                st["bars_cmp"] += len(set(tb) | set(xb))
+                st["marks"] += len(tm)
+                st["html_dyn"] += n_dyn
+                st["html_dynx"] += n_dynx
+                declared = text_header_dyn(ts)
+                if declared is not None:
+                    st["events"] += declared
+                errs.extend(mark_errors(label, tb, tm, xb, xm, hn))
+                errs.extend(vocab_errors(label, [n for _, n in tm] +
+                                         [n for _, n in xm] + hn))
+                errs.extend(declare_errors(label, declared, len(tm)))
+                # 形状本身必须到位：第 1 小节 ff + p（同小节两条），第 3 小节 f。
+                # p 与 f 各自落在「休止段起点」上，旧版会把它们推到下一行行首，
+                # 于是第 2、4 小节各多一条、第 1、3 小节各少一条——总数还是 3，
+                # 只有逐小节对位（mark_errors）与这里的落点断言分得开（#39）。
+                want = [(0, "ff"), (0, "p"), (2, "f")]
+                if sorted(tm) != want:
+                    errs.append("%s：档位应落在 %s，实际 %s"
+                                "（第 2/4 小节出现记号 = 又被推到下一行行首）"
+                                % (label, want, sorted(tm)))
+                if any(bi in (1, 3) for bi, _ in tm):
+                    errs.append("%s：第 2/4 小节不该有记号——换档被推迟到"
+                                "下一小节行首了" % label)
+                hb = []
+                hbody = hs[RE_HTML_BODY.search(hs).start():] \
+                    if RE_HTML_BODY.search(hs) else hs
+                for bi, meas in enumerate(
+                        re.findall(r"<span class='measure'>(.*?)"
+                                   r"(?=<span class='measure'>|</div></div></div>)",
+                                   hbody, re.S)):
+                    hb.append((bi, re.findall(r"class='dyn(?:x)?'>([a-z]+)<", meas)))
+                if not any(bi == 0 and "p" in names for bi, names in hb):
+                    errs.append("%s：HTML 第 1 小节没有 p（.dynx 该在休止段起点）"
+                                % label)
+                if not any(bi == 2 and "f" in names for bi, names in hb):
+                    errs.append("%s：HTML 第 3 小节没有 f（.dynx 该在休止段起点）"
+                                % label)
+                r2, p2, h2, x2 = run(exe, synth, td, ["--no-dynamics"])
+                if r2.returncode == 0:
+                    st["neg_cases"] += 1
+                    left = (len(text_marks_text(read(p2))[1]) +
+                            len(xml_marks_text(read(x2))[1]) +
+                            len(html_marks_text(read(h2))[0]))
+                    if left:
+                        errs.append("%s [--no-dynamics]：还剩 %d 个记号"
+                                    % (label, left))
+
         # E：关得掉 —— 至少两份真带记号的素材上，三端必须清零
         for name in neg_from[:2]:
             mid = os.path.join(FIX, name)
@@ -588,7 +674,7 @@ def audit(exe, only=None):
     print("力度记号三端对账：A 三端同批 / B 逐小节对位 / C 词汇表 / D 声明与实印"
           " / E 关得掉 / F 单轨选择 / "
           "G 休止与跨小节长音内部换档 / H 同小节长音内部换档 / "
-          "I 整小节静默处换档，全部通过")
+          "I 整小节静默处换档 / J 休止段起点换档，全部通过")
     return 0
 
 
@@ -687,10 +773,11 @@ def self_test():
     full = {"pieces": MIN_PIECES, "bars_cmp": MIN_BARS, "marks": MIN_MARKS,
             "html_dyn": MIN_DYN_CLASS, "html_dynx": MIN_DYNX, "neg_cases": 2,
             "track_cases": MIN_TRACK_CASES, "track_drops": 1,
-            "in_bar_cases": 1, "silent_cases": 1}
+            "in_bar_cases": 1, "silent_cases": 1, "rest_cases": 1}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in ("pieces", "bars_cmp", "marks", "html_dyn", "html_dynx",
-                "neg_cases", "track_cases", "in_bar_cases", "silent_cases"):
+                "neg_cases", "track_cases", "in_bar_cases", "silent_cases",
+                "rest_cases"):
         broke = dict(full)
         broke[key] = 0
         ck(coverage_errors(broke) != [], "%s=0 必须报未核" % key)

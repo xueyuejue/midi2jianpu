@@ -964,12 +964,24 @@ public:
     const std::vector<ExpressionMark>& marks() const { return marks_; }
     std::vector<ExpressionMark> inRange(long from, long to, int channel = -1) const;
 
-    // 落在 (from, to) 开区间内、且**不属于任何渐变段**的力度档位跳变。
+    // 落在 [from, to) 内、且**不属于任何渐变段**的力度档位跳变。
     // MusicXML 用它把「小节中途换档」写到真实拍位：旧实现只在小节头取样，
     // 第 2 拍从 ff 掉到 f 会被推迟到下一小节才印出来。渐变段内部的中间档位
     // （渐弱到一半的 mf/mp/p）由楔形表达，这里刻意排除，避免每个采样点都
     // 多印一个力度记号。
-    std::vector<ExpressionMark> dynamicStepsInside(long from, long to, int channel) const;
+    //
+    // atFrom（v1.275.0）说的是「from 这一 tick 上的换档算不算这一段里的记号」：
+    //   false（默认）——from 是小节起点。那一档由「小节起点力度」单独印
+    //     （emitBarStartDyn / emitDirections 的第一条），这里再算一次就是重复。
+    //   true——from 是**段起点**，未必在小节线上。文本谱的两条「没有音头」
+    //     支路（休止段、长音/延长线）都从这里进来，from 常常等于上一颗音的
+    //     收尾 tick，而 DAW 正是把个接一个的 CC11 采样点画在音符收尾处：
+    //     那一档既不在小节线上、也不在段内，false 会让它整条消失，最后被
+    //     下一小节的小节起点顶出来——晚一整行（.probe/v1275/rest_dyn.mid）。
+    // 传 true 的调用点仍需按 lastDyn 去重：from 真落在小节线上时，
+    // switchToBar() 已经印过同一档位。
+    std::vector<ExpressionMark> dynamicStepsInside(long from, long to, int channel,
+                                                  bool atFrom = false) const;
 
     // "力度 3 · 渐强 1 · 断音 4 · 段落 2"；没有任何表情时返回空串。
     std::string summary() const;

@@ -15525,6 +15525,81 @@ int main() {
               "HTML 静默小节第 2 小节印出 p");
     }
 
+    std::cout << "\n测试 换档落在休止段起点时文本谱也要印在本小节 (v1.275.0)\n";
+    {
+        // 第 1 小节只有一颗四分音符，第 2 拍起是休止；CC11 正好在**音符收尾**
+        // 那一 tick 把 ff 改成 p——那一 tick 既是休止段的起点，又不是小节线。
+        // dynamicStepsInside 原来按「from 是小节线」的口径把 tick == from 排除，
+        // 这一档于是整条消失，最后被下一小节的 switchToBar 顶出来：文本谱晚
+        // 一整行，而 MusicXML 的 <offset>、HTML 的 .dynx 都在本小节原位。
+        // 第 3 小节同一个形状换到第 3 拍（p→f），钉住「from 落在拍中间」。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.keySig = KeySignature{0, false, true};
+        d.trackNames[0] = "Melody";
+        d.channelProgram[0] = 0;
+        d.dynamics = {{0, 100, 0}, {480, 20, 0}, {4800, 90, 0}};
+
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 90;
+        n.pitch = 60; n.startTicks = 0; n.durationTicks = 480;
+        n.rawDurationTicks = 480;
+        d.notes.push_back(n);
+        for (int i = 0; i < 4; i++) {
+            NoteEvent a;
+            a.track = 0; a.channel = 0; a.velocity = 90;
+            a.pitch = 62 + i; a.startTicks = 1920 + (long)i * 480;
+            a.durationTicks = 480; a.rawDurationTicks = 480;
+            d.notes.push_back(a);
+        }
+        NoteEvent half;
+        half.track = 0; half.channel = 0; half.velocity = 90;
+        half.pitch = 69; half.startTicks = 3840; half.durationTicks = 960;
+        half.rawDurationTicks = 960;
+        d.notes.push_back(half);
+        for (int i = 0; i < 4; i++) {
+            NoteEvent b;
+            b.track = 0; b.channel = 0; b.velocity = 90;
+            b.pitch = 72 - i; b.startTicks = 5760 + (long)i * 480;
+            b.durationTicks = 480; b.rawDurationTicks = 480;
+            d.notes.push_back(b);
+        }
+
+        const KeyEstimate key{0, true};
+        const std::string txt = formatJianpu(d, key);
+        const std::string xml = renderMusicXml(d, key);
+        const std::string html = renderHtml(d, key, "t.mid");
+        auto count = [](const std::string& s, const std::string& sub) {
+            size_t n = 0, pos = 0;
+            while ((pos = s.find(sub, pos)) != std::string::npos) { ++n; pos += sub.size(); }
+            return n;
+        };
+
+        check(txt.find("[ff] 1 [p] 0 - -") != std::string::npos,
+              "文本谱第 1 小节：休止段起点换档印在同一行");
+        check(txt.find("\n[p]") == std::string::npos,
+              "文本谱不许把 p 推到下一小节行首");
+        check(txt.find("6 - [f] 0 -") != std::string::npos,
+              "文本谱第 3 小节：第 3 拍的换档印在本小节");
+        check(txt.find("\n[f]") == std::string::npos,
+              "文本谱不许把 f 推到下一小节行首");
+        check(count(txt, "[p]") == 1 && count(txt, "[f]") == 1,
+              "两处换档各印一次，不重复也不丢");
+        const size_t x1 = xml.find("<measure number=\"1\">");
+        const size_t x3 = xml.find("<measure number=\"3\">");
+        check(x1 != std::string::npos &&
+              xml.find("<dynamics><p/></dynamics>", x1) != std::string::npos &&
+              xml.find("<offset>480</offset>", x1) != std::string::npos,
+              "MusicXML measure 1 的 p 落在 <offset>480");
+        check(x3 != std::string::npos &&
+              xml.find("<dynamics><f/></dynamics>", x3) != std::string::npos &&
+              xml.find("<offset>960</offset>", x3) != std::string::npos,
+              "MusicXML measure 3 的 f 落在 <offset>960");
+        check(count(html, "class='dynx'>") == 2,
+              "HTML 两处换档都走 .dynx（休止列上），不是小节起点那一类");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

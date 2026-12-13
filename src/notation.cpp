@@ -2108,7 +2108,10 @@ static std::string formatTrack(
         tick = 0;
         chord.clear();
         dyn.clear();
-        for (const auto& m : expr.dynamicStepsInside(from, to, partChannel)) {
+        // atFrom = true：from 是这一段的起点（长音/延长线的段头），换档正好
+        // 落在这一 tick 上时算本段的记号——与 emitRestUntil 同一口径（v1.275.0）。
+        // from 真在小节线上时 switchToBar 已经印过同一档，lastDyn 那把闸门挡住。
+        for (const auto& m : expr.dynamicStepsInside(from, to, partChannel, true)) {
             if (m.dynamic.empty() || m.dynamic == lastDyn) continue;
             tick = m.tick;
             dyn = m.dynamic;
@@ -2244,8 +2247,16 @@ static std::string formatTrack(
                     // 力度换档：切点交给 pickMarkCut——切出来的两段都得是精确
                     // 可记的时值，否则这一小节会被两段各自吸附、印成 4.125 拍。
                     // 找不到合格切点就整段不切，记号退到这一段开头印（v1.268.0）。
+                    //
+                    // atFrom = true（v1.275.0）：t 是**这一段**的起点，不一定是
+                    // 小节线（上一颗音收尾在拍中间时，t 就在拍中间）。CC11 的
+                    // 采样点常画在音符收尾处，换档正好落在 t 上——按「小节线」
+                    // 口径排除会让它既不在段内、也不在小节线上，整条消失，
+                    // 最后被下一小节的 switchToBar 顶出来：文本谱晚一整行，
+                    // HTML 的 .dynx 与 XML 的 <offset> 都在原位。
                     std::string pendingDyn;
-                    for (const auto& m : expr.dynamicStepsInside(t, segEnd, partChannel)) {
+                    for (const auto& m : expr.dynamicStepsInside(t, segEnd, partChannel,
+                                                                 true)) {
                         if (m.dynamic.empty() || m.dynamic == lastDyn) continue;
                         const long c = pickMarkCut(t, segEnd, m.tick, data.division);
                         if (c > t && c < cut) cut = c;
@@ -5184,7 +5195,8 @@ std::vector<ExpressionMark> ExpressionMap::inRange(long from, long to,
 }
 
 std::vector<ExpressionMark> ExpressionMap::dynamicStepsInside(long from, long to,
-                                                             int channel) const {
+                                                             int channel,
+                                                             bool atFrom) const {
     std::vector<ExpressionMark> out;
     if (!enabled_) return out;
 
@@ -5206,7 +5218,12 @@ std::vector<ExpressionMark> ExpressionMap::dynamicStepsInside(long from, long to
 
     for (const auto& m : marks_) {
         if (m.dynamic.empty() || m.channel != channel) continue;
-        if (m.tick <= from || m.tick >= to) continue;   // 小节线上的换档另有口径
+        // 边界口径（v1.275.0）：from 这一 tick 上的换档默认不算——HTML /
+        // MusicXML 传的是小节起点，那一档由小节起点力度单独印。文本谱传的是
+        // 段起点（可能是音符收尾），属于这一段的换档，必须算进来，否则它
+        // 既不在段内、也不在小节线上，整条消失后被下一小节的小节起点顶出来。
+        if (atFrom ? (m.tick < from) : (m.tick <= from)) continue;
+        if (m.tick >= to) continue;
         bool inRamp = false;
         for (const auto& s : spans) {
             // 区间取闭：渐变起点的换档由楔形本身表达，不重复印档位。
