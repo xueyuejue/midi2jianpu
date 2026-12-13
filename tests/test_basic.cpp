@@ -15429,6 +15429,54 @@ int main() {
               "HTML 第 1 小节内两个中途变速都印出来了");
     }
 
+    std::cout << "\n测试 空小节里的变速也要印到 HTML 标记行 (v1.273.0)\n";
+    {
+        // 第 2 小节没有任何音符，tempo map 却在它的小节线上由 120 改 90。
+        // 页眉链与 MusicXML 都有这一条，旧版 HTML 的「补齐完全空的小节」
+        // 路径只印小节号 / 拍号 / 段落 / 楔形 / 和弦 / 力度，唯独漏了速度，
+        // 于是照 HTML 唱的人在第 2 小节仍按 120。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.keySig = KeySignature{0, false, true};
+        d.tempoChanges = {{0, 120.0}, {1920, 90.0}};
+        d.trackNames[0] = "Melody";
+        d.channelProgram[0] = 0;
+        for (int bar : {0, 2, 3}) {
+            for (int i = 0; i < 4; i++) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.pitch = 60 + i; n.velocity = 90;
+                n.startTicks = (long)bar * 1920 + (long)i * 480;
+                n.durationTicks = 480; n.rawDurationTicks = 480;
+                d.notes.push_back(n);
+            }
+        }
+        const KeyEstimate key{0, true};
+        const std::string html = renderHtml(d, key, "t.mid");
+        const std::string xml = renderMusicXml(d, key);
+        const std::string txt = formatJianpu(d, key);
+        auto count = [](const std::string& s, const std::string& sub) {
+            size_t n = 0, pos = 0;
+            while ((pos = s.find(sub, pos)) != std::string::npos) { ++n; pos += sub.size(); }
+            return n;
+        };
+
+        check(txt.find("90(第2小节)") != std::string::npos,
+              "文本页眉把变速标在第 2 小节");
+        check(count(xml, "<metronome>") == 2,
+              "MusicXML 两个小节各有一个速度记号");
+        const size_t x2 = xml.find("<measure number=\"2\">");
+        check(x2 != std::string::npos &&
+              xml.find("<per-minute>90</per-minute>", x2) != std::string::npos,
+              "MusicXML measure 2 写着 90");
+        check(count(html, "class='tempo'>") == 2,
+              "HTML 标记行印出两条速度（旧版只有曲首 120）");
+        const size_t h2 = html.find("<span class='barno'>2</span>");
+        check(h2 != std::string::npos &&
+              html.find("class='tempo'>♩=90</span>", h2) != std::string::npos,
+              "HTML 空小节第 2 小节印出 ♩=90");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

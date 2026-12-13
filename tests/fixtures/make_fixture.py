@@ -5229,5 +5229,34 @@ def build_bar_tempo() -> bytes:
             + t0.render() + t1.render() + t2.render())
 
 
+def build_empty_bar_tempo() -> bytes:
+    """变速落在整小节静默处的内存样本（v1.273.0）。
+
+    第 2 小节没有任何音符，但 tempo map 在第 2 小节线把 120 改成 90。
+    页眉链写 `♩=120 → 90(第2小节)`，MusicXML 在 measure 2 写
+    `<metronome>90` + 整小节休止；HTML 的补齐空小节路径旧版只印
+    小节号 / 拍号 / 段落 / 楔形 / 和弦 / 力度，唯独漏了速度，
+    于是三端里只有 HTML 少一条。
+    """
+    def us(bpm):
+        return round(60_000_000 / bpm).to_bytes(3, "big")
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, us(120)))
+    t0.add(BAR, meta(0x51, us(90)))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    for bar in (0, 2, 3):
+        for i, p in enumerate((60, 62, 64, 65)):
+            t1.note(0, p, 90, bar * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

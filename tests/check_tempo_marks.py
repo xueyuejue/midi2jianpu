@@ -26,6 +26,9 @@
   D **页眉声明 == 实印**：页眉列出的记号数等于 HTML 标记行实印数。
   E **同小节不吞**：内存样本第 1 小节三次变速，HTML 必须印三条、XML 三个
     块、页眉三个小节号；旧版只印一条，牙口正对缺陷。
+  E2 **空小节不吞**：另一份内存样本把变速放在完全没有音符的第 2 小节；
+    HTML 的补齐空小节路径旧版根本不印速度，页眉 / XML 却都有，这里要求
+    三端第 2 小节各有一条。
   F **选项路**：--transpose / --pickup / --track 各路三端仍同批。
   G **--no-dynamics**：速度不在表情关闭范围内，三端一个不少。
   H **覆盖率下限**：核过份数、带变速份数、同小节多次变速的样本数、负向
@@ -56,6 +59,7 @@ MIN_MARKS = 12                # 全量速度记号条数下限（实测 20+）
 MIN_NEG = 1                   # 负向样本
 MIN_PATH_CASES = 3            # 三条选项路
 MIN_SAMPLE_MARKS = 3          # 内存样本第 1 小节的记号数
+MIN_EMPTY_MARKS = 1           # 空小节样本第 2 小节必须有的记号数
 
 PATHS = (("--transpose", "+2"), ("--pickup", "1"), ("--track", "2"))
 
@@ -294,13 +298,31 @@ def sample_errors(label, tc, hc, xc):
     return errs
 
 
+def empty_bar_errors(label, tc, hc, xc):
+    """E2：变速落在没有音符的小节时，补齐路径也必须印出来。"""
+    errs = []
+    want = [k for k, b in tc if (1 if b is None else b) == 2]
+    if len(want) < MIN_EMPTY_MARKS:
+        errs.append("%s：页眉第 2 小节没有变速（样本失效）" % label)
+    got_h = [k for k, b in hc if b == 2]
+    got_x = [k for k, b in xc if b == 2]
+    if len(got_h) < MIN_EMPTY_MARKS:
+        errs.append("%s：HTML 空小节第 2 小节只印 %d 条速度（旧版一条都没有）"
+                    % (label, len(got_h)))
+    if len(got_x) < MIN_EMPTY_MARKS:
+        errs.append("%s：XML measure 2 只有 %d 个速度块"
+                    % (label, len(got_x)))
+    return errs
+
+
 def coverage_errors(st):
     """H：覆盖不足 = 未核，不许冒充通过。"""
     out = []
     for key, lo in (("pieces", MIN_PIECES), ("tempo_pieces", MIN_TEMPO_PIECES),
                     ("multi_pieces", MIN_MULTI_BAR), ("marks", MIN_MARKS),
                     ("neg_cases", MIN_NEG), ("path_cases", MIN_PATH_CASES),
-                    ("sample_marks", MIN_SAMPLE_MARKS)):
+                    ("sample_marks", MIN_SAMPLE_MARKS),
+                    ("empty_marks", MIN_EMPTY_MARKS)):
         if st.get(key, 0) < lo:
             out.append("%s 只核到 %d，少于下限 %d（判据在空转）"
                        % (key, st.get(key, 0), lo))
@@ -329,7 +351,8 @@ def audit(exe, only=None):
         return 2
     errs = []
     st = {"pieces": 0, "tempo_pieces": 0, "multi_pieces": 0, "marks": 0,
-          "neg_cases": 0, "path_cases": 0, "sample_marks": 0}
+          "neg_cases": 0, "path_cases": 0, "sample_marks": 0,
+          "empty_marks": 0}
 
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
@@ -354,6 +377,22 @@ def audit(exe, only=None):
             xc = xml_marks(xs)
             st["sample_marks"] = len([k for k, b in hc if b == 1])
             errs.extend(sample_errors("bar_tempo.mid", tc, hc, xc))
+
+        # ---- 内存样本：变速落在没有音符的第 2 小节 ----
+        empty = os.path.join(td, "empty_tempo.mid")
+        with open(empty, "wb") as f:
+            f.write(make_fixture.build_empty_bar_tempo())
+        r, p, h, x = run(exe, empty, td)
+        if r.returncode != 0:
+            errs.append("empty_tempo.mid：退出码 %d（样本必须能出谱）"
+                        % r.returncode)
+        else:
+            ts, hs, xs = read(p), read(h), read(x)
+            tc = chain_marks(text_header(ts))
+            hc = html_marks(hs)
+            xc = xml_marks(xs)
+            st["empty_marks"] = len([k for k, b in hc if b == 2])
+            errs.extend(empty_bar_errors("empty_tempo.mid", tc, hc, xc))
 
         # ---- 逐份素材 ----
         for mid in files:
@@ -412,9 +451,10 @@ def audit(exe, only=None):
 
     errs.extend(coverage_errors(st))
     print("速度记号三端对账：核过 %d 份 / 带变速 %d 份 / 同小节多次 %d 份 / "
-          "标记 %d 条 / 样本 %d 条 / 负向 %d / 路径 %d"
+          "标记 %d 条 / 样本 %d 条 / 空小节 %d 条 / 负向 %d / 路径 %d"
           % (st["pieces"], st["tempo_pieces"], st["multi_pieces"],
-             st["marks"], st["sample_marks"], st["neg_cases"], st["path_cases"]))
+             st["marks"], st["sample_marks"], st["empty_marks"],
+             st["neg_cases"], st["path_cases"]))
     if errs:
         for e in errs:
             print("  [FAIL]", e)
@@ -507,10 +547,16 @@ def self_test():
        "样本第 1 小节只印一条必须报")
     ck(sample_errors("t", tc, hc, xc) == [], "样本三条齐全不许报")
 
+    etc = chain_marks("♩=120 → 90(第2小节)")
+    ehc = [(("step", 120), 1), (("step", 90), 2)]
+    exc = list(ehc)
+    ck(empty_bar_errors("t", etc, ehc, exc) == [], "空小节三端齐全不许报")
+    ck(empty_bar_errors("t", etc, ehc[:1], exc) != [], "HTML 空小节丢一条必须报")
+
     full = {"pieces": MIN_PIECES, "tempo_pieces": MIN_TEMPO_PIECES,
             "multi_pieces": MIN_MULTI_BAR, "marks": MIN_MARKS,
             "neg_cases": MIN_NEG, "path_cases": MIN_PATH_CASES,
-            "sample_marks": MIN_SAMPLE_MARKS}
+            "sample_marks": MIN_SAMPLE_MARKS, "empty_marks": MIN_EMPTY_MARKS}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in full:
         broke = dict(full)

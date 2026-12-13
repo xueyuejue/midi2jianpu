@@ -1088,6 +1088,31 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
             // 尾段可能不含记号（最后一段以音符尾为界），上面循环已按边界覆盖。
         };
 
+        // 速度标记行：正常小节和「没有音符、由补齐路径造出来的空小节」
+        // 必须用同一把尺子。旧版只在 openBar 里印，变速落在整小节静默处时
+        // 页眉链与 MusicXML 都有那一条，HTML 谱面却一个字都没有（v1.273.0）。
+        auto emitTempoMarks = [&](int bar) {
+            if (!showTempo || tempoMarks.size() <= 1) return;
+            auto tm = tempoAtBar.find(bar);
+            if (tm == tempoAtBar.end()) return;
+            // 同小节的多条记号按 tick 顺序全印；lastTempoIdx 只用来
+            // 跳过同一记号被拆到多声部/分栏时的重复。
+            for (size_t idx : tm->second) {
+                if (idx == lastTempoIdx) continue;
+                const TempoMark& m = tempoMarks[idx];
+                if (m.kind == TempoMarkKind::Ritardando) {
+                    body << "<span class='tempo ramp'>rit. " << m.bpm
+                         << "→" << m.toBpm << "</span>";
+                } else if (m.kind == TempoMarkKind::Accelerando) {
+                    body << "<span class='tempo ramp'>accel. " << m.bpm
+                         << "→" << m.toBpm << "</span>";
+                } else {
+                    body << "<span class='tempo'>♩=" << m.bpm << "</span>";
+                }
+                lastTempoIdx = idx;
+            }
+        };
+
         // 开一个小节：上面一行放标记（小节号 / 和弦 / 力度），下面才是音符。
         //
         // 早先把这三样直接塞进音符的 flex 流里，结果它们全挤在音符基线上：
@@ -1126,28 +1151,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
             // 连续 set_tempo）会每一小节都冒出一个 ♩=116 / ♩=112 / ♩=108，
             // 满屏无意义数字。现在改走 tempoMarksOf 的折叠结果：阶跃标
             // `♩=90`，渐变标一次 `rit. 120→60`（只标起点，不再逐小节采样）。
-            if (showTempo && tempoMarks.size() > 1) {
-                auto tm = tempoAtBar.find(bar);
-                if (tm != tempoAtBar.end()) {
-                    // 同小节的多条记号按 tick 顺序全印；lastTempoIdx 只用来
-                    // 跳过「上一条已经印过的同一记号」，避免同一小节被拆到
-                    // 多个声部/分栏时重复印（旧版每小节一条时也靠它去重）。
-                    for (size_t idx : tm->second) {
-                        if (idx == lastTempoIdx) continue;
-                        const TempoMark& m = tempoMarks[idx];
-                        if (m.kind == TempoMarkKind::Ritardando) {
-                            body << "<span class='tempo ramp'>rit. " << m.bpm
-                                 << "→" << m.toBpm << "</span>";
-                        } else if (m.kind == TempoMarkKind::Accelerando) {
-                            body << "<span class='tempo ramp'>accel. " << m.bpm
-                                 << "→" << m.toBpm << "</span>";
-                        } else {
-                            body << "<span class='tempo'>♩=" << m.bpm << "</span>";
-                        }
-                        lastTempoIdx = idx;
-                    }
-                }
-            }
+            emitTempoMarks(bar);
 
 
             // 力度记号按通道取、变化时才写。分级表由 ExpressionMap 提供，
@@ -1329,6 +1333,9 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                     if (keys.keyChangedAtBar(b, grid))
                         body << "<span class='keychg'>转 "
                              << "1=" << keyName(keys.keyAtBar(b, grid)) << "</span>";
+                    // 变速也可能落在整小节静默处：页眉链和 XML 都写了，
+                    // 这里不补就只有 HTML 谱面缺一条（v1.273.0）。
+                    emitTempoMarks(b);
                     // 段落标记也可能落在纯休止的前奏小节上；渐变按本行主导通道
                     // 取，与正常小节的 openBar 保持同一口径（不能用 n.channel，
                     // 它可能是同轨混进来的伴奏通道）。
