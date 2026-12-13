@@ -2999,6 +2999,64 @@ def build_dyn_inside(division: int = DIV, mark_offset: int = 0) -> bytes:
     return bytes(header + t0.render() + t1.render() + t2.render())
 
 
+def build_marks_in_bar(division: int = DIV) -> bytes:
+    """同小节内一颗长音的延长线里面换和弦 / 换力度档（v1.269.0 回归闸门）。
+
+    「没有音头」的支路一共三条，前两条已有出口：整小节休止（v1.196 换和弦、
+    v1.268 换力度档）、跨小节延长线（v1.266 / v1.268）。第三条是**同小节内
+    一颗长音的延长线**——它在文本谱里由一次 `emitDurationTokens()` 一口气画完
+    （`1 - - -`），中间没有音头可挂，旧实现把记号推到下一列；跨过多个记号时
+    只剩最后一个，曲子结束在那里就整条丢掉。HTML 同样是「一列画到底」，
+    `chordMarkFor` / `dynMarkFor` 只能把记号挂到下一列。
+
+        第 1 小节  旋律四个四分音符，伴奏 C
+        第 2 小节  旋律**一颗整小节长音**，伴奏前半 Am、后半 F
+                   旋律通道第 4 拍 ff→mp（长音内部，和弦换完的下一拍）
+                   伴奏通道第 3 拍 ff→f（与换和弦同一 tick，两条支路撞一起）
+        第 3 小节  旋律四个四分音符，伴奏 C
+
+    期望：三端在第 2 小节都印出 Am / F 两个和弦；`[mf]` 落在第 2 小节第 4 拍，
+    不是被推到第 3 小节开头；`--verify` 拍数守恒（切列不许把小节撑爆）。
+
+    **不落盘**：`tests/check_chord_marks.py` 与 `tests/check_dyn_marks.py` 在
+    内存里调它、写临时目录再核，素材份数不变（#79 推论④）。
+    """
+    bar = division * 4
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))   # 500000us -> 120BPM
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))        # 4/4
+    t0.add(0, meta(0x59, bytes([0, 0])))               # C 大调
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Vocal"))
+    t1.program(0, 0, 0)
+    t1.cc(0, 11, 100, 0)                               # ff（第 1 小节头）
+    for i, pitch in enumerate((60, 62, 64, 65)):
+        t1.note(0, pitch, 96, i * division, division)  # 第 1 小节四个四分音符
+    t1.note(0, 67, 96, bar, bar)                       # 第 2 小节：整小节一颗长音
+    t1.cc(0, 11, 60, bar + 3 * division)               # mp：长音内部第 4 拍
+    for i, pitch in enumerate((69, 71, 72, 74)):
+        t1.note(0, pitch, 96, 2 * bar + i * division, division)  # 第 3 小节
+
+    t2 = Track()
+    t2.add(0, meta(0x03, b"Piano"))
+    t2.program(1, 0, 0)
+    t2.cc(1, 11, 100, 0)                               # ff
+    for pitch in (60, 64, 67):                         # 第 1 小节 C
+        t2.note(1, pitch, 80, 0, bar)
+    for pitch in (57, 60, 64):                         # 第 2 小节前半 Am
+        t2.note(1, pitch, 80, bar, 2 * division)
+    for pitch in (53, 57, 60):                         # 第 2 小节后半 F
+        t2.note(1, pitch, 80, bar + 2 * division, 2 * division)
+    t2.cc(1, 11, 70, bar + 2 * division)               # f：与换和弦同一 tick
+    for pitch in (60, 64, 67):                         # 第 3 小节 C
+        t2.note(1, pitch, 80, 2 * bar, bar)
+
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, 3, division)
+    return bytes(header + t0.render() + t1.render() + t2.render())
+
+
 def build_beam_levels() -> bytes:
     """v1.66.0：连梁压力样本，让 CI 在真实素材上覆盖二级梁与复拍子。
 

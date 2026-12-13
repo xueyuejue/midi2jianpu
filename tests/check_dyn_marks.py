@@ -43,6 +43,12 @@
     `make_fixture.build_dyn_inside()` 在内存里造一份（不落盘），要求四个档位
     一个不少、且两处中间换档都在；`--no-dynamics` 也要把它清零。
     旧实现在这里把休止里的换档推到下一小节开头、把长音里的换档整条丢掉。
+  H 第三条支路（v1.269.0）：换档落在**同小节内**一颗长音的延长线上。这条支路
+    在文本谱里由一次 `emitDurationTokens()` 一口气画完（`1 - - -`），HTML 也是
+    「一列画到底」，记号既没有音头可挂、也没有切点可落——旧实现推到下一列，
+    曲子结束在那里就整条丢掉。样本 `make_fixture.build_marks_in_bar()`：第 2
+    小节旋律一颗整小节长音，伴奏第 3 拍换和弦、旋律第 4 拍换档，要求记号仍在
+    这一小节、`--verify` 拍数守恒，`--no-dynamics` 也要清零。
     同一形状再跑一份奇数 division（425）并把换档点挪到小节头过 20 tick：
     切点凑不出「两段各自正好一档」时，记号只能退到这一段的开头印——那一版
     「按原 tick 直切」会把 20 tick 的小段印成 1/32 拍，整小节印成 4.125 拍，
@@ -86,9 +92,9 @@ RE_HTML_BODY = re.compile(r"<body")
 RE_STAT_DYN = re.compile(r"力度 (\d+)")
 
 # 下限（都按实测值留出余量，各自能红）。
-MIN_PIECES = 133      # 实测 134（130 份素材 + edge/ 3 份里的 2 份 + 内存生成 2 份）
-MIN_BARS = 36         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 37
-MIN_MARKS = 54        # 记号总数下界，实测见通过行（55）
+MIN_PIECES = 134      # 实测 135（130 份素材 + edge/ 3 份里的 2 份 + 内存生成 3 份）
+MIN_BARS = 38         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 39
+MIN_MARKS = 58        # 记号总数下界，实测见通过行）59）
 MIN_DYNX = 1          # HTML 的 `dynx`（音符粒度换档）必须真出现过
 MIN_DYN_CLASS = 1     # HTML 的 `dyn`（小节起点记号）必须真出现过
 MIN_TRACK_CASES = 6   # --track 单轨选择下核到的例数下界（实测 7：轨道号不存在的不算）
@@ -238,6 +244,8 @@ def coverage_errors(st):
     if st.get("marks", 0) < MIN_MARKS:
         out.append("数到的力度记号只有 %d 个，少于下限 %d（判据在空转）"
                    % (st.get("marks", 0), MIN_MARKS))
+    if st.get("in_bar_cases", 0) < 1:
+        out.append("同小节长音内部换档的内存样本一份都没跑（H 判据空转）")
     if st.get("html_dyn", 0) < MIN_DYN_CLASS:
         out.append("HTML 的 `.dyn`（小节起点记号）一处都没数到：判据只量了"
                    "音符粒度那一半")
@@ -281,7 +289,8 @@ def audit(exe, only=None):
     errs = []
     st = {"pieces": 0, "bars_cmp": 0, "marks": 0, "html_dyn": 0,
           "html_dynx": 0, "neg_cases": 0, "rejected": [], "events": 0,
-          "track_cases": 0, "track_drops": 0, "track_drop_names": []}
+          "track_cases": 0, "track_drops": 0, "track_drop_names": [],
+          "in_bar_cases": 0}
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
         files = [os.path.join(FIX, only)]
@@ -382,6 +391,58 @@ def audit(exe, only=None):
                         errs.append("%s [--no-dynamics]：还剩 %d 个记号"
                                     % (label, left))
 
+        # H：第三条「没有音头」的支路——**同小节内**一颗长音的延长线
+        # （v1.269.0）。它在文本谱里由一次 emitDurationTokens 一口气画完
+        # （`1 - - -`），中间没有音头可挂；HTML 同理，「一列画到底」。
+        # 旧实现把换档推到下一列——曲子结束在那里就整条丢掉，页眉照样声明。
+        # 样本第 2 小节旋律一颗整小节长音：伴奏第 3 拍换和弦（Am→F）、
+        # 旋律通道第 4 拍换档，两个记号都必须落在这一小节里。
+        synth = os.path.join(td, "marks_in_bar.mid")
+        try:
+            with open(synth, "wb") as f:
+                f.write(make_fixture.build_marks_in_bar())
+        except Exception as exc:      # 生成器坏了不许静默跳过（否则判据空转）
+            errs.append("内存素材 marks_in_bar 构造失败：%r" % (exc,))
+            synth = None
+        if synth is not None:
+            label = "marks_in_bar（内存生成：同小节长音内部换档）"
+            r, p, h, x = run(exe, synth, td, ("--verify",))
+            if r.returncode != 0:
+                errs.append("%s：退出码 %d（切列只许换列，不许把小节撑爆）"
+                            % (label, r.returncode))
+            else:
+                st["pieces"] += 1
+                st["in_bar_cases"] += 1
+                ts, xs, hs = read(p), read(x), read(h)
+                tb, tm = text_marks_text(ts)
+                xb, xm = xml_marks_text(xs)
+                hn, n_dyn, n_dynx = html_marks_text(hs)
+                st["bars_cmp"] += len(set(tb) | set(xb))
+                st["marks"] += len(tm)
+                st["html_dyn"] += n_dyn
+                st["html_dynx"] += n_dynx
+                declared = text_header_dyn(ts)
+                if declared is not None:
+                    st["events"] += declared
+                errs.extend(mark_errors(label, tb, tm, xb, xm, hn))
+                errs.extend(vocab_errors(label, [n for _, n in tm] +
+                                         [n for _, n in xm] + hn))
+                errs.extend(declare_errors(label, declared, len(tm)))
+                # 形状：第 2 小节（索引 1）必须有两个记号（旋律的 mp + 伴奏的 f）。
+                # 少一个就说明换档又被推到第 3 小节开头了（#28）。
+                if tb.get(1, 0) != 2 or tb.get(2, 0) != 0:
+                    errs.append("%s：第 2 小节应有两个档位、第 3 小节应为 0，"
+                                "文本谱实际 %s" % (label, dict(tb)))
+                r2, p2, h2, x2 = run(exe, synth, td, ["--no-dynamics"])
+                if r2.returncode == 0:
+                    st["neg_cases"] += 1
+                    left = (len(text_marks_text(read(p2))[1]) +
+                            len(xml_marks_text(read(x2))[1]) +
+                            len(html_marks_text(read(h2))[0]))
+                    if left:
+                        errs.append("%s [--no-dynamics]：还剩 %d 个记号"
+                                    % (label, left))
+
         # E：关得掉 —— 至少两份真带记号的素材上，三端必须清零
         for name in neg_from[:2]:
             mid = os.path.join(FIX, name)
@@ -452,7 +513,8 @@ def audit(exe, only=None):
               % (len(errs), st["pieces"]))
         return 1
     print("力度记号三端对账：A 三端同批 / B 逐小节对位 / C 词汇表 / D 声明与实印"
-          " / E 关得掉 / F 单轨选择，全部通过")
+          " / E 关得掉 / F 单轨选择 / "
+          "G 休止与跨小节长音内部换档 / H 同小节长音内部换档，全部通过")
     return 0
 
 
@@ -550,10 +612,11 @@ def self_test():
     # --- E：覆盖不足必须报未核 ---
     full = {"pieces": MIN_PIECES, "bars_cmp": MIN_BARS, "marks": MIN_MARKS,
             "html_dyn": MIN_DYN_CLASS, "html_dynx": MIN_DYNX, "neg_cases": 2,
-            "track_cases": MIN_TRACK_CASES, "track_drops": 1}
+            "track_cases": MIN_TRACK_CASES, "track_drops": 1,
+            "in_bar_cases": 1}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in ("pieces", "bars_cmp", "marks", "html_dyn", "html_dynx",
-                "neg_cases", "track_cases"):
+                "neg_cases", "track_cases", "in_bar_cases"):
         broke = dict(full)
         broke[key] = 0
         ck(coverage_errors(broke) != [], "%s=0 必须报未核" % key)

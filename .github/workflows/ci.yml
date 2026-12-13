@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2308 项）
+      - name: 单元测试（2314 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -252,7 +252,7 @@ jobs:
           python3 tests/check_key_spelling.py --self-test
           python3 tests/check_key_spelling.py
 
-      - name: 力度记号三端对账（33 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 力度记号三端对账（34 项自测 + 130 份素材 + edge/ 3 份）
         # 三端里只有力度记号从没被数过：歌词有 check_lyric_sync、音高有
         # check_pitch_truth、结构有 check_three_way，而 grep '<dynamics>' 在
         # tests/ 下一条都不命中（v1.265.0）。它偏偏是一条改过 bug 的路径——
@@ -269,7 +269,7 @@ jobs:
           python3 tests/check_dyn_marks.py --self-test
           python3 tests/check_dyn_marks.py
 
-      - name: 和弦记号三端对账（25 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 和弦记号三端对账（27 项自测 + 130 份素材 + edge/ 3 份）
         # 力度记号有了判据之后，和弦这条同類的三端路径仍是空白：`<harmony>` / `.chordx` 在 tests/ 下只出现在几个 smoke 断言里。
         # 而它并不是「补一条空判据」：long_tie.mid --pickup 1 的一颗长音跨三小节，Bdim / F / C 三个换和弦落在音内部，只有文本谱的 emitHeld 不查和弦而丢掉，
         # 另两端按 tick 写出——三端同批当场就能红（旧文本 6 个 / 另两端 9 个）。

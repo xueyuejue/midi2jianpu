@@ -1021,6 +1021,72 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
             return label;
         };
 
+        // 一颗长音在小节内画完时，它内部的记号（换和弦 / 换力度档）没有音头
+        // 可挂：`chordMarkFor` 只能把记号挂到下一列，跨过多个时还原成「只留
+        // 最后一个」，曲子结束在那里就整条丢掉。文本谱按 `pickMarkCut` 把时
+        // 值流切开、MusicXML 按 tick 写 `<offset>`，只有 HTML 一直是「一列
+        // 画到底」——三端于是不同批（v1.269.0）。
+        //
+        // 这里把这一列按记号 tick 切段：切点走文本谱同一把尺子（两段各自正
+        // 好一档）；切不开就用记号原 tick，HTML 的列宽按真实 tick 折算，小
+        // 节拍数不受影响（文本谱那边受记谱档位限制，才必须退到段头印）。
+        // `partMark[k]` 记「第 k 列要挂哪个 tick 上的记号」，0 = 按列起点挂，
+        // 与今天的口径完全一致——没有内部记号时这条路径一个字节都不变。
+        auto planLongColumn = [&](long startTick, long durTicks, bool melodyRow,
+                                  std::vector<long>& parts,
+                                  std::vector<long>& partMark) {
+            parts.clear();
+            partMark.clear();
+            const long endTick = startTick + durTicks;
+            std::vector<long> marks;
+            if (melodyRow) {
+                for (auto it = chordAt.upper_bound(startTick);
+                     it != chordAt.end() && it->first < endTick; ++it)
+                    if (it->second != lastChord) marks.push_back(it->first);
+            }
+            for (const auto& m : midDyn)
+                if (m.tick > startTick && m.tick < endTick && m.dynamic != lastDyn)
+                    marks.push_back(m.tick);
+            if (marks.empty()) {           // 没有内部记号：沿用原来的拆段结果
+                parts = splitNotatableTicks(durTicks, data.division);
+                partMark.assign(parts.size(), 0);
+                return;
+            }
+            std::sort(marks.begin(), marks.end());
+            marks.erase(std::unique(marks.begin(), marks.end()), marks.end());
+            std::vector<long> bounds{0};   // 相对 tick 的列边界
+            for (long mk : marks) {
+                const long rel = mk - startTick;
+                size_t i = 0;
+                while (i + 1 < bounds.size() && bounds[i + 1] <= rel) i++;
+                const long hi = (i + 1 < bounds.size()) ? bounds[i + 1] : durTicks;
+                if (rel <= bounds[i] || rel >= hi) continue;
+                long c = pickMarkCut(startTick + bounds[i], startTick + hi, mk,
+                                     data.division);
+                if (c <= 0) c = mk;         // 切不开：按原 tick 切，拍数照样对
+                if (c - startTick > bounds[i])
+                    bounds.insert(bounds.begin() + i + 1, c - startTick);
+            }
+            if (bounds.back() != durTicks) bounds.push_back(durTicks);   // 尾段到音符尾
+            for (size_t i = 0; i + 1 < bounds.size(); i++) {
+                const long lo = startTick + bounds[i], hi = startTick + bounds[i + 1];
+                long mk = 0;                // 这一段里落着哪个记号
+                for (long t : marks)
+                    if (t >= lo && t < hi) { mk = t; break; }
+                const std::vector<long> sub = splitNotatableTicks(hi - lo, data.division);
+                if (sub.empty()) {
+                    parts.push_back(hi - lo);
+                    partMark.push_back(mk);
+                } else {
+                    for (size_t k = 0; k < sub.size(); k++) {
+                        parts.push_back(sub[k]);
+                        partMark.push_back(k == 0 ? mk : 0);
+                    }
+                }
+            }
+            // 尾段可能不含记号（最后一段以音符尾为界），上面循环已按边界覆盖。
+        };
+
         // 开一个小节：上面一行放标记（小节号 / 和弦 / 力度），下面才是音符。
         //
         // 早先把这三样直接塞进音符的 flex 流里，结果它们全挤在音符基线上：
@@ -1415,17 +1481,19 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                 // 与文本谱的 `1 -=`、MusicXML 的 <tie> 同一口径。不拆的话
                 // 5/16、7/16、9/8 拍号里整小节一个音会少画 0.25~0.5 拍。
                 // 精确时值不拆，既有素材一个字节不变。
-                const std::vector<long> parts = grp[0]->trip
-                    ? std::vector<long>()
-                    : splitNotatableTicks(durTicks, data.division);
+                std::vector<long> parts;
+                std::vector<long> partMark;
+                if (!grp[0]->trip)
+                    planLongColumn(n.startTicks, durTicks, isMainTop, parts, partMark);
+                const long headMark = partMark.empty() ? 0 : partMark[0];
                 const double headBeats = parts.empty() ? beats
                                                        : (double)parts[0] / data.division;
                 DurStyle ds = grp[0]->trip ? tripletStyleOf(headBeats) : durStyleOf(headBeats);
                 std::string col = graceHtml + withArticulation(
                     withDyn(withChord(noteColumn(num, highDots, lowDots, headBeats, syl, "",
                                                  &ds, octSpace),
-                                      chordMarkFor(n.startTicks)),
-                            dynMarkFor(n.startTicks)),
+                                      chordMarkFor(headMark > 0 ? headMark : n.startTicks)),
+                            dynMarkFor(headMark > 0 ? headMark : n.startTicks)),
                     ne.symbol());
                 // 试听播放器按这一列自己的起点 tick 找它（高亮用），
                 // 延续段（"-"）与休止不需要，它们不是音头。
@@ -1452,13 +1520,18 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                 if (!parts.empty()) {
                     // 拆段的长音本来就打断减时线，先收口再逐列输出：
                     // 首列带音头/歌词/和弦/力度，续列只有 '-' 与自己的时值。
+                    // 因记号而切出来的那一列还要把记号挂上（partMark[k] > 0）。
                     flushBeam();
                     emit(col, n.startTicks);
                     long off = parts[0];
                     for (size_t k = 1; k < parts.size(); k++) {
-                        emit(noteColumn("-", 0, 0, (double)parts[k] / data.division, "",
-                                        "", nullptr, octSpace),
-                             n.startTicks + off, true);
+                        std::string ccol =
+                            noteColumn("-", 0, 0, (double)parts[k] / data.division, "",
+                                       "", nullptr, octSpace);
+                        if (k < partMark.size() && partMark[k] > 0)
+                            ccol = withDyn(withChord(ccol, chordMarkFor(partMark[k])),
+                                           dynMarkFor(partMark[k]));
+                        emit(ccol, n.startTicks + off, true);
                         off += parts[k];
                     }
                 } else if (ds.beams > 0) {
@@ -1514,22 +1587,30 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                                    ? lyricForNote(n.startTicks) : std::string();
                 // 和弦列的时值与单音同一套口径：表外档位拆成「和弦列 + 续列」，
                 // 否则 5/16 / 7/16 拍号里整小节一个和弦会少画一截。
-                const std::vector<long> cparts = splitNotatableTicks(durTicks, data.division);
+                std::vector<long> cparts;
+                std::vector<long> cpartMark;
+                planLongColumn(n.startTicks, durTicks, isMainTop, cparts, cpartMark);
+                const long cheadMark = cpartMark.empty() ? 0 : cpartMark[0];
                 const double chead = cparts.empty() ? beats
                                                     : (double)cparts[0] / data.division;
                 std::string ccol = graceHtml + withArticulation(
                          withDyn(withChord(chordColumn(tones, chead, csyl),
-                                           chordMarkFor(n.startTicks)),
-                                 dynMarkFor(n.startTicks)),
+                                           chordMarkFor(cheadMark > 0 ? cheadMark
+                                                                      : n.startTicks)),
+                                 dynMarkFor(cheadMark > 0 ? cheadMark : n.startTicks)),
                          ne.symbol());
                 if (player) ccol = withTick(ccol, n.startTicks);
                 emit(ccol, n.startTicks);
                 if (!cparts.empty()) {
                     long off = cparts[0];
                     for (size_t k = 1; k < cparts.size(); k++) {
-                        emit(noteColumn("-", 0, 0, (double)cparts[k] / data.division, "",
-                                        "", nullptr, octSpace),
-                             n.startTicks + off, true);
+                        std::string ctail =
+                            noteColumn("-", 0, 0, (double)cparts[k] / data.division, "",
+                                       "", nullptr, octSpace);
+                        if (k < cpartMark.size() && cpartMark[k] > 0)
+                            ctail = withDyn(withChord(ctail, chordMarkFor(cpartMark[k])),
+                                            dynMarkFor(cpartMark[k]));
+                        emit(ctail, n.startTicks + off, true);
                         off += cparts[k];
                     }
                 }

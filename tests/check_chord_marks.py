@@ -35,6 +35,10 @@ HTML 的 `.chordx` 必须是同一批记号，落在同一个小节，且小标�
     `usedChords.size()` 记，两者口径不同，不能互相抄（#70）。
   E 选项路：`--transpose +2` 与 `--pickup 1` 下三端仍须同批，且至少一例
     记号真的变了——「无论开关都对得上」的判据等于没量。
+  F 同小节长音内部换和弦（v1.269.0）：`parts.mid` 第 4 行 `1' 3' - [Csus4/G] 2'`
+    的和弦实际换在第 3 拍，旧版印在第 4 列——逐小节对位只看得见「这一小节有
+    没有」、看不见一列之差，所以一直是绿的。这里用内存样本把位置也钉住：
+    第 2 小节旋律一颗整小节长音，伴奏前半 Am、后半 F，要求两端都在。
 
 用法：
     python tests/check_chord_marks.py [--exe PATH] [--fixture NAME]
@@ -54,6 +58,9 @@ from collections import Counter
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 EDGE = os.path.join(ROOT, "tests", "fixtures", "edge")
+
+sys.path.insert(0, FIX)
+import make_fixture  # noqa: E402  (F 判据的内存素材构造器)
 
 # 产品会印的 11 种品质，长后缀在前，避免 m 先吃掉 m7b5。手写一份，
 # 不 import 产品代码（#27 同口径独立实现）。
@@ -251,6 +258,8 @@ def coverage_errors(st):
     if st["pickup_cases"] < MIN_PICKUP_CASES:
         out.append("--pickup 1 只核到 %d 例，少于下限 %d：长音内部换和弦"
                    "这一路没有样本" % (st["pickup_cases"], MIN_PICKUP_CASES))
+    if st.get("in_bar_cases", 0) < 1:
+        out.append("同小节长音内部换和弦的内存样本一份都没跑（F 判据空转）")
     return out
 
 
@@ -277,7 +286,7 @@ def audit(exe, only=None):
     errs = []
     st = {"pieces": 0, "chord_pieces": 0, "marks": 0, "bars_cmp": 0,
           "rejected": [], "trans_cases": 0, "trans_changed": 0,
-          "pickup_cases": 0, "changed_names": []}
+          "pickup_cases": 0, "changed_names": [], "in_bar_cases": 0}
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
         files = [os.path.join(FIX, only)]
@@ -333,6 +342,48 @@ def audit(exe, only=None):
                     if len(st["changed_names"]) < 3:
                         st["changed_names"].append(tag)
 
+        # F：同小节内一颗长音的延长线里换和弦（v1.269.0）。「没有音头」的
+        # 三条支路里，整小节休止与跨小节延长线先后补过（v1.196 / v1.266），
+        # 只有这条一直把记号推到下一列。`parts.mid` 第 4 行正好有这种形状
+        # （`1' 3' - [Csus4/G] 2'`，和弦实际换在第 3 拍，旧版印在第 4 列），
+        # 可逐小节对位只看得见「这一小节有没有」、看不见一列之差，所以一直
+        # 是绿的。这里用内存样本把位置也钉住：第 2 小节旋律一颗整小节长音，
+        # 伴奏前半 Am、后半 F，旧版会把 F 推给下一个和弦、直接被 C 顶掉。
+        synth = os.path.join(td, "marks_in_bar.mid")
+        try:
+            with open(synth, "wb") as f:
+                f.write(make_fixture.build_marks_in_bar())
+        except Exception as exc:      # 生成器坏了不许静默跳过（否则判据空转）
+            errs.append("内存素材 marks_in_bar 构造失败：%r" % (exc,))
+            synth = None
+        if synth is not None:
+            label = "marks_in_bar（内存生成：同小节长音内部换和弦）"
+            r, p, h, x = run(exe, synth, td, ("--verify",))
+            if r.returncode != 0:
+                errs.append("%s：退出码 %d（切列只许换列，不许把小节撑爆）"
+                            % (label, r.returncode))
+            else:
+                st["pieces"] += 1
+                st["in_bar_cases"] += 1
+                tb, tm, heads = text_chords(read(p))
+                xb, xm = xml_chords(read(x))
+                hn = html_chords(read(h))
+                st["marks"] += len(tm)
+                st["bars_cmp"] += len(set(tb) | set(xb))
+                errs.extend(mark_errors(label, tb, tm, xb, xm, hn))
+                errs.extend(vocab_errors(label, [n for _, n in tm] +
+                                         [n for _, n in xm] + hn))
+                errs.extend(declaration_errors(label, heads))
+                # 形状本身必须真到位：第 2 小节（索引 1）两个和弦都还在。
+                # 少一个说明记号又被推到下一列、被下一个和弦顶掉了（#28）。
+                got = Counter(n for b, n in xm if b == 1)
+                if got != Counter({"Am": 1, "F": 1}):
+                    errs.append("%s：第 2 小节应印 Am / F 各一次，"
+                                "MusicXML 实际 %s" % (label, dict(got)))
+                if len(set(n for _, n in xm)) < 3:
+                    errs.append("%s：整份应出现 3 种和弦（C / Am / F），实际 %s"
+                                % (label, sorted(set(n for _, n in xm))))
+
     if only:
         print("--fixture 单份模式：只核这一份，覆盖面下限不参与（CI 走全量）")
     else:
@@ -353,7 +404,7 @@ def audit(exe, only=None):
               % (len(errs), st["pieces"]))
         return 1
     print("和弦记号三端对账：A 三端同批 / B 逐小节对位 / C 词表闭合 / "
-          "D 声明与实印 / E 选项路，全部通过")
+          "D 声明与实印 / E 选项路 / F 同小节长音内部换和弦，全部通过")
     return 0
 
 
@@ -447,8 +498,12 @@ def self_test():
     full = {"pieces": MIN_PIECES, "chord_pieces": MIN_CHORD_PIECES,
             "marks": MIN_MARKS, "bars_cmp": MIN_BARS,
             "trans_cases": len(OPTION_CASES), "trans_changed": MIN_TRANS_CHANGED,
-            "pickup_cases": MIN_PICKUP_CASES}
+            "pickup_cases": MIN_PICKUP_CASES, "in_bar_cases": 1}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
+    # F 的内存素材构造器必须真能造出材料（造不出来时 F 会静默空转）
+    blob = make_fixture.build_marks_in_bar()
+    ck(len(blob) > 100 and blob[:4] == b"MThd",
+       "同小节长音样本构造器产出了合法 SMF 头（%d 字节）" % len(blob))
     for key in full:
         broke = dict(full)
         broke[key] = 0

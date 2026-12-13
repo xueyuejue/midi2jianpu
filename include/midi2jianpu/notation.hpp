@@ -177,6 +177,13 @@ long largestNotatableTicks(long ticks, int division);
 // 位置时，简谱只能记到最近的档位，差一个不足 1/8 拍的小洞）。
 bool canNotateExactly(long ticks, int division);
 
+// 记号（和弦 / 力度）落在「时值流」内部时的切点：markTick 在 (t, end) 内时
+// 返回切点（两段各自正好是一档时值，满足 nearestNotatableTicks(p) == p）。
+// 返回 0 = 切不开——调用方把记号印在这一段开头，时值流一个 tick 都不动。
+// 文本谱与 HTML 共用这一把尺子；MusicXML 按 tick 写 <offset>，不需要切。
+// 取证与三条推论见 notation.cpp 里 pickMarkCut 的注释（v1.268.0 / v1.269.0）。
+long pickMarkCut(long t, long end, long markTick, int division);
+
 // 谱面「写不出来」的空档门槛：不足半拍（八分休止）的空白不记休止符。
 // 三个输出层与 quantizeTiming() 共用这一个门槛。
 long restGateTicks(int division);
