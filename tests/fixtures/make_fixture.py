@@ -5143,5 +5143,54 @@ def build_section_part() -> bytes:
 
 
 
+def build_row_marks() -> bytes:
+    """逐行标记素材（v1.271.0）：中段既变拍号又转调，还带一个段落名。
+
+    三种「全局标记」的落点各不相同，本样本把三者放进同一个小节，
+    好让判据一次比出差别：
+
+      * 变拍号 4/4 → 3/4（第 5 小节起）——改变「这一行每小节有几拍」，每行都要标；
+      * 转调   1=C → 1=D（同一小节）  ——改变「这一行每个数字读作什么」，每行都要标；
+      * 段落名 `Chorus`（同一小节）   ——只是「从这里开始是新段落」，整份一次、
+        只标旋律行（v1.270.0 的口径）。
+
+    两条发声轨：Pad 每小节一个整小节柱式和弦（音符少，不是旋律），
+    Vocal 每拍一个四分音符（音符多，旋律在**第二条轨**——DAW 导出最常见）。
+    """
+    def bar_start(i):
+        return i * BAR if i < 4 else 4 * BAR + (i - 4) * (DIV * 3)
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))    # 120 BPM
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))         # 4/4
+    t0.add(0, meta(0x59, bytes([0, 0])))                # C 大调
+    t0.add(bar_start(4), meta(0x58, bytes([3, 2, 24, 8])))   # 3/4
+    t0.add(bar_start(4), meta(0x59, bytes([2, 0])))          # 1=D（两个升号）
+    t0.add(bar_start(4), meta(0x06, b"Chorus"))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Pad"))
+    t1.program(0, 0, 0)
+    for i in range(8):
+        length = BAR if i < 4 else DIV * 3
+        for p in (48, 52, 55):
+            t1.note(0, p, 70, bar_start(i), length)
+
+    t2 = Track()
+    t2.add(0, meta(0x03, b"Vocal"))
+    t2.program(1, 54, 0)
+    scale = [60, 62, 64, 65, 67, 69, 71, 72]
+    k = 0
+    for i in range(8):
+        beats = 4 if i < 4 else 3
+        for _ in range(beats * 2):      # 每拍两个八分音符：音符数远多于 Pad，
+            t2.note(1, scale[k % 8], 90, bar_start(i) + (k % (beats * 2)) * DIV // 2, DIV // 2)
+            k += 1
+
+    return (b"MThd" + struct.pack(">IHHH", 6, 1, 3, DIV)
+            + t0.render() + t1.render() + t2.render())
+
+
 if __name__ == "__main__":
     main()

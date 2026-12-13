@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2323 项）
+      - name: 单元测试（2337 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -306,6 +306,17 @@ jobs:
         run: |
           python3 tests/check_section_marks.py --self-test
           python3 tests/check_section_marks.py
+
+      - name: 变拍号 / 转调逐行落点三端对账（36 项自测 + 130 份素材）
+        # 变拍号与转调是「逐行生效」的全局标记：前者改变「这一行每小节有几拍」，
+        # 后者改变「这一行每个数字读作什么」，只看伴奏那一块也得知道。
+        # 旧版文本谱把两条写在 if (chords && ...) 里、HTML 的 .meter 门控在
+        # showTempo（第一行谱）上，伴奏行整段没有标记，而 MusicXML 每个 part
+        # 都重写了 <key> / <time>；判据另核三端同小节同取值、各 part 的
+        # <fifths> 序列相同、--no-dynamics 一个不少、三条选项路。
+        run: |
+          python3 tests/check_row_marks.py --self-test
+          python3 tests/check_row_marks.py
 
       - name: 歌词三端一致（13 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个

@@ -746,9 +746,12 @@ def main():
 
         h = open(mh, encoding="utf-8").read()
         check("4/4 → 3/4(第3小节) → 6/8(第5小节)" in h, "HTML 页眉写出拍号摘要")
-        check(h.count("class='meter'>") == 2 and
-              "class='meter'>3/4" in h and "class='meter'>6/8" in h,
-              "HTML 恰好两个拍号标签，且标在正确的小节")
+        # 变拍号是「逐行生效」的标记（v1.271.0）：这一份有两条谱行，
+        # 每行各标一次 3/4 与 6/8，所以是 4 个而不是 2 个。
+        check(h.count("class='meter'>") == 4 and
+              h.count("class='meter'>3/4") == 2 and
+              h.count("class='meter'>6/8") == 2,
+              "HTML 两条谱行各标两个拍号标签（逐行生效）")
         check(h.count("class='tempo'>") == 2, "变速标记与拍号标记共存")
         check(h.count("<span class='measure'>") == 12,
               "两条轨各 6 小节，没有跳号或补错", str(h.count("<span class='measure'>")))

@@ -15276,6 +15276,114 @@ int main() {
         }
     }
 
+    std::cout << "\n测试 变拍号 / 转调的标记逐行落点 (v1.271.0)\n";
+    {
+        // 与上一个测试同一套两条轨（Pad 伴奏、Vocal 旋律，旋律不在第一条轨），
+        // 但这次中段既变拍号（4/4 → 3/4）又转调（1=C → 1=D），还带一个段落名。
+        // 三种全局标记的落点各不相同，正是本测试要钉死的对照：
+        //   * 变拍号 / 转调：改变的是「这一行每个数字怎么读」，**每一行都要标**；
+        //   * 段落名：只是「从这里开始是新段落」，与哪一行无关，只在旋律行标一次。
+        // 旧版文本谱把前两条也写在 `if (chords && ...)` 里（chords 只给旋律行），
+        // HTML 的 .meter 门控在 showTempo（第一行谱）上，伴奏行因此整段没有任何
+        // 变拍号 / 转调标记，而 MusicXML 每个 part 都重写了 <key> / <time>。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.keySig = KeySignature{0, false, true};
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Pad";
+        d.trackNames[1] = "Vocal";
+        d.channelProgram[0] = 0;
+        d.channelProgram[1] = 54;
+        // 第 0~1 小节 4/4（1920 tick），第 2 小节起 3/4（1440 tick）。
+        d.timeSigChanges.push_back({0, TimeSignature{4, 2, true}});
+        d.timeSigChanges.push_back({3840, TimeSignature{3, 2, true}});
+        d.keySigChanges.push_back({0, KeySignature{0, false, true}});
+        d.keySigChanges.push_back({3840, KeySignature{2, false, true}});   // 1=D
+        const long barStart[4] = {0, 1920, 3840, 5280};
+        const int barBeats[4] = {4, 4, 3, 3};
+        for (int bar = 0; bar < 4; bar++) {
+            const long len = (long)barBeats[bar] * 480;
+            for (int p : {48, 52, 55}) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.pitch = p; n.velocity = 70;
+                n.startTicks = barStart[bar]; n.durationTicks = len;
+                n.rawDurationTicks = len;
+                d.notes.push_back(n);
+            }
+            for (int i = 0; i < barBeats[bar]; i++) {
+                NoteEvent n;
+                n.track = 1; n.channel = 1; n.pitch = 62; n.velocity = 90;
+                n.startTicks = barStart[bar] + (long)i * 480;
+                n.durationTicks = 480; n.rawDurationTicks = 480;
+                d.notes.push_back(n);
+            }
+        }
+        d.markers = {{0, "Intro"}, {3840, "Chorus"}};
+        const KeyEstimate key{0, true};
+
+        const std::string jp = formatJianpu(d, key);
+        const std::string xml = renderMusicXml(d, key);
+        const std::string html = renderHtml(d, key, "t.mid");
+
+        const size_t jpPad = jp.find("[Pad]");
+        const size_t jpVocal = jp.find("[Vocal]");
+        check(jpPad != std::string::npos && jpVocal != std::string::npos &&
+              jpPad < jpVocal,
+              "样本第一行是伴奏 Pad、第二行才是旋律 Vocal");
+        if (jpPad != std::string::npos && jpVocal != std::string::npos) {
+            const std::string padSeg = jp.substr(jpPad, jpVocal - jpPad);
+            const std::string vocSeg = jp.substr(jpVocal);
+            check(padSeg.find("[3/4]") != std::string::npos,
+                  "文本谱：伴奏行也标了变拍号（旧版只标旋律行）");
+            check(padSeg.find("[转1=D]") != std::string::npos,
+                  "文本谱：伴奏行也标了转调（同一串数字换含义却无提示）");
+            check(vocSeg.find("[3/4]") != std::string::npos &&
+                  vocSeg.find("[转1=D]") != std::string::npos,
+                  "文本谱：旋律行照旧标变拍号与转调");
+            check(padSeg.find("[Intro]") == std::string::npos &&
+                  padSeg.find("[Chorus]") == std::string::npos,
+                  "文本谱：段落名仍然只在旋律行（全局一次，不跟着逐行复制）");
+            check(vocSeg.find("[Chorus]") != std::string::npos,
+                  "文本谱：旋律行有第二个段落名");
+        }
+
+        // MusicXML：每个 part 各重写一次 <key>（1=D = 两个升号）与 <time>（3/4）。
+        const size_t p1 = xml.find("<part id=\"P1\">");
+        const size_t p2 = xml.find("<part id=\"P2\">");
+        check(p1 != std::string::npos && p2 != std::string::npos && p1 < p2,
+              "MusicXML 两个 part 按轨序写出");
+        if (p1 != std::string::npos && p2 != std::string::npos) {
+            const std::string sx1 = xml.substr(p1, p2 - p1);
+            const std::string sx2 = xml.substr(p2);
+            check(sx1.find("<fifths>2</fifths>") != std::string::npos &&
+                  sx2.find("<fifths>2</fifths>") != std::string::npos,
+                  "MusicXML：两个 part 都写了转调后的 <key>");
+            check(sx1.find("<beats>3</beats>") != std::string::npos &&
+                  sx2.find("<beats>3</beats>") != std::string::npos,
+                  "MusicXML：两个 part 都写了变拍号后的 <time>");
+        }
+
+        // HTML：伴奏块里两条标记都在（旧版 .meter 被 showTempo 吞掉）。
+        const size_t hPad = html.find("<h3>Pad");
+        const size_t hVocal = html.find("<h3>Vocal");
+        check(hPad != std::string::npos && hVocal != std::string::npos &&
+              hPad < hVocal,
+              "HTML 第一行是 Pad、第二行是 Vocal");
+        if (hPad != std::string::npos && hVocal != std::string::npos) {
+            const std::string hPadSeg = html.substr(hPad, hVocal - hPad);
+            const std::string hVocSeg = html.substr(hVocal);
+            check(hPadSeg.find("class='meter'>3/4") != std::string::npos,
+                  "HTML：伴奏行的标记行有变拍号");
+            check(hPadSeg.find("class='keychg'>转 1=D") != std::string::npos,
+                  "HTML：伴奏行的标记行有转调");
+            check(hPadSeg.find("class='section'") == std::string::npos,
+                  "HTML：段落名不跟着逐行复制");
+            check(hVocSeg.find("class='section'>Chorus") != std::string::npos,
+                  "HTML：段落名在旋律行");
+        }
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

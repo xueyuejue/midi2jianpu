@@ -1101,12 +1101,18 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
             // 弱起小节不编号，第一个完整小节才是 1（见 BarGrid::measureNumber）
             if (bar > 0) body << "<span class='barno'>" << grid.measureNumber(bar) << "</span>";
 
-            // 中途变拍号：把新拍号标在变化那一小节的标记行。
+            // 中途变拍号：把新拍号标在变化那一小节的标记行，**每一行都标**。
+            // 变拍号改变的是「这一行每小节有几拍」，伴奏行的小节线同样按新拍子
+            // 划；旧版把这一条门控在 showTempo（第一行谱）上，第二行起只剩小节
+            // 线变了却没有标签，而下面两行的转调标记一直是不门控的——同一个
+            // 标记行里两条标记口径不一致（v1.271.0）。
             // 页眉的摘要说明「什么时候变」，这里说明「从哪一栏开始按新拍子数」。
-            if (showTempo && grid.meterChangedAt(bar))
+            if (grid.meterChangedAt(bar))
                 body << "<span class='meter'>" << grid.sigForBar(bar).toString() << "</span>";
 
-            // 中途转调：标在换调那一小节。页眉写完整链条，这里指出
+            // 中途转调：同样**每一行都标**——简谱的数字是首调唱名，转调后同一串
+            // 数字换了音高（`1,+3,+5,` 在 1=C 是 C 大三和弦、1=F 是 F 大三和弦），
+            // 只看伴奏那一块也要知道 `1` 换了含义。页眉写完整链条，这里指出
             // 「从哪一栏起按新调唱」，与拍号 / 速度标记同在标记行。
             if (keys.keyChangedAtBar(bar, grid))
                 body << "<span class='keychg'>转 "
@@ -1311,7 +1317,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                     if (b > 0 && b % measuresPerRow == 0) body << "</div><div class='row'>";
                     body << "<span class='measure'><span class='marks'>";
                     if (b > 0) body << "<span class='barno'>" << grid.measureNumber(b) << "</span>";
-                    if (showTempo && grid.meterChangedAt(b))
+                    if (grid.meterChangedAt(b))
                         body << "<span class='meter'>" << grid.sigForBar(b).toString() << "</span>";
                     if (keys.keyChangedAtBar(b, grid))
                         body << "<span class='keychg'>转 "

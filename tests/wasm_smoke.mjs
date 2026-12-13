@@ -361,9 +361,11 @@ if (existsSync(meterPath)) {
   const mh = mc.call('midi2jianpu_html', -1, 1);
   check(mh && mh.includes('4/4 → 3/4(第3小节) → 6/8(第5小节)'),
     'WASM 版页眉写出拍号摘要（旧产物只会写最后一个 6/8）');
-  check(mh && (mh.match(/class='meter'>/g) || []).length === 2
-    && mh.includes("class='meter'>3/4") && mh.includes("class='meter'>6/8"),
-    'WASM 版谱面标出两个新拍号');
+  // 变拍号是「逐行生效」的标记（v1.271.0）：两条谱行各标一次 3/4 与 6/8。
+  check(mh && (mh.match(/class='meter'>/g) || []).length === 4
+    && (mh.match(/class='meter'>3\/4/g) || []).length === 2
+    && (mh.match(/class='meter'>6\/8/g) || []).length === 2,
+    'WASM 版谱面两条谱行各标两个新拍号');
   check(mh && !mh.includes('弱起'), 'WASM 版不再误判弱起');
   check(mh && mh.includes('歌词：MIDI 内置（24 音节）')
     && (mh.match(/class='sgrp'/g) || []).length === 2,
