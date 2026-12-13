@@ -1372,17 +1372,32 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                     {
                         const long bstart = grid.barStart(b);
                         const long bend = grid.barEnd(b);
-                        const std::string emptyDyn = dynMarkFor(bend - 1);
+                        // 列边界：和弦换名与力度换档走同一条口径（v1.276.0）。
+                        // 旧版只按和弦 tick 拆列，力度用 dynMarkFor(bend - 1)
+                        // 一次吞掉整小节的档位、只留最后一档贴在第一列：一小
+                        // 节换两次档时中间那档整条消失（文本谱 `0 - [p] 0 [ff] 0`
+                        // 两条、XML 两条 <offset>，HTML 只剩 ff），换一次档时
+                        // 位置也落在第一列而不是出事那一拍。档位 tick 直接进
+                        // cuts，每列印该列起点生效的那一档。
                         std::vector<long> cuts;
                         for (auto it2 = chordAt.upper_bound(bstart);
                              it2 != chordAt.end() && it2->first < bend; ++it2)
                             cuts.push_back(it2->first);
+                        std::string probeDyn = lastDyn;
+                        for (const auto& m : expr.dynamicStepsInside(bstart, bend,
+                                                                    partChannel)) {
+                            if (m.dynamic.empty() || m.dynamic == probeDyn) continue;
+                            cuts.push_back(m.tick);
+                            probeDyn = m.dynamic;
+                        }
+                        std::sort(cuts.begin(), cuts.end());
+                        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
                         double restBeats = (double)grid.barSpan(b) / data.division;
                         if (cuts.empty()) {
                             body << withDyn(withChord(noteColumn("0", 0, 0, restBeats,
                                                                  "", "", nullptr, octSpace),
                                                       chordMarkFor(bstart)),
-                                            emptyDyn);
+                                            dynMarkFor(bstart));
                         } else {
                             long s = bstart;
                             for (size_t i = 0; i <= cuts.size(); i++) {
@@ -1392,7 +1407,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                                 std::string col = noteColumn("0", 0, 0, rb, "", "",
                                                              nullptr, octSpace);
                                 col = withChord(col, chordMarkFor(s));
-                                if (i == cuts.size()) col = withDyn(col, emptyDyn);
+                                col = withDyn(col, dynMarkFor(s));
                                 body << col;
                                 s = e;
                             }

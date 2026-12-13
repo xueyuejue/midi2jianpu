@@ -7111,6 +7111,84 @@ int main() {
         plain.dynamics.push_back({0, 100, 0});
         check(renderHtml(plain, key, "t").find("dynx") == std::string::npos,
               "没有中途换档时不输出 dynx 样式");
+        // 整小节静默 + 小节**内部**换档：HTML 补齐路径要按档位拆列（v1.276.0）。
+        // v1.274 那一版只钉了「档位落在小节线上」；落在静默小节内部的档位是
+        // 补齐路径的另一个格子：旧实现只按和弦 tick 拆列，力度用
+        // dynMarkFor(bend - 1) 一次吞掉整小节、只留最后一档贴在第一列。一小节
+        // 换两次档时中间那档整条消失（文本谱与 XML 各两条），换一次档时位置
+        // 也落在第一列而不是出事那一拍。这里按 HTML 的列序钉死「第几列」。
+        {
+            const KeyEstimate skey{0, true};
+            MidiData sd;
+            sd.division = 480;
+            sd.timeSig.valid = true;
+            sd.trackNames[0] = "Piano";
+            NoteEvent sn;
+            sn.track = 0; sn.channel = 0; sn.velocity = 96;
+            sn.durationTicks = 480;
+            for (int bar : {0, 2, 4}) {
+                for (int i = 0; i < 4; i++) {
+                    sn.pitch = 60 + i;
+                    sn.startTicks = bar * 1920 + i * 480;
+                    sn.startSeconds = sn.startTicks / 960.0;
+                    sd.notes.push_back(sn);
+                }
+            }
+            sd.dynamics.push_back({0, 90, 0});                 // 第 1 小节 f
+            sd.dynamics.push_back({1920 + 960, 20, 0});        // 第 2 小节第 3 拍 p
+            sd.dynamics.push_back({3 * 1920 + 480, 110, 0});   // 第 4 小节第 2 拍 ff
+            sd.dynamics.push_back({3 * 1920 + 1440, 50, 0});   // 第 4 小节第 4 拍 mp
+
+            const std::string stxt = formatJianpu(sd, skey);
+            check(occurrences(stxt, "[p]") == 1 &&
+                  occurrences(stxt, "[ff]") == 1 &&
+                  occurrences(stxt, "[mp]") == 1,
+                  "文本谱三个内部档位都要印出来（中间那档不许被吞）");
+            const std::string shtm = renderHtml(sd, skey, "t");
+            check(occurrences(shtm, "class='dynx'>p<") == 1 &&
+                  occurrences(shtm, "class='dynx'>ff<") == 1 &&
+                  occurrences(shtm, "class='dynx'>mp<") == 1,
+                  "HTML 也要印齐三个内部档位（旧版只剩最后一档）");
+            // 逐列对位：第 2 小节两列（p 第二列）、第 4 小节三列（ff 第二列、
+            // mp 第三列）。「贴在第一列」与「落在出事那一拍」只数总数分不开。
+            auto barSeg = [&](const char* mark, const char* next) {
+                const size_t a = shtm.find(std::string("class='barno'>") + mark + "<");
+                const size_t b = shtm.find(std::string("class='barno'>") + next + "<");
+                if (a == std::string::npos || b == std::string::npos || b <= a)
+                    return std::string();
+                return shtm.substr(a, b - a);
+            };
+            auto countBefore = [&](const std::string& s, size_t pos,
+                                   const char* needle) {
+                size_t c = 0, at = 0;
+                const std::string pat(needle);
+                for (;;) {
+                    at = s.find(pat, at);
+                    if (at == std::string::npos || at >= pos) break;
+                    ++c;
+                    at += pat.size();
+                }
+                return c;
+            };
+            const std::string s2 = barSeg("2", "3");
+            const std::string s4 = barSeg("4", "5");
+            check(!s2.empty() && !s4.empty(), "第 2/4 小节的片断要能切出来");
+            check(occurrences(s2, "<span class='note ") == 2,
+                  "静默且单档换位：第 2 小节应拆成两列（1 拍 + 3 拍）");
+            check(occurrences(s4, "<span class='note ") == 3,
+                  "静默且两档换位：第 4 小节应拆成三列（1 + 2 + 1 拍）");
+            // .dynx 印在列**内部**，所以数到的列头含它自己那一列：第 k 列
+            // （0 起）对应 countBefore == k + 1。贴在第一列时 p 的计数是 1。
+            const size_t pAt = s2.find("class='dynx'>p<");
+            check(pAt != std::string::npos && countBefore(s2, pAt, "<span class='note ") == 2,
+                  "HTML 的 p 必须落在第 2 小节**第二列**（贴第一列 = 没按档位拆列）");
+            const size_t ffAt = s4.find("class='dynx'>ff<");
+            const size_t mpAt = s4.find("class='dynx'>mp<");
+            check(ffAt != std::string::npos && mpAt != std::string::npos &&
+                  countBefore(s4, ffAt, "<span class='note ") == 2 &&
+                  countBefore(s4, mpAt, "<span class='note ") == 3,
+                  "HTML 的 ff / mp 必须落在第 4 小节第二 / 第三列");
+        }
 
         // v1.72.0 试听播放器（--player）：默认不生成任何东西，开了才带数据。
         // 这也是零回归的护栏——不带开关的页面必须一个字节都不多。

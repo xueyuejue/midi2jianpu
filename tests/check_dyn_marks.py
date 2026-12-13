@@ -67,6 +67,16 @@
     小节的 `switchToBar()` 顶出来。样本 `make_fixture.build_rest_dyn()`：第 1
     小节第 2 拍 ff→p、第 3 小节第 3 拍 p→f，要求文本谱记号落在第 0/2 小节
     （第 1/3 小节出现记号 = 又被推到下一行行首），HTML 对应小节有 `.dynx`。
+  K 静默小节的**内部**换档（v1.276.0）：I 修的是「档位落在小节线上」，K 是
+    同一条补齐路径的另一个格子——档位落在**没有音头的那个小节内部**。HTML
+    的补齐路径只按和弦 tick 拆列，力度用 `dynMarkFor(bend - 1)` 一次吞掉整
+    小节的档位、只留最后一档贴在第一列：一小节换两次档时中间那档整条消失
+    （文本谱与 MusicXML 各两条，HTML 只剩一条），换一次档时位置也落在第一列
+    而不是出事那一拍。样本 `make_fixture.build_empty_bar_dyn_steps()`：第 2
+    小节全空、第 3 拍换 p（单档考位置），第 4 小节全空、第 2 拍 ff + 第 4 拍
+    mp（两档考「中间那档会不会被吞」）。判据要求 HTML 逐列对位：第 2 小节
+    `[[], ['p']]`、第 4 小节 `[[], ['ff'], ['mp']]`，XML `<offset>` 960 /
+    480+1440——「贴在第一列」与「落在出事那一拍」在这里分得开。
 
 用法：
     python tests/check_dyn_marks.py [--exe PATH] [--fixture NAME]
@@ -185,6 +195,38 @@ def xml_marks_text(s):
 
 # ------------------------------------------------------------------- HTML ---
 
+RE_XML_NUMBERED = re.compile(r"<measure number=\"(\d+)\">(.*?)</measure>", re.S)
+RE_HTML_MEASURE_SEG = re.compile(
+    r"<span class='measure'>(.*?)(?=<span class='measure'>|</div></div></div>)",
+    re.S)
+
+
+def html_measure_columns(s):
+    """HTML → [(小节序号, [每列的记号名, ...]), ...]。
+
+    列由 `<span class='note` 划界；`.dyn`（小节标记行）不在任何音符列里，
+    所以这里读到的只有 `.dynx`。断言「第几列」是 K 判据的核心：只数总数时
+    「贴在第一列」与「落在出事那一拍」一模一样（#70 / #87）。
+    """
+    m = RE_HTML_BODY.search(s)
+    body = s[m.start():] if m else s
+    out = []
+    for bi, meas in enumerate(RE_HTML_MEASURE_SEG.findall(body)):
+        cols = re.split(r"(?=<span class='note )", meas)[1:]
+        out.append((bi, [RE_HTML_DYN.findall(c) for c in cols]))
+    return out
+
+
+def xml_dyn_offsets(s):
+    """MusicXML → {小节序号: [<offset>, ...]}（没有 offset 的档位不计）。"""
+    out = {}
+    for num, bod in RE_XML_NUMBERED.findall(s):
+        offs = [int(o) for o in re.findall(r"<offset>(\d+)</offset>", bod)]
+        if offs:
+            out.setdefault(int(num) - 1, []).extend(offs)
+    return out
+
+
 def html_marks_text(s):
     """HTML → ([(标记名)], dyn 个数, dynx 个数)。
 
@@ -263,6 +305,9 @@ def coverage_errors(st):
         out.append("整小节静默处换档的内存样本一份都没跑（I 判据空转）")
     if st.get("rest_cases", 0) < 1:
         out.append("换档落在休止段起点的内存样本一份都没跑（J 判据空转）")
+    if st.get("mid_bar_cases", 0) < 1:
+        out.append("整小节静默、小节内部换档的内存样本一份都没跑"
+                   "（K 判据空转）")
     if st.get("html_dyn", 0) < MIN_DYN_CLASS:
         out.append("HTML 的 `.dyn`（小节起点记号）一处都没数到：判据只量了"
                    "音符粒度那一半")
@@ -307,7 +352,8 @@ def audit(exe, only=None):
     st = {"pieces": 0, "bars_cmp": 0, "marks": 0, "html_dyn": 0,
           "html_dynx": 0, "neg_cases": 0, "rejected": [], "events": 0,
           "track_cases": 0, "track_drops": 0, "track_drop_names": [],
-          "in_bar_cases": 0, "silent_cases": 0, "rest_cases": 0}
+          "in_bar_cases": 0, "silent_cases": 0, "rest_cases": 0,
+          "mid_bar_cases": 0}
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
         files = [os.path.join(FIX, only)]
@@ -602,6 +648,77 @@ def audit(exe, only=None):
                         errs.append("%s [--no-dynamics]：还剩 %d 个记号"
                                     % (label, left))
 
+        # K：整小节静默 + 换了**两次**档（v1.276.0）
+        # I 判据的样本把换档放在小节线上，修好的是补齐路径的「小节起点」
+        # 那一条；落在静默小节**内部**的档位是另一条：补齐路径只按和弦 tick
+        # 拆列，力度用 dynMarkFor(bend - 1) 一次吞掉整小节、只留最后一档贴在
+        # 第一列。样本五小节：第 2 小节全空、第 3 拍换 p（单档考位置），第 4
+        # 小节全空、第 2 拍 ff + 第 4 拍 mp（两档考中间那档会不会被吞）。
+        synth = os.path.join(td, "empty_bar_steps.mid")
+        try:
+            with open(synth, "wb") as f:
+                f.write(make_fixture.build_empty_bar_dyn_steps())
+        except Exception as exc:      # 生成器坏了不许静默跳过（#28）
+            errs.append("内存素材 empty_bar_steps 构造失败：%r" % (exc,))
+            synth = None
+        if synth is not None:
+            label = "empty_bar_steps（内存生成：静默小节内部换档）"
+            r, p, h, x = run(exe, synth, td, ("--verify",))
+            if r.returncode != 0:
+                errs.append("%s：退出码 %d（素材必须能出谱、拍数必须守恒）"
+                            % (label, r.returncode))
+            else:
+                st["pieces"] += 1
+                st["mid_bar_cases"] += 1
+                ts, xs, hs = read(p), read(x), read(h)
+                tb, tm = text_marks_text(ts)
+                xb, xm = xml_marks_text(xs)
+                hn, n_dyn, n_dynx = html_marks_text(hs)
+                st["bars_cmp"] += len(set(tb) | set(xb))
+                st["marks"] += len(tm)
+                st["html_dyn"] += n_dyn
+                st["html_dynx"] += n_dynx
+                declared = text_header_dyn(ts)
+                if declared is not None:
+                    st["events"] += declared
+                errs.extend(mark_errors(label, tb, tm, xb, xm, hn))
+                errs.extend(vocab_errors(label, [n for _, n in tm] +
+                                         [n for _, n in xm] + hn))
+                errs.extend(declare_errors(label, declared, len(tm)))
+                # 文本谱：第 2 小节 1 拍休止 + p + 2 拍休止；第 4 小节 ff 在
+                # 第 2 拍、mp 在第 4 拍。档位被吞或被推走都会在这里现形。
+                want = [(0, "f"), (1, "p"), (3, "ff"), (3, "mp")]
+                if sorted(tm) != want:
+                    errs.append("%s：档位应落在 %s，实际 %s"
+                                % (label, want, sorted(tm)))
+                # HTML 逐列：第 2 小节两列（p 在第二列，不是第一列），第 4
+                # 小节三列（ff 第二列、mp 第三列）。只数总数分不开「贴在第
+                # 一列」与「落在出事那一拍」（#70 / #87）。
+                cols = dict(html_measure_columns(hs))
+                if cols.get(1) != [[], ["p"]]:
+                    errs.append("%s：HTML 第 2 小节逐列应为 [[], ['p']]，"
+                                "实际 %r——p 贴在第一列说明补齐路径没按档位"
+                                "拆列" % (label, cols.get(1)))
+                if cols.get(3) != [[], ["ff"], ["mp"]]:
+                    errs.append("%s：HTML 第 4 小节逐列应为 [[], ['ff'], "
+                                "['mp']]，实际 %r——少一条说明中间那档被"
+                                "dynMarkFor(bend - 1) 吞了"
+                                % (label, cols.get(3)))
+                # XML 的 <offset> 是原 tick 的尺子：960 / 480+1440。
+                offs = xml_dyn_offsets(xs)
+                if offs.get(1) != [960] or offs.get(3) != [480, 1440]:
+                    errs.append("%s：XML offset 应为 {1: [960], 3: [480, 1440]}，"
+                                "实际 %r" % (label, offs))
+                r2, p2, h2, x2 = run(exe, synth, td, ["--no-dynamics"])
+                if r2.returncode == 0:
+                    st["neg_cases"] += 1
+                    left = (len(text_marks_text(read(p2))[1]) +
+                            len(xml_marks_text(read(x2))[1]) +
+                            len(html_marks_text(read(h2))[0]))
+                    if left:
+                        errs.append("%s [--no-dynamics]：还剩 %d 个记号"
+                                    % (label, left))
+
         # E：关得掉 —— 至少两份真带记号的素材上，三端必须清零
         for name in neg_from[:2]:
             mid = os.path.join(FIX, name)
@@ -674,7 +791,8 @@ def audit(exe, only=None):
     print("力度记号三端对账：A 三端同批 / B 逐小节对位 / C 词汇表 / D 声明与实印"
           " / E 关得掉 / F 单轨选择 / "
           "G 休止与跨小节长音内部换档 / H 同小节长音内部换档 / "
-          "I 整小节静默处换档 / J 休止段起点换档，全部通过")
+          "I 整小节静默处换档 / J 休止段起点换档 / "
+          "K 静默小节内部换档，全部通过")
     return 0
 
 
@@ -773,11 +891,12 @@ def self_test():
     full = {"pieces": MIN_PIECES, "bars_cmp": MIN_BARS, "marks": MIN_MARKS,
             "html_dyn": MIN_DYN_CLASS, "html_dynx": MIN_DYNX, "neg_cases": 2,
             "track_cases": MIN_TRACK_CASES, "track_drops": 1,
-            "in_bar_cases": 1, "silent_cases": 1, "rest_cases": 1}
+            "in_bar_cases": 1, "silent_cases": 1, "rest_cases": 1,
+            "mid_bar_cases": 1}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in ("pieces", "bars_cmp", "marks", "html_dyn", "html_dynx",
                 "neg_cases", "track_cases", "in_bar_cases", "silent_cases",
-                "rest_cases"):
+                "rest_cases", "mid_bar_cases"):
         broke = dict(full)
         broke[key] = 0
         ck(coverage_errors(broke) != [], "%s=0 必须报未核" % key)
@@ -816,6 +935,36 @@ def self_test():
     blob_silent = make_fixture.build_empty_bar_dyn()
     ck(len(blob_silent) > 100 and blob_silent[:4] == b"MThd",
        "内存素材 build_empty_bar_dyn 造出了合法 SMF")
+
+    # K：HTML 逐列解析——「第几列」必须真的读得出来，否则 K 的断言退化成
+    # 「数总数」，而总数相同正是「贴在第一列」与「落在出事那一拍」的差别（#70）
+    hcol = ("<body><span class='measure'><span class='marks'>"
+            "<span class='dyn'>f</span></span><span class='notes'>"
+            "<span class='note half'><span class='dynx'>p</span>0</span>"
+            "<span class='note half'>0</span></span></span>"
+            "</div></div></div>")
+    ck(html_measure_columns(hcol) == [(0, [["p"], []])],
+       "HTML 逐列解析应读成 [[p], []]：%r" % (html_measure_columns(hcol),))
+    hcol2 = ("<body><span class='measure'><span class='marks'>"
+             "<span class='barno'>2</span></span><span class='notes'>"
+             "<span class='note quarter'>0</span>"
+             "<span class='note half'><span class='dynx'>ff</span>0</span>"
+             "<span class='note quarter'><span class='dynx'>mp</span>0</span>"
+             "</span></span></div></div></div>")
+    ck(html_measure_columns(hcol2) == [(0, [[], ["ff"], ["mp"]])],
+       "两档的逐列位置必须读得出来：%r" % (html_measure_columns(hcol2),))
+    xoff = ('<measure number="2"><direction><offset>960</offset></direction>'
+            '</measure><measure number="4"><offset>480</offset>'
+            '<offset>1440</offset></measure>')
+    ck(xml_dyn_offsets(xoff) == {1: [960], 3: [480, 1440]},
+       "XML offset 应按小节读成 {1: [960], 3: [480, 1440]}：%r"
+       % (xml_dyn_offsets(xoff),))
+    blob_steps = make_fixture.build_empty_bar_dyn_steps()
+    ck(len(blob_steps) > 100 and blob_steps[:4] == b"MThd",
+       "内存素材 build_empty_bar_dyn_steps 造出了合法 SMF")
+    # 与 I 的样本必须是两份不同素材：同数不同义就退化成重复核同一份（#70）
+    ck(blob_steps != blob_silent,
+       "静默小节内部换档的样本不许与「小节线换档」那份逐字节相同")
 
     # F：单轨选择下「一例都没减记号」= 选择没生效，必须报
     broke = dict(full)

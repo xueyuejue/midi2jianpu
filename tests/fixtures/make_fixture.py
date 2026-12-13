@@ -5347,5 +5347,55 @@ def build_rest_dyn() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_empty_bar_dyn_steps() -> bytes:
+    """整小节静默 + 小节**内部**换档的复合样本（v1.276.0）。
+
+    `build_empty_bar_dyn()` 把换档放在小节线上，修好的是「小节起点」那一条；
+    落在静默小节**内部**的档位是另一条支路：HTML 的补齐路径只按和弦 tick
+    拆列，力度用 `dynMarkFor(bend - 1)` 一次吞掉整小节的档位、只留最后一档
+    贴在第一列——一小节换两次档时中间那档整条消失（文本谱与 MusicXML 各有
+    两条），换一次档时位置也落在第一列而不是出事那一拍。
+
+    五小节，第 2、4 小节全空：
+        第 1 小节  四个四分音符，CC11 在曲首给 f
+        第 2 小节  全空，CC11 在**第 3 拍**给 p（单档：只考位置）
+        第 3 小节  四个四分音符，保持 p
+        第 4 小节  全空，CC11 在**第 2 拍**给 ff、**第 4 拍**给 mp
+                   （两档：既考位置，也考中间那档会不会被吞掉）
+        第 5 小节  四个四分音符，保持 mp
+
+    期望三端逐列对位：
+        文本谱  第 2 小节 `0 - [p] 0 -`，第 4 小节 `0 [ff] 0 - [mp] 0`
+        HTML    第 2 小节两列（p 在第二列）、第 4 小节三列（ff 第二列、
+                mp 第三列）——「第一列」与「出事那一拍」在这里分得开
+        XML     第 2 小节 `<offset>960</offset>`，第 4 小节 480 / 1440
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])   # CC11 Expression，通道 0
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+
+    t1.add(0, cc(90))                               # f
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 1 小节
+        t1.note(0, p, 90, i * DIV, DIV)
+    t1.add(BAR + 2 * DIV, cc(20))                   # 第 2 小节第 3 拍 -> p
+    for i, p in enumerate((67, 65, 64, 62)):        # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+    t1.add(3 * BAR + DIV, cc(110))                  # 第 4 小节第 2 拍 -> ff
+    t1.add(3 * BAR + 3 * DIV, cc(50))               # 第 4 小节第 4 拍 -> mp
+    for i, p in enumerate((60, 64, 67, 72)):        # 第 5 小节
+        t1.note(0, p, 90, 4 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()
