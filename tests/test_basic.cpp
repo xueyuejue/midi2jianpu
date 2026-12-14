@@ -15904,6 +15904,90 @@ int main() {
         check(occurrences(hdx, "<offset>") == 2, "MusicXML 两条 <offset>");
     }
 
+    // ---- v1.279.0：同小节长音里一条直画也只印第一条（含补洞支路） ----
+    //
+    // 缺陷三：第三条「没有音头」的支路——noteEnd <= barEnd 的整颗长音——仍
+    // 只看 firstMark 交回的第一条。第一条 +7 tick 切不开就印段头、整颗画完，
+    // mf 被下一小节音头顶出来、mp 又被同名去重吞掉。带上一段留下的洞时
+    // （printShift != 0）旧版连 firstMark 都不调，三档全被推迟。
+    {
+        const KeyEstimate key{0, true};
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 96;
+
+        // K5：第 2 小节一颗全音符，三档挤在它内部。
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.trackNames[0] = "Piano";
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 60 + i; n.startTicks = i * 480; n.startSeconds = i * 0.5;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        }
+        n.pitch = 67; n.startTicks = 1920; n.startSeconds = 2.0;
+        n.durationTicks = 1920; n.durationSeconds = 2.0;
+        d.notes.push_back(n);
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 67 - i; n.startTicks = 3 * 1920 + i * 480;
+            n.startSeconds = (3 * 1920 + i * 480) / 960.0;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        }
+        d.dynamics.push_back({0, 90, 0});        // f
+        d.dynamics.push_back({1927, 20, 0});     // p   +7，切不开
+        d.dynamics.push_back({1970, 70, 0});     // mf  +50，切不开
+        d.dynamics.push_back({3360, 50, 0});     // mp  +1440 = 第 4 拍
+
+        const std::string txt = formatJianpu(d, key);
+        check(txt.find("[p] [mf] 5 - - [mp] -") != std::string::npos,
+              "同小节长音里前两档退段头、第三档切在延长线上");
+        const size_t b1 = txt.find('|');
+        const size_t b2 = txt.find('|', b1 + 1);
+        check(txt.find("[mf]") < b2 && txt.find("[mp]") < b2,
+              "两条后档都留在第 2 小节，不许被下一小节顶走");
+        check(occurrences(txt, "[p]") == 1 && occurrences(txt, "[mf]") == 1 &&
+              occurrences(txt, "[mp]") == 1,
+              "三档各印一次，同名去重不许把 mf 吞掉");
+        check(occurrences(renderHtml(d, key, "t"), "class='dynx") == 3,
+              "HTML 同一小节三列各带一档");
+        check(occurrences(renderMusicXml(d, key), "<offset>") == 3,
+              "MusicXML 三条 <offset> 都落在原小节");
+
+        // K6：上一列留 7 tick 洞、补进长音第一列——另一条独立支路。
+        MidiData h;
+        h.division = 480;
+        h.timeSig.valid = true;
+        h.trackNames[0] = "Piano";
+        n.pitch = 60; n.startTicks = 0; n.startSeconds = 0;
+        n.durationTicks = 480; n.durationSeconds = 0.5;
+        h.notes.push_back(n);
+        n.pitch = 67; n.startTicks = 1927; n.startSeconds = 1927 / 960.0;
+        n.durationTicks = 1913; n.durationSeconds = 1913 / 960.0;
+        h.notes.push_back(n);
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 67 - i; n.startTicks = 3 * 1920 + i * 480;
+            n.startSeconds = (3 * 1920 + i * 480) / 960.0;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            h.notes.push_back(n);
+        }
+        h.dynamics.push_back({0, 90, 0});        // f
+        h.dynamics.push_back({1934, 20, 0});     // p   （补洞后 +7）
+        h.dynamics.push_back({1977, 70, 0});     // mf
+        h.dynamics.push_back({3367, 50, 0});     // mp
+
+        const std::string htxt = formatJianpu(h, key);
+        check(htxt.find("[p] [mf] [mp]") != std::string::npos,
+              "补洞支路也按段头队列把三档留在同一小节（不许推到下一小节）");
+        const size_t h2 = htxt.find('|', htxt.find('|') + 1);
+        check(htxt.find("[mf]") < h2 && htxt.find("[mp]") < h2,
+              "补洞时两条后档也不许被推到下一小节");
+        check(occurrences(renderHtml(h, key, "t"), "class='dynx") == 3,
+              "补洞样本 HTML 同样三列");
+        check(occurrences(renderMusicXml(h, key), "<offset>") == 3,
+              "补洞样本 MusicXML 同样三条 <offset>");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

@@ -5557,5 +5557,86 @@ def build_dyn_in_held_head() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_dyn_multi_in_bar_note() -> bytes:
+    """同小节长音里挤三档，前两条切不开（v1.279.0）。
+
+    缺陷：v1.269.0 给第三条「没有音头」的支路（同小节长音）加的记号处理只
+    看 firstMark() 交回的**第一条**；第一条切不开就印段头、整颗按一次
+    emitDurationTokens 画完，后两条被下一小节的音头顶出来（其中一条整条
+    消失）。另一族的两条支路已在 v1.278.0 改成扫到底，这里仍是一次直画
+    （#86：一族内部按 if 分支清点）。
+
+    四小节：第 1 小节四个四分音符；第 2 小节一颗 4 拍全音符，内部 CC11
+    在 +7t → p、+50t → mf、+1440t（第 4 拍）→ mp；第 3/4 小节四个四分音符。
+
+    三端期望：文本谱 `[p] [mf] 5 - - [mp] -`（前两条退段头、第三档切在
+    1.5 拍）、HTML 第 2 小节三列、MusicXML `<offset>` 7 / 50 / 1440。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))                               # 曲首 f
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 1 小节
+        t1.note(0, p, 90, i * DIV, DIV)
+    t1.note(0, 67, 90, BAR, BAR)                    # 第 2 小节：一颗全音符
+    t1.add(BAR + 7, cc(20))                         # +7t   -> p
+    t1.add(BAR + 50, cc(70))                        # +50t  -> mf
+    t1.add(BAR + 3 * DIV, cc(50))                    # +1440 -> mp
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+    for i, p in enumerate((67, 65, 64, 62)):        # 第 4 小节
+        t1.note(0, p, 90, 3 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
+def build_dyn_multi_in_bar_note_hole() -> bytes:
+    """同上，但上一列留了 7 tick 的洞、洞要补进长音的第一列（v1.279.0）。
+
+    旧实现只要 `printShift != 0` 就**连 firstMark 都不调**（避免洞补偿与
+    切点同时生效时算错位置），整颗长音里的三档全被推迟到下一小节音头，
+    其中一档与上一档同名时还会被去重吞掉。样本第 2 小节长音起点 1927：
+    第 1 小节第 1 拍一个音，后面 3 拍 +7 tick 的休止在发射器里留下 7 tick
+    洞；长音时值取 BAR - 7，补上洞正好一整拍网格。
+
+    三端期望：文本谱 `[p] [mf] 5 - - [mp] -`，HTML 第 2 小节三列，XML
+    `<offset>` 14 / 57 / 1447（记号跟着补洞后的长音一起前移 7 tick）。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))
+    t1.note(0, 60, 90, 0, DIV)                      # 第 1 小节第 1 拍
+    start = BAR + 7                                 # 休止 7 tick 吸短留下洞
+    t1.note(0, 67, 90, start, BAR - 7)              # 第 2 小节整小节长音
+    t1.add(start + 7, cc(20))
+    t1.add(start + 50, cc(70))
+    t1.add(start + 3 * DIV, cc(50))
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+    for i, p in enumerate((67, 65, 64, 62)):        # 第 4 小节
+        t1.note(0, p, 90, 3 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()
