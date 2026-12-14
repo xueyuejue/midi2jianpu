@@ -1014,8 +1014,14 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
         size_t midDynIdx = 0;
         auto dynMarkFor = [&](long tick) -> std::string {
             std::string label;
+            // 同名去重要按「这一段已经决定要印的最后一档」比（v1.281.0，#92）：
+            // cur 跟着这一批 midDyn 逐条走，不能再拿入口时那把过期的 lastDyn。
+            // 旧版 f→ff→f 往返时回返的 ff 与入口 lastDyn 同名被跳过，HTML 少档；
+            // 文本谱与 MusicXML 按 tick 照印，三端不同批。
+            std::string cur = lastDyn;
             while (midDynIdx < midDyn.size() && midDyn[midDynIdx].tick <= tick) {
-                if (midDyn[midDynIdx].dynamic != lastDyn) label = midDyn[midDynIdx].dynamic;
+                const std::string& d = midDyn[midDynIdx].dynamic;
+                if (!d.empty() && d != cur) { label = d; cur = d; }
                 ++midDynIdx;
             }
             if (!label.empty()) lastDyn = label;
@@ -1045,9 +1051,19 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                      it != chordAt.end() && it->first < endTick; ++it)
                     if (it->second != lastChord) marks.push_back(it->first);
             }
-            for (const auto& m : midDyn)
-                if (m.tick > startTick && m.tick < endTick && m.dynamic != lastDyn)
-                    marks.push_back(m.tick);
+            // 与 dynMarkFor 同一把尺子（v1.281.0）：curDyn 先吃到段头那一档，
+            // 段内再逐条推进。旧版拿入口 lastDyn 比，f→ff→f 往返里回返的 f
+            // 与入口同名被跳过，那一档就没有自己的列——dynMarkFor 再被调用时
+            // 已越过它的 tick，文本谱 / XML 的档位在 HTML 里整条消失。
+            std::string curDyn = lastDyn;
+            for (const auto& m : midDyn) {
+                if (m.dynamic.empty()) continue;
+                if (m.tick <= startTick) { curDyn = m.dynamic; continue; }
+                if (m.tick >= endTick) break;
+                if (m.dynamic == curDyn) continue;
+                marks.push_back(m.tick);
+                curDyn = m.dynamic;
+            }
             if (marks.empty()) {           // 没有内部记号：沿用原来的拆段结果
                 parts = splitNotatableTicks(durTicks, data.division);
                 partMark.assign(parts.size(), 0);

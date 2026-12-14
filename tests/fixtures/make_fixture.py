@@ -5677,5 +5677,78 @@ def build_dyn_roundtrip_in_rest() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_dyn_roundtrip_in_note() -> bytes:
+    """四分音符列里的力度档位往返（v1.281.0）。
+
+    缺陷：HTML writer 的 dynMarkFor / planLongColumn 拿入口时那把过期的
+    lastDyn 做同名去重。三次往返 f→ff→f→ff→f 时，回返档与入口同名被
+    跳过——文本谱 / XML 五档都在原小节，HTML 只剩三档。
+
+    四小节：第 2 小节四个四分音符，CC11 在 +50t→ff、+240t→f、
+    +480t→ff、+720t→f。三端期望：五档（含曲首 f）全在第 2 小节，
+    HTML 第 2 小节四列、XML <offset> 50 / 240 / 480 / 720。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))                           # 曲首 f
+    t1.note(0, 60, 90, 0, DIV)                  # 第 1 小节
+    for i, p in enumerate((60, 62, 64, 65)):    # 第 2 小节四个四分音符
+        t1.note(0, p, 90, BAR + i * DIV, DIV)
+    for i, p in enumerate((67, 65, 64, 62)):    # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+    t1.add(BAR + 50, cc(110))                   # ff
+    t1.add(BAR + 240, cc(90))                   # f（回到曲首那一档）
+    t1.add(BAR + 480, cc(110))                  # ff
+    t1.add(BAR + 720, cc(90))                   # f
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
+def build_dyn_roundtrip_in_held_head() -> bytes:
+    """长音段头附近两档挤在一个记谱网格里（v1.281.0）。
+
+    缺陷：emitMarkedSpan 在 pickMarkCut 找到切点后把 markFrom 直接跳到
+    cut（+7t 的 ff 切到 +60t），落在中间的 +50t 回返档被整条吞掉；
+    文本谱两档、HTML / XML 四档，三端不同批。
+
+    四小节：第 2 小节四个四分音符，CC11 在 +7t→ff、+50t→f、
+    +480t→ff。三端期望四档（含曲首 f）全在第 2 小节，HTML 三列、
+    XML <offset> 7 / 50 / 480。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))                           # 曲首 f
+    t1.note(0, 60, 90, 0, DIV)                  # 第 1 小节
+    for i, p in enumerate((60, 62, 64, 65)):    # 第 2 小节四个四分音符
+        t1.note(0, p, 90, BAR + i * DIV, DIV)
+    for i, p in enumerate((67, 65, 64, 62)):    # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+    t1.add(BAR + 7, cc(110))                    # ff
+    t1.add(BAR + 50, cc(90))                    # f（回返档）
+    t1.add(BAR + 480, cc(110))                  # ff
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

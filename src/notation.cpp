@@ -2224,7 +2224,13 @@ static std::string formatTrack(
             if (!hasMark) break;
             printMarkAt(cut, chord, dyn);
             cur = cut;
-            markFrom = cut;
+            // markFrom 只越过「刚处理的那一条」，不能跳到 cut（v1.281.0）：
+            // cut 是 pickMarkCut 找的记谱网格点，可能落在下一条记号的后面
+            // （+7t 的 ff 切到 +60t，而 +50t 就有一条回返的 f）。旧版直接
+            // markFrom = cut 把中间那条整条吞掉，文本谱少档、HTML / XML
+            // 照 tick 全印，三端不同批。交给下一轮时 markTick <= cur 会走
+            // cut==0 的退路，把吞掉的档印在 cur（这一段段头），一条不丢。
+            markFrom = markTick + 1;
             first = false;
         }
         return hole;

@@ -16037,6 +16037,80 @@ int main() {
               "MusicXML 三条 <offset> 都落在原小节");
     }
 
+    // ---- v1.281.0：力度往返在 HTML 列与切点退路上的两处吞档 ----
+    // A) 四分音符列三次往返 f→ff→f→ff→f：HTML writer 的 dynMarkFor /
+    //    planLongColumn 拿入口时那把过期的 lastDyn 去重，回返档与入口
+    //    同名被跳过，文本谱 / XML 五档都在原小节，HTML 只剩三档。
+    // B) +7t 的 ff 切到 +60t，中间的 +50t 回返 f 被 emitMarkedSpan
+    //    的 markFrom = cut 整条吞掉，文本谱两档、HTML / XML 四档。
+    {
+        const KeyEstimate key{0, true};
+        auto base = [&]() {
+            MidiData d;
+            d.division = 480;
+            d.timeSig.valid = true;
+            d.trackNames[0] = "Piano";
+            NoteEvent n;
+            n.track = 0; n.channel = 0; n.velocity = 96;
+            n.pitch = 60; n.startTicks = 0; n.startSeconds = 0;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+            for (int i = 0; i < 4; i++) {
+                n.pitch = 60 + i; n.startTicks = 1920 + i * 480;
+                n.startSeconds = (1920 + i * 480) / 960.0;
+                n.durationTicks = 480; n.durationSeconds = 0.5;
+                d.notes.push_back(n);
+            }
+            for (int i = 0; i < 4; i++) {
+                n.pitch = 67 - i; n.startTicks = 2 * 1920 + i * 480;
+                n.startSeconds = (2 * 1920 + i * 480) / 960.0;
+                n.durationTicks = 480; n.durationSeconds = 0.5;
+                d.notes.push_back(n);
+            }
+            d.dynamics.push_back({0, 90, 0});  // 曲首 f
+            return d;
+        };
+        // A：四次换档全在第 2 小节，HTML 四处带记号的列
+        {
+            MidiData d = base();
+            d.dynamics.push_back({1920 + 50, 110, 0});   // ff
+            d.dynamics.push_back({1920 + 240, 90, 0});   // f
+            d.dynamics.push_back({1920 + 480, 110, 0});  // ff
+            d.dynamics.push_back({1920 + 720, 90, 0});   // f
+            const std::string txt = formatJianpu(d, key);
+            const std::string html = renderHtml(d, key, "t");
+            const std::string xml = renderMusicXml(d, key);
+            check(occurrences(txt, "[f]") == 3 && occurrences(txt, "[ff]") == 2,
+                  "三次往返五档都在文本谱 GOT=" + txt);
+            check(occurrences(html, "class='dynx") == 4,
+                  "HTML 四次往返换档各占一列（旧版只印两条）");
+            check(occurrences(xml, "<offset>") == 4,
+                  "MusicXML 四条 <offset> 都在原小节");
+            const size_t b2 = txt.find('|', txt.find('|') + 1);
+            check(occurrences(txt.substr(0, b2), "[ff]") == 2,
+                  "回返的 ff 不许被推迟到下一小节行首");
+        }
+        // B：+7t 的 ff 与 +50t 的回返 f 挤在同一个网格里
+        {
+            MidiData d = base();
+            d.dynamics.push_back({1920 + 7, 110, 0});    // ff
+            d.dynamics.push_back({1920 + 50, 90, 0});    // f（回返档）
+            d.dynamics.push_back({1920 + 480, 110, 0});  // ff
+            const std::string txt = formatJianpu(d, key);
+            const std::string html = renderHtml(d, key, "t");
+            const std::string xml = renderMusicXml(d, key);
+            check(occurrences(txt, "[f]") == 2 && occurrences(txt, "[ff]") == 2,
+                  "切点之后的回返档不被 markFrom=cut 吞掉 GOT=" + txt);
+            check(occurrences(html, "class='dynx") == 3,
+                  "HTML 三列各带一档");
+            check(occurrences(xml, "<offset>") == 3,
+                  "MusicXML 三条 <offset> 都在原小节");
+            const size_t b2 = txt.find('|', txt.find('|') + 1);
+            check(txt.find("[f]") < b2,
+                  "回返的 f 不许被推到下一小节行首");
+        }
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

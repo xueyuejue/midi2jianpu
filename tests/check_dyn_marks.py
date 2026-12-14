@@ -116,6 +116,18 @@
     原小节。样本 `build_dyn_roundtrip_in_rest()`：第 2 小节全静默，
     +50t→ff、+240t→f、+720t→ff，要求三档全在第 2 小节、HTML 三列、
     XML offset 50 / 240 / 720。
+  K8 四分音符列里的档位**三次往返**（v1.281.0）：HTML writer 的
+    dynMarkFor / planLongColumn 拿入口时那把过期的 lastDyn 做同名去重，
+    f→ff→f→ff→f 时回返档与入口同名被跳过——文本谱 / XML 五档都在原
+    小节，HTML 只剩三档。样本 `build_dyn_roundtrip_in_note()`：第 2
+    小节四个四分音符，+50t→ff、+240t→f、+480t→ff、+720t→f，要求
+    五档全在第 2 小节、HTML 四列、XML offset 50 / 240 / 480 / 720。
+  K9 长音段头附近两档挤在一个记谱网格里（v1.281.0）：emitMarkedSpan
+    在 pickMarkCut 找到切点后把 markFrom 直接跳到 cut（+7t 的 ff 切到
+    +60t），落在中间的 +50t 回返 f 被整条吞掉；文本谱两档、HTML /
+    XML 四档。样本 `build_dyn_roundtrip_in_held_head()`：第 2 小节一颗
+    全音符，+7t→ff、+50t→f、+480t→ff，要求四档全在第 2 小节、
+    HTML 三列、XML offset 7 / 50 / 480。
 
 用法：
     python tests/check_dyn_marks.py [--exe PATH] [--fixture NAME]
@@ -155,7 +167,7 @@ RE_HTML_BODY = re.compile(r"<body")
 RE_STAT_DYN = re.compile(r"力度 (\d+)")
 
 # 下限（都按实测值留出余量，各自能红）。
-MIN_PIECES = 140      # 实测 144（130 份素材 + edge/ 3 份里的 2 份 + 内存生成 12 份）
+MIN_PIECES = 140      # 实测 146（130 份素材 + edge/ 3 份里的 2 份 + 内存生成 14 份）
 MIN_BARS = 40         # 带记号的小节下界（0 对 0 的空小节不算核过），实测 55
 MIN_MARKS = 72        # 记号总数下界（v1.279.0 又加 K5/K6 各四条 → 实测 87）
 MIN_DYNX = 1          # HTML 的 `dynx`（音符粒度换档）必须真出现过
@@ -366,6 +378,12 @@ def coverage_errors(st):
     if st.get("roundtrip_cases", 0) < 1:
         out.append("整小节静默里力度往返的内存样本一份都没跑"
                    "（K7 判据空转：段头队列的同名去重口径没量到）")
+    if st.get("note_roundtrip_cases", 0) < 1:
+        out.append("四分音符列里三次力度往返的内存样本一份都没跑"
+                   "（K8 判据空转：HTML dynMarkFor / planLongColumn 的去重口径没量到）")
+    if st.get("held_roundtrip_cases", 0) < 1:
+        out.append("长音段头附近两档挤一个网格的内存样本一份都没跑"
+                   "（K9 判据空转：切点之后 markFrom 跳到 cut 会不会吞档没量到）")
     if st.get("html_dyn", 0) < MIN_DYN_CLASS:
         out.append("HTML 的 `.dyn`（小节起点记号）一处都没数到：判据只量了"
                    "音符粒度那一半")
@@ -414,7 +432,8 @@ def audit(exe, only=None):
           "mid_bar_cases": 0, "offbeat_cases": 0,
           "multi_rest_cases": 0, "held_head_cases": 0,
           "bar_note_cases": 0, "bar_hole_cases": 0,
-          "roundtrip_cases": 0}
+          "roundtrip_cases": 0, "note_roundtrip_cases": 0,
+          "held_roundtrip_cases": 0}
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
         files = [os.path.join(FIX, only)]
@@ -1106,6 +1125,71 @@ def audit(exe, only=None):
                         errs.append("%s [--no-dynamics]：三端还剩 %d 个记号"
                                     % (label, left))
 
+        # K8 / K9：两处往返（v1.281.0）。K7 是整小节**静默**里的往返，
+        # 这两条分别钉「有音头的四分音符列」（HTML 两处 stale lastDyn）与
+        # 「长音段头两档挤一个网格」（emitMarkedSpan 的 markFrom 跳到 cut）。
+        for key, gen, label, want, cols, offs in (
+            ("note_roundtrip_cases", make_fixture.build_dyn_roundtrip_in_note,
+             "dyn_roundtrip_in_note（内存生成：四分音符列三次往返）",
+             [(0, "f"), (1, "f"), (1, "f"), (1, "ff"), (1, "ff")],
+             [0, 2, 3, 4], {1: [50, 240, 480, 720]}),
+            ("held_roundtrip_cases", make_fixture.build_dyn_roundtrip_in_held_head,
+             "dyn_roundtrip_in_held_head（内存生成：长音段头两档挤一个网格）",
+             [(0, "f"), (1, "f"), (1, "ff"), (1, "ff")],
+             [0, 1, 4], {1: [7, 50, 480]}),
+        ):
+            synth = os.path.join(td, key + ".mid")
+            try:
+                with open(synth, "wb") as f:
+                    f.write(gen())
+            except Exception as exc:
+                errs.append("%s：内存素材构造失败：%r" % (label, exc))
+                synth = None
+            if synth is None:
+                continue
+            r, p, h, x = run(exe, synth, td, ("--verify",))
+            if r.returncode != 0:
+                errs.append("%s：退出码 %d（素材必须能出谱、拍数必须守恒）"
+                            % (label, r.returncode))
+                continue
+            st["pieces"] += 1
+            st[key] += 1
+            ts, xs, hs = read(p), read(x), read(h)
+            tb, tm = text_marks_text(ts)
+            xb, xm = xml_marks_text(xs)
+            hn, n_dyn, n_dynx = html_marks_text(hs)
+            st["bars_cmp"] += len(set(tb) | set(xb))
+            st["marks"] += len(tm)
+            st["html_dyn"] += n_dyn
+            st["html_dynx"] += n_dynx
+            declared = text_header_dyn(ts)
+            if declared is not None:
+                st["events"] += declared
+            errs.extend(mark_errors(label, tb, tm, xb, xm, hn))
+            errs.extend(vocab_errors(label, [n for _, n in tm] +
+                                     [n for _, n in xm] + hn))
+            errs.extend(declare_errors(label, declared, len(tm)))
+            if sorted(tm) != want:
+                errs.append("%s：档位应落在 %s，实际 %s" % (label, want, sorted(tm)))
+            cols_got = dict(html_measure_columns(hs))
+            got = [i for i, c in enumerate(cols_got.get(1) or []) if c]
+            if got != cols:
+                errs.append("%s：HTML 第 2 小节带记号的列应为 %s，实际 %r"
+                            % (label, cols, got))
+            offs_got = xml_dyn_offsets(xs)
+            if offs_got.get(1) != offs[1]:
+                errs.append("%s：XML offset 应为 %r，实际 %r"
+                            % (label, offs, offs_got))
+            r2, p2, h2, x2 = run(exe, synth, td, ("--no-dynamics",))
+            if r2.returncode != 0:
+                errs.append("%s [--no-dynamics]：退出码 %d" % (label, r2.returncode))
+            else:
+                left = (len(text_marks_text(read(p2))[1]) +
+                        len(xml_marks_text(read(x2))[1]) +
+                        len(html_marks_text(read(h2))[0]))
+                if left:
+                    errs.append("%s [--no-dynamics]：三端还剩 %d 个记号" % (label, left))
+
         # E：关得掉 —— 至少两份真带记号的素材上，三端必须清零
         for name in neg_from[:2]:
             mid = os.path.join(FIX, name)
@@ -1182,7 +1266,8 @@ def audit(exe, only=None):
           "K 静默小节内部换档 / K2 静默小节非整拍换档 / "
           "K3 一段挤三条换档 / K4 长音首小节换档 / "
           "K5 同小节长音里三条挤在一起 / K6 补洞长音里三条挤在一起 / "
-          "K7 静默小节里力度往返，全部通过")
+          "K7 静默小节里力度往返 / K8 四分音符列三次往返 / "
+          "K9 长音段头两档挤一个网格，全部通过")
     return 0
 
 
@@ -1285,7 +1370,8 @@ def self_test():
             "mid_bar_cases": 1, "offbeat_cases": 1,
             "multi_rest_cases": 1, "held_head_cases": 1,
             "bar_note_cases": 1, "bar_hole_cases": 1,
-            "roundtrip_cases": 1}
+            "roundtrip_cases": 1, "note_roundtrip_cases": 1,
+            "held_roundtrip_cases": 1}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     ck(any("K2" in e for e in coverage_errors(dict(full, offbeat_cases=0))),
        "非整拍换档的内存样本一份没跑时必须报未核（K2 判据空转）")
@@ -1299,6 +1385,10 @@ def self_test():
        "补洞长音三条挤在一起没跑时必须报未核（K6 判据空转）")
     ck(any("K7" in e for e in coverage_errors(dict(full, roundtrip_cases=0))),
        "静默小节力度往返没跑时必须报未核（K7 判据空转）")
+    ck(any("K8" in e for e in coverage_errors(dict(full, note_roundtrip_cases=0))),
+       "四分音符列三次往返没跑时必须报未核（K8 判据空转）")
+    ck(any("K9" in e for e in coverage_errors(dict(full, held_roundtrip_cases=0))),
+       "长音段头挤档没跑时必须报未核（K9 判据空转）")
     for key in ("pieces", "bars_cmp", "marks", "html_dyn", "html_dynx",
                 "neg_cases", "track_cases", "in_bar_cases", "silent_cases",
                 "rest_cases", "mid_bar_cases"):
@@ -1329,6 +1419,12 @@ def self_test():
     b7 = make_fixture.build_dyn_roundtrip_in_rest()
     ck(len(b7) > 100 and b7[:4] == b"MThd" and b7 != b5 and b7 != b6,
        "往返样本 build_dyn_roundtrip_in_rest 造出了第三份 SMF")
+    b8 = make_fixture.build_dyn_roundtrip_in_note()
+    b9 = make_fixture.build_dyn_roundtrip_in_held_head()
+    ck(len(b8) > 100 and b8[:4] == b"MThd" and b8 not in (b5, b6, b7),
+       "三次往返样本 build_dyn_roundtrip_in_note 造出了第四份 SMF")
+    ck(len(b9) > 100 and b9[:4] == b"MThd" and b9 not in (b5, b6, b7, b8),
+       "长音段头样本 build_dyn_roundtrip_in_held_head 造出了第五份 SMF")
 
     # I：HTML 逐小节 .dyn 解析——静默小节缺一条必须被看见
     hsample = ("<body><span class='measure'><span class='marks'>"
