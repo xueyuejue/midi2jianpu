@@ -5397,5 +5397,78 @@ def build_empty_bar_dyn_steps() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_empty_bar_span_rest() -> bytes:
+    """5/8 的空小节：整小节休止 2.5 拍（v1.277.0）。
+
+    5/8 一小节是 1200 tick = 2.5 拍，而时值档位表里没有 2.5 这一档
+    （1 / 1.5 / 2 / 3 / 4 / 6 拍都在，2.5 不在）。两端都按「取最近档画一列」
+    的旧口径处理：HTML 的补齐路径把 raw 2.5 直接交给 noteColumn，durStyleOf
+    吸附到半个音符 = 2 拍；文本谱的整小节休止带 mayFillBar，也不拆段。
+    于是一整个小节凭空短半拍——HTML 读 2 拍、文本谱读 2 拍、MusicXML 却是
+    1200 tick，而 --verify 的空档模型用同一把尺子把这半拍记成「印不出来的
+    空档」放过（判据与实现同源，见 #89）。
+
+    三小节，第 2 小节全空：
+        第 1 / 3 小节  2 拍 + 0.5 拍两个音（都落在 1/8 拍网格上）
+        第 2 小节      全空 -> 必须画成 `0 - -_`（2 + 0.5），合计 2.5 拍
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([5, 3, 24, 8])))     # 5/8
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    bar = 5 * (DIV * 4 // 8)                        # 1200 tick
+    for base, pitches in ((0, (60, 62)), (2 * bar, (64, 65))):
+        t1.note(0, pitches[0], 90, base, 2 * DIV)   # 2 拍
+        t1.note(0, pitches[1], 90, base + 2 * DIV, DIV // 2)   # 0.5 拍
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
+def build_empty_bar_offbeat_dyn() -> bytes:
+    """4/4 的空小节里两处**非整拍**换档（v1.277.0）。
+
+    pickMarkCut 要求切点两侧各自「正好是一档时值」，而 emitDurationTokens
+    早就会把 2.5 / 3.5 拍拆成两段。判据比发射器严一档，后果成对出现：
+    `1.5 拍` 的切点被拒 -> 记号退回段头，而 `emitRestUntil` 在 cut==0 时整段
+    break，同一段里后面那条 `3.5 拍` 的记号连扫描都没有机会——文本谱只剩
+    `[p] 0 - - -`，ff 被下一小节的 switchToBar 顶到行首，而 MusicXML 两个
+    <offset>（720 / 1680）都在第 2 小节里。
+
+    三小节，第 2 小节全空：
+        第 1 小节  四个四分音符
+        第 2 小节  全空，CC11 在**第 1.5 拍**给 p、**第 3.5 拍**给 ff
+        第 3 小节  四个四分音符，保持 ff
+
+    期望三端：文本谱 `0. [p] 0 - [ff] 0_`（1.5 + 1 + 1 + 0.5 = 4 拍）；
+    HTML 三列（p 第二列、ff 第三列）；XML <offset> 720 / 1680。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])             # CC11 Expression，通道 0
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))                               # 曲首 f
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 1 小节
+        t1.note(0, p, 90, i * DIV, DIV)
+    t1.add(BAR + DIV + DIV // 2, cc(20))            # 第 2 小节 1.5 拍 -> p
+    t1.add(BAR + 3 * DIV + DIV // 2, cc(110))       # 第 2 小节 3.5 拍 -> ff
+    for i, p in enumerate((67, 65, 64, 62)):        # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

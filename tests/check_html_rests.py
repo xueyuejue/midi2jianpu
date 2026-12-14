@@ -60,6 +60,9 @@ from xml_norm import (strip_direction_staff, strip_print_block,
                       normalize_timeline_notice, normalize_beam_oct_css)
 import regress_skip
 
+sys.path.insert(0, FIX)
+import make_fixture  # noqa: E402
+
 # 与 src/html_writer.cpp::kExactRestSteps 同源：units = 拍数 * 16。
 # 只包含 durStyleOf() 能精确还原的档位，否则拆出来的列又会被取最近档。
 EXACT_STEPS = (
@@ -282,6 +285,113 @@ def missing_rest_segments(html_segs, xml_segs_ex, fixture=""):
             "（共 %.3f 拍）" % (len(must), sum(must))]
 
 
+def html_measure_rest_beats(html):
+    """逐小节把休止列的拍数加起来（0 起算的列表）。
+
+    整小节没有音头时，HTML 走的是「补齐空小节」那一条支路：那些列同样带
+    `.note`，但**不带 `data-t`**，而 `check_html_bars.py` 只核带 `data-t` 的
+    列——这条路径的列长于是从来没被任何判据量过。v1.277.0 实测：5/8 的空
+    小节 HTML 读 2 拍、MusicXML 是 1200 tick，短半拍没人报（#79 语料形状
+    盲区 + #39 核到 vs 核对）。
+
+    只按 `<span class='measure'` 切块，块内把 `col_rest_beats()` 认得的列
+    加起来；小节里有音头时它照样返回「那一小节里休止列的总拍数」，所以
+    判据要拿它跟「同一小节的非休止列」一起看，不能单独当小节时长。
+    """
+    out = []
+    for chunk in html.split("<span class='measure'")[1:]:
+        tot = 0.0
+        for cls, attrs, body in COL_RE.findall(chunk):
+            b = col_rest_beats(cls, attrs, body)
+            if b is not None:
+                tot += b
+        out.append(tot)
+    return out
+
+
+def xml_measure_rest_beats(xml):
+    """逐小节把**休止**的时值加起来（拍），只取第一个 <part>。
+
+    与 `html_measure_rest_beats()` 同一把尺子：只数休止，不数音符。拿整小节
+    总时长去比会把「有音头的小节」（HTML 侧休止合计 0）误判成少印整小节，
+    v1.277.0 第一版判据就是这么误报的，改法是把两侧都限制在休止上。
+
+    单声部样本（本判据用的那几份）才准：多声部的小节里有 `<backup>`，把
+    各 `<note>` 的 <duration> 直接相加会把时间轴重复计一遍。
+    """
+    m = DIV_RE.search(xml)
+    div = int(m.group(1)) if m else 480
+    body = re.findall(r"<part\b[^>]*>(.*?)</part>", xml, re.S)
+    body = body[0] if body else xml
+    out = []
+    for meas in re.findall(r"<measure\b[^>]*>(.*?)</measure>", body, re.S):
+        tot = 0
+        for nb in NOTE_RE.findall(meas):
+            if "<rest" not in nb:
+                continue            # 音符不算：HTML 那边也只数 0 列
+            du = DUR_RE.search(nb)
+            if du:
+                tot += int(du.group(1))
+        out.append(tot / div if div else 0.0)
+    return out
+
+
+def audit_synthetic(exe):
+    """磁盘语料里没有的拍号形状：整小节休止落不进任何一档时值（v1.277.0）。
+
+    130 份素材的拍号只有 2/4 / 3/4 / 4/4 / 6/8 这几类，整小节休止正好是
+    1 / 1.5 / 2 / 3 拍，全在档位表里——「补出来的那一列画不出一档」这条
+    路径因此从来没被列长判据量过。这里在内存里造一份 5/8、第 2 小节全空
+    （2.5 拍，档位表里没有），写临时目录再核三件事：
+
+      * 逐小节：HTML 的休止列合计 == MusicXML 的小节时长；
+      * `--verify` 退出码 0（这份样本本应完全守恒）；
+      * `--verify` 判「每小节拍数守恒」，而不是把少印的半拍记成「印不出来的
+        空档」放过——空档模型与写谱实现同源时，判据会跟着缺陷一起漂。
+
+    返回 (问题列表, 核过份数)。
+    """
+    try:
+        data = make_fixture.build_empty_bar_span_rest()
+    except Exception as exc:            # 生成器坏了不许静默跳过（#28）
+        return ["内存素材 build_empty_bar_span_rest 构造失败：%r" % (exc,)], 0
+    errs = []
+    with tempfile.TemporaryDirectory() as td:
+        mid = os.path.join(td, "span_rest.mid")
+        with open(mid, "wb") as f:
+            f.write(data)
+        r = render(exe, mid, td, "span")
+        hs = html_measure_rest_beats(r["html"].decode("utf-8", "replace"))
+        xs = xml_measure_rest_beats(r["xml"].decode("utf-8", "replace"))
+        if len(hs) != 3 or len(xs) != 3:
+            errs.append("span_rest：HTML 数到 %d 小节 / MusicXML 数到 %d 小节，"
+                        "本应各 3 小节（解析器坏掉时判据会退化成空转）"
+                        % (len(hs), len(xs)))
+        else:
+            for i, (h, x) in enumerate(zip(hs, xs), 1):
+                if abs(h - x) > EPS:
+                    errs.append("span_rest：第 %d 小节 HTML 休止列合计 %.3f 拍，"
+                                "MusicXML 的休止是 %.3f 拍——整小节休止被吸附到"
+                                "更短的档位，这一小节凭空少 %.3f 拍"
+                                % (i, h, x, x - h))
+            if abs(xs[1] - 2.5) > EPS:
+                errs.append("span_rest：第 2 小节 MusicXML 是 %.3f 拍，应 2.5 拍"
+                            "（5/8）：样本本身不对，判据失去参照" % xs[1])
+        v = subprocess.run([exe, mid, "--verify"], capture_output=True, timeout=120)
+        vout = v.stdout.decode("utf-8", "replace")
+        if v.returncode != 0:
+            errs.append("span_rest：--verify 退出码 %d（这份样本本应完全守恒）"
+                        % v.returncode)
+        if "只能近似记谱" in vout:
+            errs.append("span_rest：--verify 把少印的半拍判成「只能近似记谱」"
+                        "——空档模型与写谱实现用的是同一把尺子，判据跟着缺陷"
+                        "一起漂，抓不到这类少拍")
+        elif "每小节拍数守恒" not in vout:
+            errs.append("span_rest：--verify 没给出「每小节拍数守恒」的结论"
+                        "（话术变了要同步判据，不能默认通过）")
+    return errs, 1
+
+
 def render(exe, mid, td, tag):
     out = {}
     for flag, ext in (("--output", "txt"), ("--html", "html"),
@@ -318,10 +428,14 @@ def audit(exe, verbose=True):
                 errors.append("%s: %s" % (stem, msg))
             for msg in missing_rest_segments(hs, xs_ex, os.path.basename(mid)):
                 errors.append("%s: %s" % (stem, msg))
+    syn_errs, syn_n = audit_synthetic(exe)
+    errors.extend(syn_errs)
+    if syn_n == 0:
+        errors.append("合成样本一份都没跑成功（5/8 空小节那条路径本次未核）")
     errors.extend(coverage_errors(mids, total_segs))
     if verbose:
-        print("fixtures %d / HTML 休止段 %d / 总拍数 %.3f"
-              % (len(mids), total_segs, total_beats))
+        print("fixtures %d / HTML 休止段 %d / 总拍数 %.3f / 合成样本 %d 份"
+              % (len(mids), total_segs, total_beats, syn_n))
         for e in errors:
             print("  [FAIL] " + e)
         print("全量审计: %s (%d 项问题)" % ("通过" if not errors else "失败",
@@ -547,6 +661,20 @@ def self_test():
                                       "<span class='num'>5</span>")
     ck(html_rest_segments(col("quarter") + note_col + col("quarter")) == [1.0, 1.0],
        "音符列把休止段切断")
+
+    # 逐小节列长解析（v1.277.0）：空小节的列也不带 data-t，靠这条判据核
+    meas = lambda inner: "<span class='measure'>" + inner + "</span>"
+    two = meas(col("half", " style='--n:1'") + col("eighth")) + meas(note_col)
+    ck(html_measure_rest_beats(two) == [2.5, 0.0],
+       "逐小节列长：第 1 小节 2 + 0.5 = 2.5 拍、第 2 小节有音头算 0")
+    ck(html_measure_rest_beats("") == [], "没有小节时返回空表（不是 [0]）")
+    ck(xml_measure_rest_beats(
+        "<divisions>480</divisions><part><measure number='1'>"
+        "<note><rest measure='yes'/><duration>1200</duration></note>"
+        "</measure><measure number='2'>"
+        "<note><pitch><step>C</step></pitch><duration>480</duration></note>"
+        "</measure></part>") == [2.5, 0.0],
+       "逐小节休止合计：整小节休止 1200 tick = 2.5 拍、有音头的小节算 0")
 
     # XML 段解析
     x = ("<divisions>480</divisions>"

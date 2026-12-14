@@ -7190,6 +7190,141 @@ int main() {
                   "HTML 的 ff / mp 必须落在第 4 小节第二 / 第三列");
         }
 
+        // v1.277.0：整小节休止落不进任何一档时值（5/8 = 2.5 拍）。
+        // 时值表里没有 2.5 这一档，旧版两端都按「取最近档画一列」处理：HTML
+        // 的补齐路径把 raw 2.5 交给 noteColumn、文本谱的整小节休止带
+        // mayFillBar 也不拆段，于是这一小节凭空短半拍——而 MusicXML 一直是
+        // 1200 tick，--verify 的空档模型又用同一把尺子把这半拍当成「印不出来
+        // 的空档」放过（判据与实现同源，见 #89）。
+        {
+            const KeyEstimate k5{0, true};
+            MidiData d5;
+            d5.division = 480;
+            d5.timeSig.valid = true;
+            d5.timeSig.numerator = 5;
+            d5.timeSig.denomPow = 3;              // 5/8：一小节 1200 tick = 2.5 拍
+            d5.trackNames[0] = "Melody";
+            NoteEvent n5;
+            n5.track = 0; n5.channel = 0; n5.velocity = 90;
+            for (int bar : {0, 2}) {
+                n5.pitch = 60;
+                n5.startTicks = (long)bar * 1200;
+                n5.durationTicks = 960;           // 2 拍
+                n5.startSeconds = n5.startTicks / 960.0;
+                d5.notes.push_back(n5);
+                n5.pitch = 62;
+                n5.startTicks = (long)bar * 1200 + 960;
+                n5.durationTicks = 240;           // 0.5 拍
+                d5.notes.push_back(n5);
+            }
+            const std::string t5 = formatJianpu(d5, k5);
+            check(occurrences(t5, "0 - -_") == 1,
+                  "5/8 的空小节要印成 `0 - -_`（2 + 0.5 拍）：按最近档吸成 2 拍"
+                  "就等于把这一小节读短半拍");
+            check(occurrences(t5, "0 -  |") == 0,
+                  "不许再出现只印 2 拍的 `0 -` 空小节");
+            const std::string h5 = renderHtml(d5, k5, "t");
+            check(occurrences(h5, "<span class='num'>0</span>") == 2,
+                  "HTML 的空小节也要拆成两列（旧版只有一列 2 拍）");
+            const size_t b2 = h5.find("class='barno'>2<");
+            const size_t b3 = h5.find("class='barno'>3<");
+            const std::string hb2 = (b2 != std::string::npos &&
+                                     b3 != std::string::npos && b3 > b2)
+                                        ? h5.substr(b2, b3 - b2) : std::string();
+            check(!hb2.empty() &&
+                  occurrences(hb2, "<span class='note ") == 2 &&
+                  occurrences(hb2, "class='note half'") == 1 &&
+                  occurrences(hb2, "class='note eighth'") == 1,
+                  "第 2 小节的两列时值分别是 2 拍（half --n:1）与 0.5 拍"
+                  "（eighth），其余小节不受影响");
+            const std::string x5 = renderMusicXml(d5, k5);
+            check(occurrences(x5, "<duration>1200</duration>") == 1,
+                  "MusicXML 的空小节一直是 1200 tick：它才是三端对账的尺子");
+        }
+
+        // v1.277.0：静默小节里两处**非整拍**换档（1.5 拍 / 3.5 拍）。
+        // 切点判据旧版只认「两侧各自正好一档」，而发射器早就会把 2.5 / 3.5 拍
+        // 拆成两三段拼回去。判据比发射器严一档的后果成对出现：1.5 拍那一刀
+        // 被拒 → 记号退回段头；同段后面 3.5 拍那条连扫描的机会都没有，被下一
+        // 小节的 switchToBar 顶到行首，而 MusicXML 两个 <offset> 都在原小节。
+        {
+            const KeyEstimate k4{0, true};
+            MidiData d4;
+            d4.division = 480;
+            d4.timeSig.valid = true;              // 4/4
+            d4.trackNames[0] = "Melody";
+            NoteEvent n4;
+            n4.track = 0; n4.channel = 0; n4.velocity = 90;
+            n4.durationTicks = 480;
+            for (int bar : {0, 2}) {
+                for (int i = 0; i < 4; i++) {
+                    n4.pitch = 60 + i;
+                    n4.startTicks = (long)bar * 1920 + (long)i * 480;
+                    n4.startSeconds = n4.startTicks / 960.0;
+                    d4.notes.push_back(n4);
+                }
+            }
+            d4.dynamics.push_back({0, 90, 0});              // 曲首 f
+            d4.dynamics.push_back({1920 + 720, 20, 0});     // 第 2 小节 1.5 拍 p
+            d4.dynamics.push_back({1920 + 1680, 110, 0});   // 第 2 小节 3.5 拍 ff
+
+            const std::string t4 = formatJianpu(d4, k4);
+            // 谱行按 '|' 切（页眉用全角 ｜，不会混进来），逐小节看记号落点。
+            std::vector<std::string> bars4;
+            {
+                std::string cur;
+                for (char c : t4) {
+                    if (c == '|') { bars4.push_back(cur); cur.clear(); }
+                    else cur.push_back(c);
+                }
+            }
+            check(bars4.size() >= 3, "4/4 三小节的谱行要能按小节切开");
+            if (bars4.size() >= 3) {
+                check(bars4[1].find("[p]") != std::string::npos &&
+                      bars4[1].find("[ff]") != std::string::npos,
+                      "两处非整拍换档都要落在第 2 小节：ff 被顶到第 3 小节就是"
+                      "「切点被拒 → 同段后面的记号整条丢」");
+                check(bars4[2].find("[ff]") == std::string::npos,
+                      "第 3 小节不许再替第 2 小节印一条 ff");
+                // 落点也要对：1.5 拍 + 2 拍 + 0.5 拍三列。
+                check(bars4[1].find("0.") != std::string::npos &&
+                      bars4[1].find("0_") != std::string::npos,
+                      "第 2 小节的列长应是 1.5 / 2 / 0.5 拍");
+            }
+            const std::string x4 = renderMusicXml(d4, k4);
+            check(occurrences(x4, "<offset>720</offset>") == 1 &&
+                  occurrences(x4, "<offset>1680</offset>") == 1,
+                  "MusicXML 的 <offset> 是原 tick：720 / 1680 一直在第 2 小节");
+            const std::string h4 = renderHtml(d4, k4, "t");
+            check(occurrences(h4, "<span class='num'>0</span>") == 3,
+                  "HTML 的空小节要按两个换档 tick 拆成三列（旧版把后一条吞掉）");
+            auto barSeg4 = [&](const char* mark, const char* next) {
+                const size_t a = h4.find(std::string("class='barno'>") + mark + "<");
+                const size_t b = h4.find(std::string("class='barno'>") + next + "<");
+                if (a == std::string::npos || b == std::string::npos || b <= a)
+                    return std::string();
+                return h4.substr(a, b - a);
+            };
+            auto colsBefore4 = [&](const std::string& s, size_t pos) {
+                size_t c = 0, at = 0;
+                const std::string pat("<span class='note ");
+                for (;;) {
+                    at = s.find(pat, at);
+                    if (at == std::string::npos || at >= pos) break;
+                    ++c;
+                    at += pat.size();
+                }
+                return c;
+            };
+            const std::string hb2 = barSeg4("2", "3");
+            const size_t pAt4 = hb2.find("class='dynx'>p<");
+            const size_t ffAt4 = hb2.find("class='dynx'>ff<");
+            check(!hb2.empty() && pAt4 != std::string::npos &&
+                  ffAt4 != std::string::npos &&
+                  colsBefore4(hb2, pAt4) == 2 && colsBefore4(hb2, ffAt4) == 3,
+                  "HTML 的 p / ff 必须落在第 2 小节第二 / 第三列");
+        }
+
         // v1.72.0 试听播放器（--player）：默认不生成任何东西，开了才带数据。
         // 这也是零回归的护栏——不带开关的页面必须一个字节都不多。
         {

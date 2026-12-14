@@ -1775,7 +1775,14 @@ static long emitDurationTokens(std::ostringstream& os, const std::string& head,
 
     // 休止符：能拆几段就印几段，**只有延伸到小节末的那一段才许上取整**。
     // 中间列上取整等于把同一小节后面的音头整体推后，小节拍数超过拍号。
-    if (exactRest && snapped != ticks && !smallOver && !mayFillBar) {
+    //
+    // 「允许填满小节」只对**上取整**成立（v1.277.0）。延伸小节末的休止若被
+    // 吸附到更短的档位（2.5 拍 -> 半个音符 2 拍、3.5 -> 3），小节就凭空短
+    // 半拍：5/8 的空小节读成 2 拍、XML 却是 1200 tick，--verify 的空档模型
+    // 还按同一把尺子把这半拍记成「印不出来的空档」放过。下取整一律拆段，
+    // 与音符那一支（splitNotatableTicks）同一口径。
+    const bool fillsUp = mayFillBar && snapped >= ticks;
+    if (exactRest && snapped != ticks && !smallOver && !fillsUp) {
         std::vector<long> parts;
         long left = ticks;
         while (left > 0) {
@@ -1826,14 +1833,31 @@ static long emitDurationTokens(std::ostringstream& os, const std::string& head,
 // 这是 v1.268.0 加切分时在突变趟（`dyn_step.mid` flip_bit 那一例，division
 // 480、记号落在非网格 tick 上）撞出来的：产品自己判自己「缺陷」。
 //
-// 所以切点必须落在「两段各自都正好是一档时值」的位置：前后两段的 tick 数
-// 都满足 `nearestNotatableTicks(p) == p`。这个判据比 `canNotateExactly()`
-// 更严——后者允许「拆成两三段拼起来正好」，而 `emitDurationTokens()` 在
-// 休止符上并不总是拆（`smallOver` 容差内它按最近档上取整），两边尺子不一
-// 样就会重演同一个超拍。宁可切得保守：找不到合格切点就返回 0，由调用方
-// 退回「整段不切、记号印在这一段开头」——位置误差不超过一段，但始终落在
-// 同一小节里（本函数只在小节内用），时值流一个 tick 都不动，下游的空档
-// 模型也就不必跟着改。
+// 所以切点必须落在「两段各自都印得一个 tick 不差」的位置，判据是下面的
+// `cutSidePrintsExactly()`。旧判据只认单档（`nearestNotatableTicks(p) == p`），
+// 比发射器严一档，于是把「后段 2.5 拍」这种本来就能印成 `2 + 0.5` 两列的
+// 切点整批拒掉（v1.277.0：5/8 空小节里 1.5 拍换档，文本谱的记号退回段头、
+// ff 还被顶到下一小节行首）。
+//
+// 找不到合格切点就返回 0，由调用方退回「整段不切、记号印在这一段开头」——
+// 位置误差不超过一段，但始终落在同一小节里（本函数只在小节内用），时值流
+// 一个 tick 都不动，下游的空档模型也就不必跟着改。
+//
+// 切出来的这一段，`emitDurationTokens()` 会不会一个 tick 不差地印出来？
+// 光看 `canNotateExactly()` 不够：休止符那一支带 `smallOver` 容差——最近档
+// 比真实值长出不到 1/8 拍时，它宁可印一列干净的休止符而不拆段（多印那点
+// 在记谱精度以内）。division=425 时 `1647 tick` 恰好落在容差里：判据说
+// 「可拆成 3 + 0.75 + 0.125、拼回去分毫不差」，发射器却直接印 4 拍整，切点
+// 旁边凭空多出 0.125 拍（v1.277.0 实测：第 2 小节印成 4.125 拍，产品自判
+// 「拍数不守恒」）。所以容差档也算「印不准」，判据与发射器逐句对齐。
+static bool cutSidePrintsExactly(long ticks, int division) {
+    if (ticks <= 0 || division <= 0) return false;
+    const long snapped = nearestNotatableTicks(ticks, division);
+    const long unit = std::max<long>(1, division / 8);
+    if (snapped > ticks && snapped - ticks <= unit) return false;
+    return canNotateExactly(ticks, division);
+}
+
 long pickMarkCut(long t, long end, long markTick, int division) {
     if (division <= 0 || markTick <= t || markTick >= end) return 0;
     const long unit = std::max<long>(1, division / 8);
@@ -1846,8 +1870,8 @@ long pickMarkCut(long t, long end, long markTick, int division) {
         if (T <= t || T >= end) continue;
         const long dist = std::abs(T - markTick);
         if (bestDist >= 0 && dist >= bestDist) continue;  // 另一个更近且合格
-        if (nearestNotatableTicks(T - t, division) != T - t) continue;
-        if (nearestNotatableTicks(end - T, division) != end - T) continue;
+        if (!cutSidePrintsExactly(T - t, division)) continue;
+        if (!cutSidePrintsExactly(end - T, division)) continue;
         best = T;
         bestDist = dist;
     }

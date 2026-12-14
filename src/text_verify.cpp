@@ -623,13 +623,20 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
                 return any ? ticks - left : snapped;     // SMALL：退回最近档
             };
             // 休止列（exactRest=true）：smallOver 优先于精确拆段，其余贪心拆段。
+            // 「允许填满小节」只对**上取整**成立（v1.277.0，与 writer 同口径）：
+            // 延伸小节末的休止若被吸附到更短的档位（2.5 拍 -> 半音符 2 拍），
+            // 这一小节就凭空短半拍，而 MusicXML 仍是 1200 tick。旧模型复刻的是
+            // 旧 writer（`!mayFill` 才拆），writer 改对之后模型还在算「该少印
+            // 0.5 拍」，approxGrid 桶立刻非零——判据跟着实现漂这一条（#89 推论
+            // ④），改实现必须同批改模型。
             auto restPrinted = [&](long ticks, long startTick, long barEndTick,
                                    bool mayFill) -> long {
                 if (ticks <= 0) return 0;
                 const long snapped = nearestNotatableTicks(ticks, division);
                 const bool smallOver = snapped > ticks && (snapped - ticks) <= unit;
+                const bool fillsUp = mayFill && snapped >= ticks;
                 if (snapped == ticks) return snapped;
-                if (!smallOver && !mayFill) {
+                if (!smallOver && !fillsUp) {
                     long left = ticks;
                     while (left > 0) {
                         const long part = largestNotatableTicks(left, division);

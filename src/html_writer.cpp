@@ -1393,22 +1393,23 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                         std::sort(cuts.begin(), cuts.end());
                         cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
                         double restBeats = (double)grid.barSpan(b) / data.division;
+                        // 列长一律交给 restColumns 拆段（v1.277.0）。旧版直接
+                        // 调 noteColumn(raw beats)：时值表里没有 2.5 / 3.5 拍这
+                        // 两档，durStyleOf 会吸附到 2 / 3 拍，整小节于是凭空少
+                        // 半拍（5/8 的空小节 HTML 读 2 拍、XML 是 1200 tick）。
                         if (cuts.empty()) {
-                            body << withDyn(withChord(noteColumn("0", 0, 0, restBeats,
-                                                                 "", "", nullptr, octSpace),
-                                                      chordMarkFor(bstart)),
-                                            dynMarkFor(bstart));
+                            body << restColumns(bend - bstart, data.division, restBeats,
+                                                chordMarkFor(bstart), dynMarkFor(bstart),
+                                                octSpace, true);
                         } else {
                             long s = bstart;
                             for (size_t i = 0; i <= cuts.size(); i++) {
                                 const long e = (i < cuts.size()) ? cuts[i] : bend;
                                 if (e <= s) continue;
                                 double rb = (double)(e - s) / data.division;
-                                std::string col = noteColumn("0", 0, 0, rb, "", "",
-                                                             nullptr, octSpace);
-                                col = withChord(col, chordMarkFor(s));
-                                col = withDyn(col, dynMarkFor(s));
-                                body << col;
+                                body << restColumns(e - s, data.division, rb,
+                                                    chordMarkFor(s), dynMarkFor(s),
+                                                    octSpace, e == bend);
                                 s = e;
                             }
                         }

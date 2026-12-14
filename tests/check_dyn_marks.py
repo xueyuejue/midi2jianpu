@@ -308,6 +308,9 @@ def coverage_errors(st):
     if st.get("mid_bar_cases", 0) < 1:
         out.append("整小节静默、小节内部换档的内存样本一份都没跑"
                    "（K 判据空转）")
+    if st.get("offbeat_cases", 0) < 1:
+        out.append("整小节静默、换档落在非整拍的内存样本一份都没跑"
+                   "（K2 判据空转）")
     if st.get("html_dyn", 0) < MIN_DYN_CLASS:
         out.append("HTML 的 `.dyn`（小节起点记号）一处都没数到：判据只量了"
                    "音符粒度那一半")
@@ -353,7 +356,7 @@ def audit(exe, only=None):
           "html_dynx": 0, "neg_cases": 0, "rejected": [], "events": 0,
           "track_cases": 0, "track_drops": 0, "track_drop_names": [],
           "in_bar_cases": 0, "silent_cases": 0, "rest_cases": 0,
-          "mid_bar_cases": 0}
+          "mid_bar_cases": 0, "offbeat_cases": 0}
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
         files = [os.path.join(FIX, only)]
@@ -719,6 +722,62 @@ def audit(exe, only=None):
                         errs.append("%s [--no-dynamics]：还剩 %d 个记号"
                                     % (label, left))
 
+        # K2：整小节静默 + 换档落在**非整拍**（v1.277.0）
+        # 1.5 / 3.5 拍的切点两侧各自都不是「正好一档」（1.5 是一档，2.5 不是），
+        # 旧判据 `nearestNotatableTicks(p) == p` 于是把切点判成不合格：记号退回
+        # 段头，而且 cut==0 那条路整段 break，同一段里**后面那条**记号连扫描
+        # 都没有机会，被下一小节的 switchToBar 顶到行首。三把尺子分开量：
+        # 文本谱的两条记号必须都落在第 2 小节（不许推到第 3 小节）、HTML 逐列
+        # 对位、XML 的 <offset> 是原 tick。
+        synth = os.path.join(td, "empty_bar_offbeat.mid")
+        try:
+            with open(synth, "wb") as f:
+                f.write(make_fixture.build_empty_bar_offbeat_dyn())
+        except Exception as exc:      # 生成器坏了不许静默跳过（#28）
+            errs.append("内存素材 empty_bar_offbeat 构造失败：%r" % (exc,))
+            synth = None
+        if synth is not None:
+            label = "empty_bar_offbeat（内存生成：静默小节非整拍换档）"
+            r, p, h, x = run(exe, synth, td, ("--verify",))
+            if r.returncode != 0:
+                errs.append("%s：退出码 %d（素材必须能出谱、拍数必须守恒）"
+                            % (label, r.returncode))
+            else:
+                st["pieces"] += 1
+                st["offbeat_cases"] += 1
+                ts, xs, hs = read(p), read(x), read(h)
+                tb, tm = text_marks_text(ts)
+                xb, xm = xml_marks_text(xs)
+                hn, n_dyn, n_dynx = html_marks_text(hs)
+                st["bars_cmp"] += len(set(tb) | set(xb))
+                st["marks"] += len(tm)
+                st["html_dyn"] += n_dyn
+                st["html_dynx"] += n_dynx
+                declared = text_header_dyn(ts)
+                if declared is not None:
+                    st["events"] += declared
+                errs.extend(mark_errors(label, tb, tm, xb, xm, hn))
+                errs.extend(vocab_errors(label, [n for _, n in tm] +
+                                         [n for _, n in xm] + hn))
+                errs.extend(declare_errors(label, declared, len(tm)))
+                # 文本谱：两条都必须落在第 2 小节（0 起算）。旧版 p 在第 2
+                # 小节、ff 被顶到第 3 小节，总数仍是 2——只数总数看不见。
+                want = [(0, "f"), (1, "ff"), (1, "p")]
+                if sorted(tm) != want:
+                    errs.append("%s：档位应落在 %s，实际 %s——ff 落在第 3 "
+                                "小节说明同段后面那条记号被整段 break 丢掉"
+                                % (label, want, sorted(tm)))
+                # HTML 逐列：第 2 小节 1.5 + 2 + 0.5 三列，p 第二列、ff 第三列。
+                cols = dict(html_measure_columns(hs))
+                if cols.get(1) != [[], ["p"], ["ff"]]:
+                    errs.append("%s：HTML 第 2 小节逐列应为 [[], ['p'], "
+                                "['ff']]，实际 %r" % (label, cols.get(1)))
+                # XML 的 <offset> 是原 tick 的尺子：720 / 1680。
+                offs = xml_dyn_offsets(xs)
+                if offs.get(1) != [720, 1680]:
+                    errs.append("%s：XML offset 应为 {1: [720, 1680]}，"
+                                "实际 %r" % (label, offs))
+
         # E：关得掉 —— 至少两份真带记号的素材上，三端必须清零
         for name in neg_from[:2]:
             mid = os.path.join(FIX, name)
@@ -792,7 +851,7 @@ def audit(exe, only=None):
           " / E 关得掉 / F 单轨选择 / "
           "G 休止与跨小节长音内部换档 / H 同小节长音内部换档 / "
           "I 整小节静默处换档 / J 休止段起点换档 / "
-          "K 静默小节内部换档，全部通过")
+          "K 静默小节内部换档 / K2 静默小节非整拍换档，全部通过")
     return 0
 
 
@@ -892,8 +951,10 @@ def self_test():
             "html_dyn": MIN_DYN_CLASS, "html_dynx": MIN_DYNX, "neg_cases": 2,
             "track_cases": MIN_TRACK_CASES, "track_drops": 1,
             "in_bar_cases": 1, "silent_cases": 1, "rest_cases": 1,
-            "mid_bar_cases": 1}
+            "mid_bar_cases": 1, "offbeat_cases": 1}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
+    ck(any("K2" in e for e in coverage_errors(dict(full, offbeat_cases=0))),
+       "非整拍换档的内存样本一份没跑时必须报未核（K2 判据空转）")
     for key in ("pieces", "bars_cmp", "marks", "html_dyn", "html_dynx",
                 "neg_cases", "track_cases", "in_bar_cases", "silent_cases",
                 "rest_cases", "mid_bar_cases"):

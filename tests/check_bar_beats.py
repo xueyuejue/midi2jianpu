@@ -30,6 +30,9 @@ FIX = os.path.join(ROOT, "tests", "fixtures")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regress_skip  # noqa: E402
 
+sys.path.insert(0, FIX)
+import make_fixture  # noqa: E402
+
 SUF = {"": 1.0, "_": 0.5, ".": 1.5, "_.": 0.75,
        "=": 0.25, "=.": 0.375, "%%": 0.125}
 ART = "\u25bc\u00b7>\u2197\u2198tr,"
@@ -293,6 +296,39 @@ def rest_insert_only(old_lines, new_lines):
     return True, "插入 %d 个休止续写 token: %s" % (len(inserted), " ".join(inserted))
 
 
+def audit_synthetic(exe):
+    """磁盘语料里没有的拍号形状：整小节休止落不进任何一档时值（v1.277.0）。
+
+    130 份素材的拍号只有 2/4 / 3/4 / 4/4 / 6/8 这几类，整小节休止正好是
+    1 / 1.5 / 2 / 3 拍，全在档位表里；「5/8 空小节 = 2.5 拍」这种形状一份
+    都没有，于是 `0 - -_`（2 + 0.5）与 `0 -`（2 拍）的差别从来没被拍数守恒
+    判据量过——语料没形状就是判据盲区（#79）。这里在内存里造一份 5/8、
+    第 2 小节全空，要求它读 2.5 拍，与磁盘语料无关。
+
+    返回 (不守恒项, 核过小节数)；项的形状与 audit_fixtures 一致，都是
+    `(名字, 小节号, 印出拍数, 拍号, 谱面片段)`。
+    """
+    name = "build_empty_bar_span_rest(内存生成)"
+    try:
+        data = make_fixture.build_empty_bar_span_rest()
+    except Exception as exc:            # 生成器坏了不许静默跳过（#28）
+        return [(name, 0, 0.0, 0.0, "构造失败：%r" % (exc,))], 0
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            mid = os.path.join(td, "span_rest.mid")
+            with open(mid, "wb") as f:
+                f.write(data)
+            lines = render_lines(exe, mid, td, "syn")
+    except Exception as exc:            # CLI 不存在 / 渲染失败：报未核，不许崩栈
+        return [(name, 0, 0.0, 0.0, "渲染失败：%r" % (exc,))], 0
+    sb = score_bars(lines)
+    if not sb:
+        return [(name, 0, 0.0, 0.0, "渲染出 0 个小节")], 0
+    bad = [(name, b["bar"], b["beats"], b["meter"], b["text"][:46])
+           for b in violations(lines)]
+    return bad, len(sb)
+
+
 def audit_fixtures(exe):
     """返回 (不守恒项, 核过素材数, 核过小节数, 渲染出零小节的素材名, 实测量)。
 
@@ -331,7 +367,9 @@ def audit_fixtures(exe):
         for b in violations(lines, tol):
             bad.append((name, b["bar"], b["beats"], b["meter"],
                         b["text"][:46]))
-    return bad, files, bars, empty, edge_bars
+    syn_bad, syn_bars = audit_synthetic(exe)
+    bad.extend(syn_bad)
+    return bad, files, bars, empty, edge_bars, syn_bars
 
 
 def coverage_errors(files, bars, empty, edge_bars=None):
@@ -485,7 +523,8 @@ def self_test():
             globals()["FIX"] = td
             globals()["EDGE_FIXTURES"] = ()      # 这一段只测「空渲染」
             globals()["render_lines"] = lambda exe, mid, t, tag: []
-            bad_e, files_e, bars_e, empty_e, _edge_e = audit_fixtures("unused")
+            (bad_e, files_e, bars_e, empty_e, _edge_e,
+             _syn_e) = audit_fixtures("unused")
             ck(files_e == 0 and bars_e == 0 and empty_e == ["empty.mid"],
                "空渲染计入未核覆盖，不当成通过")
             ck(bool(coverage_errors(files_e, bars_e, empty_e)),
@@ -531,7 +570,7 @@ def self_test():
             globals()["FIX"] = td2
             globals()["EDGE_FIXTURES"] = ("nope.mid",)
             try:
-                _b, f2, _n2, e2, edge2 = audit_fixtures("unused")
+                _b, f2, _n2, e2, edge2, _syn2 = audit_fixtures("unused")
                 ck(f2 == 0 and e2 == [], "不存在的登记名不进「渲染成空」那一桶")
                 ck(any("nope.mid" in e and "不存在" in e
                        for e in coverage_errors(f2, _n2, e2, edge2)),
@@ -582,8 +621,10 @@ def main():
     if not os.path.exists(exe):
         print("找不到 CLI：", exe)
         return 2
-    bad, files, bars, empty, edge_bars = audit_fixtures(exe)
+    bad, files, bars, empty, edge_bars, syn_bars = audit_fixtures(exe)
     errs = coverage_errors(files, bars, empty, edge_bars)
+    if syn_bars == 0:
+        errs.append("合成样本（5/8 空小节）一个小节都没核到，本次未核那条路径")
     if bad or errs:
         for e in errs:
             print("  [FAIL]", e)
@@ -594,9 +635,9 @@ def main():
                 print("  %s 第%d小节 印出 %s 拍 / 拍号 %s: %s" %
                       (name, bar, beats, meter, text))
         return 1
-    print("文本谱拍数守恒：核过 %d 份素材 / %d 小节（其中 edge/ %d 份 %d 小节），"
-          "0 处不守恒"
-          % (files, bars, len(EDGE_FIXTURES), edge_bars))
+    print("文本谱拍数守恒：核过 %d 份素材 / %d 小节（其中 edge/ %d 份 %d 小节）"
+          " + 合成样本 %d 小节，0 处不守恒"
+          % (files, bars, len(EDGE_FIXTURES), edge_bars, syn_bars))
     return 0
 
 
