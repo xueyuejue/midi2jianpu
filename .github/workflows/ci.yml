@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2410 项）
+      - name: 单元测试（2417 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -318,7 +318,7 @@ jobs:
           python3 tests/check_row_marks.py --self-test
           python3 tests/check_row_marks.py
 
-      - name: 速度记号三端对账（39 项自测 + 130 份素材）
+      - name: 速度记号三端对账（44 项自测 + 130 份素材）
         # 速度是记号家族里最后一个没被逐份量过的：check_xml_tempo 只核开关表情。
         # 分叉点在同小节内多次变速——midtempo.mid 第 1 小节 120→90→60，
         # 旧版 HTML 每小节只留第一个记号，中途两次整条消失，而页眉链与

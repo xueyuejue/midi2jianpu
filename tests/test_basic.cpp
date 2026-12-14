@@ -3329,6 +3329,40 @@ int main() {
             check(m[1].kind == TempoMarkKind::Ritardando && m[1].toBpm == 104,
                   "曲首起的渐慢仍被识别，终点: " + std::to_string(m[1].toBpm));
         }
+
+        // 11) 相邻两拍各变一次速（间隔正好 1 拍 = 480 tick）：是两次独立阶跃，
+        //     不是「挤在一拍之内」的抖动（v1.282.0）。旧版聚簇条件写的是
+        //     <= 1 拍，后三次并成 3 点簇、非单调取末值，中间两档整条消失。
+        {
+            MidiData d;
+            d.division = 480;
+            d.tempoChanges = {{0, 120.0}, {480, 140.0}, {960, 120.0}, {1440, 140.0}};
+            const auto m = tempoMarksOf(d);
+            check(m.size() == 4, "相邻两拍各变一次速必须是 4 个记号，实际: " +
+                                 std::to_string(m.size()));
+            check(m[0].bpm == 120 && m[1].bpm == 140 && m[2].bpm == 120 &&
+                  m[3].bpm == 140, "四档速度按拍依次保留");
+            check(m[1].tick == 480 && m[2].tick == 960 && m[3].tick == 1440,
+                  "四档 tick 不挪位");
+            check(m[1].kind == TempoMarkKind::Step && m[3].kind == TempoMarkKind::Step,
+                  "相邻拍变化是阶跃记号，不被折成渐变");
+            const std::string s = tempoSummary(d);
+            check(s.find("♩=120 → 140(第1小节) → 120(第1小节) → 140(第1小节)") !=
+                  std::string::npos, "页眉链四档都在: " + s);
+        }
+
+        // 12) 半拍一个节点的真渐变仍收敛成一条 accel.：边界改成「小于一拍」
+        //     之后，不能把一条 240 tick 步长的渐变曲线拆成逐点阶跃。
+        {
+            const MidiData d = rampData(480, 1920, 100.0, 160.0, 240);
+            const auto m = tempoMarksOf(d);
+            check(m.size() == 2 && m[1].kind == TempoMarkKind::Accelerando,
+                  "半拍步长的渐变仍收敛成一条 accel.，实际记号数: " +
+                  std::to_string(m.size()));
+            check(m[1].bpm == 100 && m[1].toBpm == 160 && m[1].pointCount == 7,
+                  "渐变的起止与节点数不变: " + std::to_string(m[1].bpm) + "→" +
+                  std::to_string(m[1].toBpm));
+        }
     }
 
     // -----------------------------------------------------------------

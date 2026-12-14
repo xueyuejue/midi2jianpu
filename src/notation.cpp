@@ -4026,18 +4026,26 @@ std::vector<TempoMark> tempoMarksOf(const MidiData& data) {
                      (int)std::lround(uniq[0].bpm), TempoMarkKind::Step, 1});
     if (uniq.size() < 2) return marks;
 
-    // 聚簇：相邻间隔 <= 1 拍的事件属于同一次速度变化。
+    // 聚簇：相邻间隔**小于** 1 拍的事件属于同一次速度变化。
     //
     // 为什么阈值是「一拍」而不是拍内的几分之一：DAW 的 tempo 自动化节点再密
     // 也不会密过 1/16 拍，而两次**独立**的阶跃变速不可能挤在一拍之内——那在
     // 音乐上没有意义（拍子还没走完就换两次速度）。所以一拍是个安全的分界：
     // 单点阶跃（120→90）自己成簇，一整段渐变曲线（几十个点）合成一个簇。
+    //
+    // 边界必须是「小于」不是「小于等于」（v1.282.0）：相邻两拍各变一次速
+    // （120@拍1 → 140@拍2 → 120@拍3，间隔正好 480 tick）是两次独立的阶跃，
+    // 不是「挤在一拍之内」的自动化抖动。旧版用 <= 把后两次并成同一簇，簇里
+    // 只有 2 个点、又不单调，落进「抖动取末值」分支——中间的 140 整条消失，
+    // 第二个 120 还顶到本簇末点的 tick；四步每拍一变时更只剩首尾两档。
+    // 一拍网格上的渐变（相邻节点正好间隔 1 拍）随之按阶跃逐拍标出，
+    // 三端与真实 tempo map 一致。
     const long gap = data.division > 0 ? (long)data.division : 480L;
 
     size_t i = 1;
     while (i < uniq.size()) {
         size_t j = i;
-        while (j + 1 < uniq.size() && uniq[j + 1].tick - uniq[j].tick <= gap) j++;
+        while (j + 1 < uniq.size() && uniq[j + 1].tick - uniq[j].tick < gap) j++;
         // 簇是 uniq[i..j]，共 j-i+1 个点
         const size_t n = j - i + 1;
 

@@ -5229,6 +5229,36 @@ def build_bar_tempo() -> bytes:
             + t0.render() + t1.render() + t2.render())
 
 
+def build_bar_tempo_roundtrip() -> bytes:
+    """相邻两拍各变一次速的内存样本（v1.282.0）。
+
+    MIDI tempo map 里 120（拍 1）→ 140（拍 2）→ 120（拍 3）→ 140（拍 4），
+    相邻两次相隔正好一拍（480 tick）。旧版 tempoMarksOf 的聚簇条件写的
+    是「相邻间隔 <= 1 拍」，把后三次并成一个 3 点簇；簇内不单调、又不算
+    渐变（n>=3 且单调），落进「抖动取末值」分支，只留最后那个 140——
+    中间的 140/120 两档整条消失，页眉 / HTML / XML 三端一致地错；四步
+    每拍一变只剩首尾两档。要求四档全在第 1 小节、三端同批。
+    """
+    def us(bpm):
+        return round(60_000_000 / bpm).to_bytes(3, "big")
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, us(120)))        # 拍 1
+    t0.add(DIV, meta(0x51, us(140)))      # 拍 2
+    t0.add(2 * DIV, meta(0x51, us(120)))  # 拍 3
+    t0.add(3 * DIV, meta(0x51, us(140)))  # 拍 4
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    for i in range(8):
+        t1.note(0, 60 + (i % 8), 90, i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
 def build_empty_bar_tempo() -> bytes:
     """变速落在整小节静默处的内存样本（v1.273.0）。
 

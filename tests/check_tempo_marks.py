@@ -29,6 +29,13 @@
   E2 **空小节不吞**：另一份内存样本把变速放在完全没有音符的第 2 小节；
     HTML 的补齐空小节路径旧版根本不印速度，页眉 / XML 却都有，这里要求
     三端第 2 小节各有一条。
+  E3 **相邻两拍各变一次速不许并簇**（v1.282.0）：第三份内存样本第 1 小节
+    120（拍 1）→ 140（拍 2）→ 120（拍 3）→ 140（拍 4），相邻两次正好相隔
+    一拍（480 tick）。旧版 `tempoMarksOf` 的聚簇条件写的是「间隔 <= 1 拍」，
+    把后三次并成一个 3 点簇；簇内不单调又不是渐变（n>=3 且单调），掉进
+    「抖动取末值」分支，只剩最后那个 140——中间两档整条消失，页眉 / HTML /
+    XML 三端**一致地错**（A~D 全都看不出来），这里另用「四档必须全在」
+    的独立期望钉住。
   F **选项路**：--transpose / --pickup / --track 各路三端仍同批。
   G **--no-dynamics**：速度不在表情关闭范围内，三端一个不少。
   H **覆盖率下限**：核过份数、带变速份数、同小节多次变速的样本数、负向
@@ -60,6 +67,8 @@ MIN_NEG = 1                   # 负向样本
 MIN_PATH_CASES = 3            # 三条选项路
 MIN_SAMPLE_MARKS = 3          # 内存样本第 1 小节的记号数
 MIN_EMPTY_MARKS = 1           # 空小节样本第 2 小节必须有的记号数
+MIN_ROUNDTRIP_MARKS = 4       # 相邻两拍各变一次速样本第 1 小节必须四档全在
+
 
 PATHS = (("--transpose", "+2"), ("--pickup", "1"), ("--track", "2"))
 
@@ -315,6 +324,24 @@ def empty_bar_errors(label, tc, hc, xc):
     return errs
 
 
+def roundtrip_errors(label, tc, hc, xc):
+    """E3：相邻两拍各变一次速（间隔正好一拍）时四档必须全在，不许并簇吞档。"""
+    want = [(("step", 120), None), (("step", 140), 1),
+            (("step", 120), 1), (("step", 140), 1)]
+    want_bar = [(k, 1) for k, _ in want]
+    errs = []
+    if tc != want:
+        errs.append("%s：页眉速度链应为 %r，实际 %r（相邻两拍各变一次速时"
+                    "中间档被并进同一簇吞掉）" % (label, want, tc))
+    if hc != want_bar:
+        errs.append("%s：HTML 第 1 小节应印 4 条速度 %r，实际 %r"
+                    % (label, want_bar, hc))
+    if xc != want_bar:
+        errs.append("%s：XML measure 1 应有 4 个速度块 %r，实际 %r"
+                    % (label, want_bar, xc))
+    return errs
+
+
 def coverage_errors(st):
     """H：覆盖不足 = 未核，不许冒充通过。"""
     out = []
@@ -322,7 +349,8 @@ def coverage_errors(st):
                     ("multi_pieces", MIN_MULTI_BAR), ("marks", MIN_MARKS),
                     ("neg_cases", MIN_NEG), ("path_cases", MIN_PATH_CASES),
                     ("sample_marks", MIN_SAMPLE_MARKS),
-                    ("empty_marks", MIN_EMPTY_MARKS)):
+                    ("empty_marks", MIN_EMPTY_MARKS),
+                    ("roundtrip_marks", MIN_ROUNDTRIP_MARKS)):
         if st.get(key, 0) < lo:
             out.append("%s 只核到 %d，少于下限 %d（判据在空转）"
                        % (key, st.get(key, 0), lo))
@@ -352,7 +380,7 @@ def audit(exe, only=None):
     errs = []
     st = {"pieces": 0, "tempo_pieces": 0, "multi_pieces": 0, "marks": 0,
           "neg_cases": 0, "path_cases": 0, "sample_marks": 0,
-          "empty_marks": 0}
+          "empty_marks": 0, "roundtrip_marks": 0}
 
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
@@ -393,6 +421,22 @@ def audit(exe, only=None):
             xc = xml_marks(xs)
             st["empty_marks"] = len([k for k, b in hc if b == 2])
             errs.extend(empty_bar_errors("empty_tempo.mid", tc, hc, xc))
+
+        # ---- 内存样本：相邻两拍各变一次速（临界簇边界，v1.282.0） ----
+        rt_sample = os.path.join(td, "bar_tempo_roundtrip.mid")
+        with open(rt_sample, "wb") as f:
+            f.write(make_fixture.build_bar_tempo_roundtrip())
+        r, p, h, x = run(exe, rt_sample, td)
+        if r.returncode != 0:
+            errs.append("bar_tempo_roundtrip.mid：退出码 %d（样本必须能出谱）"
+                        % r.returncode)
+        else:
+            ts, hs, xs = read(p), read(h), read(x)
+            tc = chain_marks(text_header(ts))
+            hc = html_marks(hs)
+            xc = xml_marks(xs)
+            st["roundtrip_marks"] = len([k for k, b in hc if b == 1])
+            errs.extend(roundtrip_errors("bar_tempo_roundtrip.mid", tc, hc, xc))
 
         # ---- 逐份素材 ----
         for mid in files:
@@ -451,10 +495,10 @@ def audit(exe, only=None):
 
     errs.extend(coverage_errors(st))
     print("速度记号三端对账：核过 %d 份 / 带变速 %d 份 / 同小节多次 %d 份 / "
-          "标记 %d 条 / 样本 %d 条 / 空小节 %d 条 / 负向 %d / 路径 %d"
+          "标记 %d 条 / 样本 %d 条 / 空小节 %d 条 / 相邻拍 %d 条 / 负向 %d / 路径 %d"
           % (st["pieces"], st["tempo_pieces"], st["multi_pieces"],
              st["marks"], st["sample_marks"], st["empty_marks"],
-             st["neg_cases"], st["path_cases"]))
+             st["roundtrip_marks"], st["neg_cases"], st["path_cases"]))
     if errs:
         for e in errs:
             print("  [FAIL]", e)
@@ -547,16 +591,37 @@ def self_test():
        "样本第 1 小节只印一条必须报")
     ck(sample_errors("t", tc, hc, xc) == [], "样本三条齐全不许报")
 
+    rt_line = "♩=120 → 140(第1小节) → 120(第1小节) → 140(第1小节)     声部：Melody"
+    rt_tc = chain_marks(speed_chain(rt_line))
+    ck(rt_tc == [(("step", 120), None), (("step", 140), 1),
+                 (("step", 120), 1), (("step", 140), 1)],
+       "页眉链相邻拍四档解析：%r" % (rt_tc,))
+    rt_want = [(("step", 120), 1), (("step", 140), 1),
+               (("step", 120), 1), (("step", 140), 1)]
+    ck(roundtrip_errors("t", rt_tc, rt_want, rt_want) == [],
+       "相邻拍四档齐全不许报")
+    ck(roundtrip_errors("t", rt_tc[:2], rt_want[:2], rt_want[:2]) != [],
+       "相邻拍并簇只剩两档必须报")
+
     etc = chain_marks("♩=120 → 90(第2小节)")
     ehc = [(("step", 120), 1), (("step", 90), 2)]
     exc = list(ehc)
     ck(empty_bar_errors("t", etc, ehc, exc) == [], "空小节三端齐全不许报")
     ck(empty_bar_errors("t", etc, ehc[:1], exc) != [], "HTML 空小节丢一条必须报")
 
+    if FIX not in sys.path:
+        sys.path.insert(0, FIX)
+    import make_fixture as _mf
+    b_rt = _mf.build_bar_tempo_roundtrip()
+    b_bar = _mf.build_bar_tempo()
+    ck(len(b_rt) > 100 and b_rt[:4] == b"MThd" and b_rt != b_bar,
+       "相邻拍样本 build_bar_tempo_roundtrip 造出了另一份 SMF")
+
     full = {"pieces": MIN_PIECES, "tempo_pieces": MIN_TEMPO_PIECES,
             "multi_pieces": MIN_MULTI_BAR, "marks": MIN_MARKS,
             "neg_cases": MIN_NEG, "path_cases": MIN_PATH_CASES,
-            "sample_marks": MIN_SAMPLE_MARKS, "empty_marks": MIN_EMPTY_MARKS}
+            "sample_marks": MIN_SAMPLE_MARKS, "empty_marks": MIN_EMPTY_MARKS,
+            "roundtrip_marks": MIN_ROUNDTRIP_MARKS}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in full:
         broke = dict(full)
