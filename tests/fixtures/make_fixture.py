@@ -5470,5 +5470,92 @@ def build_empty_bar_offbeat_dyn() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_dyn_multi_in_rest() -> bytes:
+    """整小节休止里挤三档，前两条折算不出精确时值（v1.278.0）。
+
+    缺陷：`emitRestUntil` 扫记号的 for 循环体末尾**无条件 break**，只处理
+    `dynamicStepsInside` 返回的第一条。第一条若 `pickMarkCut` 交不出合格切点
+    （本样本 +7 / +50 tick，折算不出「两侧各自精确可记」的时值），它退到段头
+    印、整段画完就收工——同一段后面的档位一次都没被看，被下一小节
+    `switchToBar` 顶到行首（跨小节就整行挪位），结局是「丢一条 + 位置错一条」。
+    页眉那个「力度 N」跟着实印降，看不出来（#70 同数不等于同义）。
+
+    四小节，第 2 小节全空：
+        第 1 / 3 小节  四个四分音符
+        第 2 小节      CC11 在 +7t → p、+50t → mf、+720t（1.5 拍）→ mp
+
+    三端期望：文本谱 `[p] [mf] 0. [mp] 0 - -_`（段头两档按 tick 顺序 + 切点
+    那一档），三端各 3 条；HTML 三列；MusicXML `<offset>` 7 / 50 / 720 全在
+    第 2 小节。拍数必须守恒（0.25 + 1.25 + 2.5 = 4）。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])             # CC11 Expression，通道 0
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))                               # 曲首 f
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 1 小节
+        t1.note(0, p, 90, i * DIV, DIV)
+    t1.add(BAR + 7, cc(20))                         # 第 2 小节 +7t  -> p
+    t1.add(BAR + 50, cc(70))                        # 第 2 小节 +50t -> mf
+    t1.add(BAR + DIV + DIV // 2, cc(50))            # 第 2 小节 1.5 拍 -> mp
+    for i, p in enumerate((67, 65, 64, 62)):        # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
+def build_dyn_in_held_head() -> bytes:
+    """跨小节长音的**首**小节内部换档（v1.278.0）。
+
+    缺陷：v1.268 修的是「延长线的后续小节」（第 2 小节起），首小节那一段由
+    一次 `emitDurationTokens` 直画到底——中间的换档既没有音头可挂、也没有切点
+    可落，整条消失；`switchToBar` 又只在小节线取样，于是它被推迟到下一小节
+    行首才印出来。文本谱晚一整行，HTML 的 `.dynx` 与 MusicXML 的 `<offset>`
+    都在原位（#86：一族内部要分「小节线换档 vs 小节内换档」两条子路，
+    「有一条已经修过」不等于另一条也修过）。
+
+    五小节：
+        第 1 小节  四个四分音符（曲首 f）
+        第 2~3 小节 一颗 8 拍长音，第 2 小节第 2 拍 ff、第 4 拍 mp
+        第 4 小节  四个四分音符（保持 mp）
+        第 5 小节  四个四分音符（收在小节线上，免得被弱起判定当煞尾）
+
+    三端期望：文本谱 `5 [ff] - - [mp] -`，三端各 2 条都在第 2 小节；
+    MusicXML `<offset>` 480 / 1440。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])             # CC11 Expression，通道 0
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))                               # 曲首 f
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 1 小节
+        t1.note(0, p, 90, i * DIV, DIV)
+    t1.note(0, 67, 90, BAR, 2 * BAR)                # 第 2~3 小节：8 拍长音
+    t1.add(BAR + DIV, cc(110))                      # 首小节第 2 拍 -> ff
+    t1.add(BAR + 3 * DIV, cc(50))                   # 首小节第 4 拍 -> mp
+    for i, p in enumerate((60, 62, 64, 65)):        # 第 4 小节
+        t1.note(0, p, 90, 4 * BAR + i * DIV, DIV)
+    for i, p in enumerate((67, 65, 64, 62)):        # 第 5 小节
+        t1.note(0, p, 90, 5 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

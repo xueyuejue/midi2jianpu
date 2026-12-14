@@ -15813,6 +15813,97 @@ int main() {
               "HTML 两处换档都走 .dynx（休止列上），不是小节起点那一类");
     }
 
+    // ---- v1.278.0：没有音头的支路里，一段挤着多条换档也不能只印第一条 ----
+    //
+    // 缺陷一（整小节休止）：旧版扫记号的循环体末尾**无条件 break**，第一条记号
+    // 若 `pickMarkCut` 交不出合格切点（+7 / +50 tick 这种折算不出精确时值的位置），
+    // 它退到段头印、整段画完就收工，同一段后面的档位一次都没被看——文本谱只剩
+    // 一条、另两条被下一小节 switchToBar 顶到行首，而 HTML 画 3 列、MusicXML
+    // 写 3 条 <offset>。页眉那个「力度 N」跟着实印降，看不出少了。
+    //
+    // 缺陷二（跨小节长音的**首**小节）：那一段过去由一次 emitDurationTokens
+    // 直画，中间的换档既没有音头可挂、也没有切点可落，整条消失（v1.268 修的
+    // 是第二小节起的延伸段，首小节一直是盲区）。
+    {
+        const KeyEstimate key{0, true};
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 96;
+        n.durationSeconds = 0.5; n.durationTicks = 480;
+
+        // 缺陷一：第 2 小节整小节休止，三档挤在里面（前两条切不开）。
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.trackNames[0] = "Piano";
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 60 + i; n.startTicks = i * 480; n.startSeconds = i * 0.5;
+            d.notes.push_back(n);
+        }
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 67 - i; n.startTicks = 3 * 1920 + i * 480;
+            n.startSeconds = (3 * 1920 + i * 480) / 960.0;
+            d.notes.push_back(n);
+        }
+        d.dynamics.push_back({0, 90, 0});       // f
+        d.dynamics.push_back({1927, 20, 0});    // p  （第 2 小节 +7 tick，切不开）
+        d.dynamics.push_back({1970, 70, 0});    // mf （+50 tick，切不开）
+        d.dynamics.push_back({2640, 50, 0});    // mp （+720 tick = 第 2 小节 1.5 拍）
+
+        const std::string txt = formatJianpu(d, key);
+        check(occurrences(txt, "[p]") == 1 && occurrences(txt, "[mf]") == 1 &&
+              occurrences(txt, "[mp]") == 1,
+              "整小节休止里三档各印一次：切不开的两条退到段头，不许被吞");
+        const size_t b1 = txt.find('|');
+        const size_t b2 = txt.find('|', b1 + 1);
+        const size_t pAt = txt.find("[p]");
+        const size_t mfAt = txt.find("[mf]");
+        const size_t mpAt = txt.find("[mp]");
+        check(pAt != std::string::npos && mfAt != std::string::npos &&
+              mpAt != std::string::npos && pAt > b1 && mfAt < b2 && mpAt < b2,
+              "三档都落在第 2 小节内，不被下一小节顶到行首");
+        check(pAt < mfAt && mfAt < mpAt, "段头两档按 tick 顺序印");
+
+        const std::string htm = renderHtml(d, key, "t");
+        check(occurrences(htm, "class='dynx") == 3,
+              "HTML 同一小节画三列，各带一档");
+        const std::string dx = renderMusicXml(d, key);
+        check(occurrences(dx, "<offset>") == 3,
+              "MusicXML 同一小节写三条 <offset>");
+
+        // 缺陷二：第 2 小节一颗 8 拍长音，前两档都在它的首小节内部。
+        MidiData h;
+        h.division = 480;
+        h.timeSig.valid = true;
+        h.trackNames[0] = "Piano";
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 60 + i; n.startTicks = i * 480; n.startSeconds = i * 0.5;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            h.notes.push_back(n);
+        }
+        n.pitch = 67; n.startTicks = 1920; n.startSeconds = 2.0;
+        n.durationTicks = 3840; n.durationSeconds = 4.0;
+        h.notes.push_back(n);
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 72 - i; n.startTicks = 4 * 1920 + i * 480;
+            n.startSeconds = (4 * 1920 + i * 480) / 960.0;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            h.notes.push_back(n);
+        }
+        h.dynamics.push_back({0, 90, 0});       // f
+        h.dynamics.push_back({2400, 110, 0});   // ff（第 2 小节第 2 拍）
+        h.dynamics.push_back({3360, 50, 0});    // mp（第 2 小节第 4 拍）
+
+        const std::string htxt = formatJianpu(h, key);
+        check(htxt.find("5 [ff] - - [mp] -") != std::string::npos,
+              "跨小节长音的首小节里，两处换档印在延长线上");
+        check(occurrences(htxt, "[ff]") == 1 && occurrences(htxt, "[mp]") == 1,
+              "首小节两档各印一次，不重复");
+        check(htxt.find("\n[mp]") == std::string::npos,
+              "首小节的 mp 不许被推到下一小节行首");
+        const std::string hdx = renderMusicXml(h, key);
+        check(occurrences(hdx, "<offset>") == 2, "MusicXML 两条 <offset>");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

@@ -2162,20 +2162,31 @@ static std::string formatTrack(
     // 跨小节时，后段用延长线续写：整拍输出 "-"，不足一拍带时值后缀。
     // 记号落在这颗长音的**内部**时（第 3 拍 ff→p、后半拍转 Am）按 tick 切开，
     // 记号落在它真正生效的那一栏，与 emitRestUntil 的休止里换记号同一口径。
-    auto emitHeld = [&](long segTicks, long atTick, long barEndTick) {
+    // headTok：这一段的头一个 token。跨小节长音的**首小节**走这里时它是
+    // 长音的数字（`5`）与演奏法记号，其余延伸段一律 `-`（v1.278.0：首小节
+    // 过去由一次 emitDurationTokens 直画，中间换档没有切点可落，整条丢失）。
+    auto emitHeld = [&](long segTicks, long atTick, long barEndTick,
+                        const std::string& headTok = std::string("-"),
+                        const std::string& artTok = std::string()) {
         if (segTicks <= 0) return;
         long cur = atTick;
         const long end = atTick + segTicks;
         // 一段延长线（可能整小节、也可能是同小节的后半截）：
         // 整拍输出 "-"，不足一拍带时值后缀。
-        auto emitSpan = [&](long a, long b) {
+        //
+        // first 为真时才走 emitDurationTokens——它与首小节原来那一次调用逐字
+        // 相同（同一个 head、同一个 artTok、同一个 lastInBar），没有记号时输出
+        // 一个字节都不变；整拍快路只服务后续的延伸段。
+        auto emitSpan = [&](long a, long b, bool first) {
             const long seg = b - a;
             if (seg <= 0) return;
-            if (seg % data.division == 0) {
+            if (!first && seg % data.division == 0) {
                 for (long k = 0; k < seg / data.division; ++k) os << "- ";
             } else {
-                emitDurationTokens(os, "-", seg, a, barEndTick, data.division,
-                                   "", false, b == barEndTick);
+                emitDurationTokens(os, first ? headTok : std::string("-"), seg, a,
+                                   barEndTick, data.division,
+                                   first ? artTok : std::string(), false,
+                                   b == barEndTick);
             }
         };
         auto printMark = [&](long at, const std::string& chord, const std::string& dyn) {
@@ -2191,21 +2202,33 @@ static std::string formatTrack(
             lastChordTick = std::max(lastChordTick, at);
             lastDynTick = std::max(lastDynTick, at);
         };
+        bool firstSpan = true;
+        // markFrom 是「找下一个记号的起点」，cur 才是时值游标。两者分开的理由
+        // 与 emitRestUntil 的段头队列同一个（v1.278.0）：一段延长线里也可能挤
+        // 着好几条换档，旧版第一条切不开就 printMark + 整段画完 + break，
+        // 后面的记号一次都没被看——`.probe/v1278/repro_multi_dyn.py` 里
+        // 跨小节长音首小节塞 3 条 CC11 时，文本谱只剩 1 条，HTML 3 列 /
+        // MusicXML 3 条 <offset>。现在改成「切不开就印段头、markFrom 越过它
+        // 继续扫」，直至把段内的记号全部过一遍或遇到第一个能切的切点。
+        long markFrom = atTick;
         while (cur < end) {
             long markTick = 0;
             std::string chord, dyn;
-            firstMark(cur, end, markTick, chord, dyn);
-            if (markTick == 0) { emitSpan(cur, end); break; }
+            firstMark(markFrom, end, markTick, chord, dyn);
+            if (markTick == 0) { emitSpan(cur, end, firstSpan); break; }
             const long cut = pickMarkCut(cur, end, markTick, data.division);
             if (cut == 0) {
-                // 切点会印歪这一小节的拍数：这一段整段画完，记号印在段头。
+                // 切点会印歪这一小节的拍数：记号印在段头，继续找后面的记号。
+                // markTick + 1 保证 markFrom 严格递增，不会原地打转。
                 printMark(cur, chord, dyn);
-                emitSpan(cur, end);
-                break;
+                markFrom = markTick + 1;
+                continue;
             }
-            emitSpan(cur, cut);
+            emitSpan(cur, cut, firstSpan);
+            firstSpan = false;
             printMark(cut, chord, dyn);
             cur = cut;
+            markFrom = cut;
         }
     };
 
@@ -2278,18 +2301,38 @@ static std::string formatTrack(
                     // 口径排除会让它既不在段内、也不在小节线上，整条消失，
                     // 最后被下一小节的 switchToBar 顶出来：文本谱晚一整行，
                     // HTML 的 .dynx 与 XML 的 <offset> 都在原位。
-                    std::string pendingDyn;
+                    //
+                    // 扫全部记号、不是只看第一条（v1.278.0）。旧版循环体末尾
+                    // 无条件 break：第一条记号若 `pickMarkCut` 交不出合格切点，
+                    // 它退到段头印、整段画完就收工，**同一段后面的记号一次都
+                    // 没被看**。CC11 是连续控制量，一个空小节里挤三档是常态
+                    // （`.probe/v1278/repro_multi_dyn.py`：4/4 空小节 +7t→p、
+                    // +50t→mf、+720t→p，前两条都折算不出精确时值）。实测文本谱
+                    // 只印第一条、后两条被下一小节 switchToBar 顶到行首（跨小节
+                    // 就整行挪位），页眉声明「力度 4」而谱面数得出 2 条；同一份
+                    // 谱 HTML 画 3 列、MusicXML 写 3 条 <offset>。三端不同批，
+                    // 只有「声明数 == 实印数」这一把尺子抓不到（声明跟着实印降，
+                    // #70 同数不等于同义）。
+                    //
+                    // 现在的口径：能切就切一刀（break，剩余留给下一轮）；
+                    // 切不了的按 tick 顺序攒进段头队列，**继续往后扫**，直到
+                    // 遇见第一个能切的记号。段头能印几档就印几档——位置误差
+                    // 不超过一段（本函数只在小节内用），但一条都不吞，与
+                    // HTML 的列、MusicXML 的 <offset> 条数对得上（#89：退路
+                    // 要同时保住「记号不被吞」与「这一小节不被印超拍」）。
+                    std::vector<std::string> headDyn;
                     for (const auto& m : expr.dynamicStepsInside(t, segEnd, partChannel,
                                                                  true)) {
                         if (m.dynamic.empty() || m.dynamic == lastDyn) continue;
+                        if (m.tick >= cut) break;      // 已在切点之后，留给下一轮
                         const long c = pickMarkCut(t, segEnd, m.tick, data.division);
-                        if (c > t && c < cut) cut = c;
-                        else if (c == 0 && m.tick < cut) pendingDyn = m.dynamic;
-                        break;
+                        if (c > t && c < cut) { cut = c; break; }   // 这一刀切这儿
+                        headDyn.push_back(m.dynamic);               // 退到段头印
                     }
-                    if (!pendingDyn.empty()) {
-                        os << "[" << pendingDyn << "] ";
-                        lastDyn = pendingDyn;
+                    for (const auto& d : headDyn) {
+                        if (d.empty() || d == lastDyn) continue;
+                        os << "[" << d << "] ";
+                        lastDyn = d;
                     }
                     if (cut > t) {
                         // 这一段延伸到小节末 = 后面没有别的列，按最近档把小节
@@ -2486,9 +2529,18 @@ static std::string formatTrack(
                 }
             }
         } else {
-            // 长音跨小节：先写满本小节，再逐小节用延长线续上
-            emitDurationTokens(os, head, barEnd - n.startTicks, n.startTicks,
-                               barEnd, data.division, art, false, true);
+            // 长音跨小节：先写满本小节，再逐小节用延长线续上。
+            //
+            // 首小节这一段也走 emitHeld（v1.278.0）。旧版直接一次
+            // emitDurationTokens 画到底：一颗 8 拍长音的**首**小节里若有力度
+            // 换档或换和弦（CC11 是连续控制量，前奏长音上常有），那些记号
+            // 既没有音头可挂、也没有切点可落，整条消失；switchToBar 又只在
+            // 小节线取样，于是它被推迟到**下一小节行首**才印出来——文本谱
+            // 晚一整行，而 HTML 的 .dynx 与 MusicXML 的 <offset> 都在原位。
+            // v1.268 修的是延长线的后续小节（第二小节起），首小节这一段一直
+            // 是盲区（#86：一族内部要分「小节线换档 vs 小节内换档」两条子路）。
+            // 没有记号时 emitSpan 走的那次调用与旧版逐字相同，输出不变。
+            emitHeld(barEnd - n.startTicks, n.startTicks, barEnd, head, art);
             long t = barEnd;
             while (t < noteEnd) {
                 long bar = barOf(t);
