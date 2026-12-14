@@ -5638,5 +5638,44 @@ def build_dyn_multi_in_bar_note_hole() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_dyn_roundtrip_in_rest() -> bytes:
+    """整小节休止里力度档位往返（v1.280.0）。
+
+    缺陷：v1.278.0 的段头队列按条攒记号，但同名去重用的一直是 lastDyn——
+    那要等出循环才跟着队列更新。一段里 f→ff→f→ff 时，回返的 f 与段首
+    f 同名被跳过，尽管中间已经攒了一个 ff；文本谱丢档，HTML 与 XML
+    按真实 tick 写出全部三档。
+
+    四小节：第 2 小节全休止，CC11 在 +50t→ff、+240t→f、+720t→ff。
+    三端期望：文本谱三档全留在第 2 小节，HTML 第 2 小节三列，
+    MusicXML <offset> 50 / 240 / 720。
+    """
+    def cc(val):
+        return bytes([0xB0, 0x0B, val])
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    t1.add(0, cc(90))                           # 曲首 f
+    for i, p in enumerate((60, 62, 64, 65)):    # 第 1 小节
+        t1.note(0, p, 90, i * DIV, DIV)
+    # 第 2 小节整小节静默：换档只能走段头队列那条支路
+    t1.add(BAR + 50, cc(110))                   # ff
+    t1.add(BAR + 240, cc(90))                   # f（回到段首那一档）
+    t1.add(BAR + 720, cc(110))                  # ff
+    for i, p in enumerate((60, 62, 64, 65)):    # 第 3 小节
+        t1.note(0, p, 90, 2 * BAR + i * DIV, DIV)
+    for i, p in enumerate((67, 65, 64, 62)):    # 第 4 小节
+        t1.note(0, p, 90, 3 * BAR + i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

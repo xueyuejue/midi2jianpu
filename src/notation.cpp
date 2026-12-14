@@ -2334,7 +2334,14 @@ static std::string formatTrack(
                     std::vector<std::string> headDyn;
                     for (const auto& m : expr.dynamicStepsInside(t, segEnd, partChannel,
                                                                  true)) {
-                        if (m.dynamic.empty() || m.dynamic == lastDyn) continue;
+                        // 同名去重要按「这一段已经决定要印的最后一档」来比：
+                        // headDyn 里的档位只是还没落到纸上，lastDyn 要等出循环
+                        // 之后才跟着更新。旧版拿 lastDyn 比，一段里 f->ff->f
+                        // 往返时回返的 f 与段首 f 同名被跳过，尽管中间已经攒了
+                        // 一个 ff：文本谱丢档（或把 f 顶到下一小节音头），HTML
+                        // 与 XML 按真实 tick 照印，三端不同批（v1.280.0）。
+                        const std::string& curDyn = headDyn.empty() ? lastDyn : headDyn.back();
+                        if (m.dynamic.empty() || m.dynamic == curDyn) continue;
                         if (m.tick >= cut) break;      // 已在切点之后，留给下一轮
                         const long c = pickMarkCut(t, segEnd, m.tick, data.division);
                         if (c > t && c < cut) { cut = c; break; }   // 这一刀切这儿

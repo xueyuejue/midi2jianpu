@@ -15988,6 +15988,55 @@ int main() {
               "补洞样本 MusicXML 同样三条 <offset>");
     }
 
+    // ---- v1.280.0：段头队列的同名去重按「已经决定要印的最后一档」 ----
+    // 整小节静默里 f→ff→f→ff：回返的 f 与段首 f 同名，但中间已经攒了
+    // 一个 ff。旧版拿 lastDyn（出循环后才更新）去重，把回返档整条吞掉；
+    // HTML 三列 / XML 三条 offset 都在原小节，只有文本谱丢档。
+    {
+        const KeyEstimate key{0, true};
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.trackNames[0] = "Piano";
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 96;
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 60 + i; n.startTicks = i * 480; n.startSeconds = i * 0.5;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        }
+        // 第 2 小节整小节静默，没有任何音头
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 60 + i; n.startTicks = 2 * 1920 + i * 480;
+            n.startSeconds = (2 * 1920 + i * 480) / 960.0;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        }
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 67 - i; n.startTicks = 3 * 1920 + i * 480;
+            n.startSeconds = (3 * 1920 + i * 480) / 960.0;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        }
+        d.dynamics.push_back({0, 90, 0});          // f
+        d.dynamics.push_back({1920 + 50, 110, 0});  // ff
+        d.dynamics.push_back({1920 + 240, 90, 0});  // f：回到段首那一档
+        d.dynamics.push_back({1920 + 720, 110, 0}); // ff
+
+        const std::string txt = formatJianpu(d, key);
+        check(txt.find("[ff] 0_ [f] 0 [ff] 0 - -_") != std::string::npos,
+              "往返三档都留在静默小节 GOT=" + txt);
+        const size_t b2 = txt.find('|', txt.find('|') + 1);
+        check(txt.find("[ff]") < b2 && txt.find("[f]", txt.find("[ff]")) < b2,
+              "回返的 f 不许被推到下一小节行首");
+        check(occurrences(txt, "[f]") == 2 && occurrences(txt, "[ff]") == 2,
+              "四档各印一次，段头队列去重不许吞掉回返档");
+        check(occurrences(renderHtml(d, key, "t"), "class='dynx") == 3,
+              "HTML 同一小节三列各带一档");
+        check(occurrences(renderMusicXml(d, key), "<offset>") == 3,
+              "MusicXML 三条 <offset> 都落在原小节");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;
