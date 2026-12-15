@@ -736,6 +736,9 @@ int main(int argc, char** argv) {
     // v1.184 起纯文本谱也解析——歌词虽不印出来，却要参与选旋律轨。
     std::vector<m2j::LyricLine> lyricLines;
     const std::vector<m2j::LyricLine>* lyricPtr = nullptr;
+    // 外部歌词实际按哪种格式解析（v1.286.0）：HTML 页眉的来源标注要用它。
+    // 默认 Lrc 只在没有外部歌词时才会被看到（没有歌词就不进 External 分支）。
+    m2j::LyricFormat externalLyricFormat = m2j::LyricFormat::Lrc;
     std::string lyricRaw;
     if (!lyricsPath.empty()) {
         // 路径写错必须当场报错。旧实现直接去读，读不到就是 0 行，然后
@@ -816,6 +819,9 @@ int main(int argc, char** argv) {
         // LRC 一行可以有好几个字，JSON 的每个元素却就是**一个字**：
         // 同一条提示对两种格式都说「行」，JSON 用户看到「歌词已加载: 46 行」
         // 会以为文件里有 46 句词，其实只有 46 个字。
+        // 扩展名回退可能改过 isLrc：页眉要按「最终真的用来解析的那一种」标。
+        externalLyricFormat =
+            isLrc ? m2j::LyricFormat::Lrc : m2j::LyricFormat::Json;
         const std::string unit = isLrc ? "行" : "字";
         if (droppedLyricLines)
             std::cerr << "警告: 已忽略 " << droppedLyricLines << " "
@@ -926,7 +932,7 @@ int main(int argc, char** argv) {
         size_t dot = title.find_last_of(".");
         if (dot != std::string::npos) title = title.substr(0, dot);
         htmlText = m2j::renderHtml(data, key, title, lyricPtr, player, barsPerRow,
-                                  keySourceNote);
+                                  keySourceNote, externalLyricFormat);
         if (!writeOutputFile(htmlOut, htmlText, "HTML 谱面")) return 1;
         std::cout << "HTML 谱面已写入: " << htmlOut << "\n";
     }

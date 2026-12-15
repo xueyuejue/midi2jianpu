@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2448 项）
+      - name: 单元测试（2453 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -328,7 +328,7 @@ jobs:
           python3 tests/check_tempo_marks.py --self-test
           python3 tests/check_tempo_marks.py
 
-      - name: 歌词三端一致（18 项自测 + 14 组素材）
+      - name: 歌词三端一致（24 项自测 + 14 组素材）
         # 钉三件事：① HTML 每一行的非空 .lyric 序列 == MusicXML 同一个
         # <voice> 的 <text> 序列（两边分块方式不同，按行对齐）；② 两边字数
         # 相同；③ 命令行说「挂上 N 字」时 N 必须等于谱面真正印出来的字数。
@@ -412,7 +412,7 @@ jobs:
         # navigator / document / 定时器跑真实函数，纯 Node、无第三方依赖。
         run: node tests/check_html_copy.mjs
 
-      - name: WASM 产物冒烟（144 组，含版本号守护）
+      - name: WASM 产物冒烟（145 组，含版本号守护）
         run: node tests/wasm_smoke.mjs
 
       - name: 编译 Linux CLI（跨端比对要同一份源码的另一套工具链）

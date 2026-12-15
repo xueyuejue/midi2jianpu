@@ -533,8 +533,11 @@ enum class LyricSource { None, External, Midi };
 LyricSource lyricSourceOf(const MidiData& data, const std::vector<LyricLine>* external);
 
 // 页眉/控制台用的来源说明，如 "歌词：MIDI 内置（12 字）"；无词时返回空串。
+// externalFormat：外部歌词实际按哪种格式解析（LRC / JSON），页眉来源标注
+// 用（v1.286.0）。默认 Lrc 只为兼容旧调用方；真实入口按实际解析器传。
 std::string lyricSourceLabel(const MidiData& data,
-                             const std::vector<LyricLine>* external);
+                             const std::vector<LyricLine>* external,
+                             LyricFormat externalFormat = LyricFormat::Lrc);
 
 // 三个输出层唯一入口：显式给的 LRC 优先，没有就自动回退到 MIDI 内置歌词。
 // 用户把 data.midiLyrics 清空（CLI 的 --no-midi-lyrics）即可彻底关掉回退。

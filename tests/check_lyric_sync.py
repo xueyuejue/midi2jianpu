@@ -156,6 +156,47 @@ BUILTIN_WARN = re.compile(
 MIN_BUILTIN_PIECES = 12     # 实测 15 份带内置歌词的素材
 MIN_BUILTIN_SKIP = 2        # 其中真丢字的（twolyrics / html_meta_inject / track_leak）
 
+# ---- 外部歌词页眉（v1.286.0）：格式 + 挂上数 ----
+# 旧页眉把外部歌词一律写成「歌词：外部 LRC」——贴 JSON 时与同页提示栏
+# 「按 JSON 解析」自相矛盾（v1.175.0 修过网页端同一句话，页眉漏了）；外部
+# 歌词丢字时只报「外部 LRC」，CLI 已有「N 个歌词字没有音头可挂」的警告、
+# 网页 lyric_info 已报挂上数，页眉一个字都不说（#97 的另一端）。
+EXT_HDR = re.compile(r"歌词：外部 (LRC|JSON)(?:（(\d+) 字([^）]*)）)?")
+MIN_EXT_PIECES = 16        # 实测 18 份（14 组 CASES + 4 份内存样本）
+MIN_EXT_SKIP = 10          # 实测 16 份真丢字
+
+
+def external_errors(label, header, stderr_text, printed, want_fmt):
+    """检查一份外部歌词谱：页眉格式、CLI 警告、HTML 实印字数三方对账。"""
+    errs = []
+    m = EXT_HDR.search(header or "")
+    if not m:
+        return ["%s：页眉找不到「歌词：外部 LRC/JSON」——无法对账" % label]
+    if m.group(1) != want_fmt:
+        errs.append("%s：页眉把外部歌词标成 %s，实际按 %s 解析"
+                    % (label, m.group(1), want_fmt))
+    w = BUILTIN_WARN.search(stderr_text or "")
+    if w:
+        skipped, wt, placed = int(w.group(1)), int(w.group(2)), int(w.group(3))
+        if m.group(2) is None:
+            errs.append("%s：丢了 %d 字，页眉却没写挂上数（页眉：%s）"
+                        % (label, skipped, m.group(0)))
+        else:
+            if int(m.group(2)) != wt:
+                errs.append("%s：警告说共 %d 字，页眉说 %s 字"
+                            % (label, wt, m.group(2)))
+            want = "，挂上 %d 字，%d 字没有音头可挂" % (placed, skipped)
+            if want not in m.group(3):
+                errs.append("%s：页眉没写出与警告同组的「%s」（页眉：%s）"
+                            % (label, want, m.group(0)))
+        if printed != placed:
+            errs.append("%s：警告说挂上 %d 字，HTML 实印 %d 字"
+                        % (label, placed, printed))
+    else:
+        if m.group(2) is not None:
+            errs.append("%s：没有丢字却写了挂上数（页眉：%s）" % (label, m.group(0)))
+    return errs
+
 
 def builtin_errors(label, header, stderr_text, printed):
     """检查一份内置歌词谱：页眉、CLI 警告、HTML 实印字数三方对账。
@@ -343,6 +384,25 @@ def self_test():
     expect("内置歌词：没有警告却写了挂上数必须报",
            builtin_errors("t", hdr_ok, "", 8) != [])
 
+    # 外部歌词页眉（v1.286.0）：格式 + 挂上数。
+    ext_ok = "歌词：外部 JSON（10 字，挂上 8 字，2 字没有音头可挂）"
+    expect("外部歌词：JSON 页眉格式对、挂上数与警告同组",
+           external_errors("t", ext_ok, warn_ok, 8, "JSON") == [],
+           "%r" % (external_errors("t", ext_ok, warn_ok, 8, "JSON"),))
+    expect("外部歌词：页眉写 LRC 而实际按 JSON 解析必须报",
+           external_errors("t", ext_ok.replace("JSON", "LRC"), warn_ok, 8, "JSON")
+           != [])
+    expect("外部歌词：丢字却没写挂上数必须报",
+           external_errors("t", "歌词：外部 JSON", warn_ok, 8, "JSON") != [])
+    expect("外部歌词：页眉挂上数与警告不等必须报",
+           external_errors("t",
+                           "歌词：外部 JSON（10 字，挂上 7 字，3 字没有音头可挂）",
+                           warn_ok, 8, "JSON") != [])
+    expect("外部歌词：全挂上时写挂上数必须报",
+           external_errors("t", ext_ok, "", 8, "JSON") != [])
+    expect("外部歌词：全挂上时无括号且实印相符则通过",
+           external_errors("t", "歌词：外部 JSON", "", 3, "JSON") == [])
+
     # 素材表覆盖：整表清空 / 缺类 / 类别写错，都必须报「空转」而不是通过。
     expect("素材表为空报未核", coverage_errors([]) != [])
     expect("素材表缺 merge 类报空转",
@@ -374,6 +434,8 @@ def main():
     bad = 0
     checked = 0
     placed_checked = 0
+    ext_checked = 0
+    ext_skipped = 0
     for e in coverage_errors(CASES):
         print("[FAIL] " + e)
         bad += 1
@@ -424,6 +486,16 @@ def main():
             bad += 1
         else:
             placed_checked += 1
+
+        # 外部歌词页眉（v1.286.0）：来源标注必须是 LRC、丢字时与警告同组、
+        # 与 HTML 实印字面相符。
+        for e in external_errors(tag, hbody, r.stderr.decode("utf-8", "replace"),
+                                 hn, "LRC"):
+            print("[FAIL] " + e)
+            bad += 1
+        ext_checked += 1
+        if BUILTIN_WARN.search(r.stderr.decode("utf-8", "replace")):
+            ext_skipped += 1
 
         if kind == "chord":
             if cl == 0:
@@ -551,6 +623,76 @@ def main():
                 print("[FAIL] %s：4 字全挂上却报了丢字警告：%s" % (tag, err_text.strip()))
                 bad += 1
 
+    # ---- 外部歌词页眉（v1.286.0）：JSON 被写成 LRC、丢字不报挂上数 ----
+    # 磁盘素材没有 .json 外部歌词，用内存造的三种形状钉住：JSON 丢字（10 字
+    # 配 karaoke 的 8 个音头）、JSON 全挂上（3 字）、LRC 丢字（10 字）；另加
+    # 「.lrc 扩展名里放 JSON」走 CLI 回退后的格式标注（应该是 JSON）。
+    ext_samples = (
+        ("ext_json10.json",
+         '[{"start_beat":0,"text":"a"},{"start_beat":1,"text":"b"},'
+         '{"start_beat":2,"text":"c"},{"start_beat":3,"text":"d"},'
+         '{"start_beat":4,"text":"e"},{"start_beat":5,"text":"f"},'
+         '{"start_beat":6,"text":"g"},{"start_beat":7,"text":"h"},'
+         '{"start_beat":8,"text":"i"},{"start_beat":9,"text":"j"}]',
+         "JSON", 8, [(-1, "歌词：外部 JSON（10 字，挂上 8 字，2 字没有音头可挂）")]),
+        ("ext_json3.json",
+         '[{"start_beat":0,"text":"甲"},{"start_beat":1,"text":"乙"},'
+         '{"start_beat":2,"text":"丙"}]',
+         "JSON", 3, [(-1, "歌词：外部 JSON")]),
+        ("ext_lrc10.lrc", "[00:00.00]abcdefghij\n", "LRC", 8,
+         [(-1, "歌词：外部 LRC（10 字，挂上 8 字，2 字没有音头可挂）")]),
+        ("ext_wrong.lrc",
+         '[{"start_beat":0,"text":"甲"},{"start_beat":1,"text":"乙"},'
+         '{"start_beat":2,"text":"丙"}]',
+         "JSON", 3, [(-1, "歌词：外部 JSON")]),
+    )
+    kara = os.path.join(FIX, "karaoke.mid")
+    for fname, content, fmt, want_n, want_hdrs in ext_samples:
+        lp = os.path.join(tmp, fname)
+        with open(lp, "w", encoding="utf-8") as f:
+            f.write(content)
+        h = os.path.join(tmp, fname + ".html")
+        r = subprocess.run([exe, kara, "--lyrics", lp, "--html", h],
+                           capture_output=True)
+        if r.returncode != 0 or not os.path.exists(h):
+            print("[FAIL] 外部样本 %s 未能出谱（rc=%d）" % (fname, r.returncode))
+            bad += 1
+            continue
+        hb = open(h, encoding="utf-8").read()
+        err_text = r.stderr.decode("utf-8", "replace")
+        printed = sum(1 for t in LYRIC.findall(hb) if t.strip())
+        if printed != want_n:
+            print("[FAIL] 外部样本 %s：HTML 实印 %d 字，应为 %d 字"
+                  % (fname, printed, want_n))
+            bad += 1
+        for _, want_hdr in want_hdrs:
+            if want_hdr not in hb:
+                print("[FAIL] 外部样本 %s：页眉没写「%s」（实际：%s）"
+                      % (fname, want_hdr,
+                         (re.search(r"歌词：外部[^｜<]*", hb) or
+                          type("M", (), {"group": lambda self, n=0: ""})()).group(0)))
+                bad += 1
+        if "（" in (re.search(r"歌词：外部[^｜<]*", hb) or
+                    type("M", (), {"group": lambda self, n=0: ""})()).group(0) \
+                and want_n == 3:
+            print("[FAIL] 外部样本 %s：全挂上时不应有挂上括号" % fname)
+            bad += 1
+        for e in external_errors(fname, hb, err_text, printed, fmt):
+            print("[FAIL] " + e)
+            bad += 1
+        ext_checked += 1
+        if BUILTIN_WARN.search(err_text):
+            ext_skipped += 1
+
+    if ext_checked < MIN_EXT_PIECES:
+        print("[FAIL] 外部歌词页眉只核到 %d 份（至少 %d 份）——本闸在缩水的语料上空转"
+              % (ext_checked, MIN_EXT_PIECES))
+        bad += 1
+    if ext_skipped < MIN_EXT_SKIP:
+        print("[FAIL] 真丢字的外部歌词样本只有 %d 份（至少 %d 份）——"
+              "「挂上几字」那条判据没有样本可咬" % (ext_skipped, MIN_EXT_SKIP))
+        bad += 1
+
     if bi_checked < MIN_BUILTIN_PIECES:
         print("[FAIL] 内置歌词只核到 %d 份（至少 %d 份）——本闸在缩水的语料上空转"
               % (bi_checked, MIN_BUILTIN_PIECES))
@@ -561,8 +703,9 @@ def main():
         bad += 1
 
     print("校验 %d 份素材（%d 组），命令行统计核到 %d 组，内置歌词核到 %d 份"
-          "（%d 份真丢字），%d 处不一致"
-          % (checked, len(CASES), placed_checked, bi_checked, bi_skipped, bad))
+          "（%d 份真丢字），外部歌词页眉核到 %d 份（%d 份真丢字），%d 处不一致"
+          % (checked, len(CASES), placed_checked, bi_checked, bi_skipped,
+             ext_checked, ext_skipped, bad))
     return 1 if bad else 0
 
 

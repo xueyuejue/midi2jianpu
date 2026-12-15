@@ -1833,6 +1833,38 @@ int main() {
               "显式传入落位时以传入结果为准，实际: " +
                   midiLyricHint(dtq285, -1, true, false, &pq2854285));
 
+        // v1.286.0：外部歌词页眉要说对格式（JSON 曾被写成「外部 LRC」），
+        // 丢字时也要像内置歌词一样报挂上数；落位与 HTML 实印同一份。
+        MidiData de286;
+        de286.division = 480;
+        de286.timeSig.valid = true;
+        NoteEvent en286;
+        en286.track = 1; en286.channel = 0; en286.durationTicks = 440;
+        for (int i = 0; i < 4; i++) {
+            en286.startTicks = i * 480;
+            en286.pitch = 60 + i;
+            de286.notes.push_back(en286);
+        }
+        std::vector<LyricLine> ex286;
+        for (int i = 0; i < 6; i++) ex286.push_back({i * 480, "a"});
+        const std::string hExtLrc286 =
+            lyricSourceLabel(de286, &ex286, LyricFormat::Lrc);
+        check(hExtLrc286 == "歌词：外部 LRC（6 字，挂上 4 字，2 字没有音头可挂）",
+              "外部 LRC 丢 2 字时页眉报挂上 4 字，实际: " + hExtLrc286);
+        const std::string hExtJson286 =
+            lyricSourceLabel(de286, &ex286, LyricFormat::Json);
+        check(hExtJson286 == "歌词：外部 JSON（6 字，挂上 4 字，2 字没有音头可挂）",
+              "外部 JSON 歌词的格式标注是 JSON 而不是 LRC，实际: " + hExtJson286);
+        std::vector<LyricLine> ex286b;
+        for (int i = 0; i < 4; i++) ex286b.push_back({i * 480, "x"});
+        check(lyricSourceLabel(de286, &ex286b, LyricFormat::Json) == "歌词：外部 JSON" &&
+              lyricSourceLabel(de286, &ex286b, LyricFormat::Lrc) == "歌词：外部 LRC",
+              "全部挂上时页眉保持原句、只换格式名");
+        check(lyricSourceLabel(de286, &ex286b).find("歌词：外部 LRC") == 0,
+              "不传格式时沿用旧默认（LRC），既有调用不受影响");
+        check(lyricSourceLabel(de286, nullptr, LyricFormat::Json).empty(),
+              "没有歌词时格式参数不影响空标注");
+
         // 轨道诊断里的「歌词 N 字」必须数可唱音节，不能数 0x05 事件数：
         // d 的歌词轨有 9 条事件（含 @KMIDI / - / / 等），只有 5 个字。
         MidiData ts = d;

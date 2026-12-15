@@ -712,9 +712,44 @@ def main():
                            "--lyrics", os.path.join(FIXTURES, "melisma.lrc"))
         hext = open(kext, encoding="utf-8").read()
         check(rc3 == 0 and "外部歌词优先" in out3, "显式 LRC 时控制台说明优先级")
-        check("歌词：外部 LRC" in hext and "<span class='lyric'>一</span>" in hext
+        check("歌词：外部 LRC（8 字，挂上 4 字，4 字没有音头可挂）" in hext
+              and "<span class='lyric'>一</span>" in hext
               and "<span class='lyric'>你</span>" not in hext,
-              "谱面用的是外部 LRC 而不是内置歌词")
+              "谱面用的是外部 LRC 而不是内置歌词，且页眉报出挂上 4 字")
+
+        # v1.286.0：外部 JSON 歌词页眉曾被写成「外部 LRC」（同页提示栏
+        # lyric_info 早按 detectLyricFormat 分格式说「按 JSON 解析」）；
+        # 外部歌词丢字时页眉也没有挂上数。两种格式、丢字与全挂上各核一次。
+        jlp = os.path.join(tmp, "ext_ten.json")
+        with open(jlp, "w", encoding="utf-8") as f:
+            f.write("[" + ",".join(
+                '{"start_beat":%d,"text":"%s"}' % (i, chr(0x4E00 + i))
+                for i in range(10)) + "]")
+        kj = os.path.join(tmp, "karaoke_json.html")
+        rcj, outj, errj = run(exe, kar, "--html", kj, "--lyrics", jlp)
+        hj = open(kj, encoding="utf-8").read()
+        jspans = [t for t in re.findall(r"<span class='lyric'>([^<]*)</span>", hj)
+                  if t]
+        check(rcj == 0 and "歌词已加载: 10 字" in outj,
+              "外部 JSON 歌词按「字」计数加载", (rcj, outj[:120], errj[:120]))
+        check("歌词：外部 JSON（10 字，挂上 8 字，2 字没有音头可挂）" in hj,
+              "页眉把 JSON 外部歌词标成 JSON 并报挂上 8 字",
+              (re.search(r"歌词：[^｜<]*", hj) or [""])[0])
+        check(len(jspans) == 8, "JSON 外部歌词 HTML 实印 8 字", str(len(jspans)))
+        check("2 个歌词字没有音头可挂（共 10 字，挂上 8 字）" in errj,
+              "命令行警告与页眉同组", errj[:200])
+
+        j3p = os.path.join(tmp, "ext_three.json")
+        with open(j3p, "w", encoding="utf-8") as f:
+            f.write('[{"start_beat":0,"text":"甲"},{"start_beat":1,"text":"乙"},'
+                    '{"start_beat":2,"text":"丙"}]')
+        kj3 = os.path.join(tmp, "karaoke_json3.html")
+        rcj3, _, _ = run(exe, kar, "--html", kj3, "--lyrics", j3p)
+        hj3 = open(kj3, encoding="utf-8").read()
+        check(rcj3 == 0 and "歌词：外部 JSON" in hj3
+              and "歌词：外部 JSON（" not in hj3 and "歌词：外部 LRC" not in hj3,
+              "JSON 全挂上时页眉只换格式名、不追加挂上数",
+              (re.search(r"歌词：[^｜<]*", hj3) or [""])[0])
 
         snoly = os.path.join(tmp, "sample_nolyrics.xml")
         run(exe, os.path.join(FIXTURES, "sample.mid"), "--musicxml", snoly)

@@ -179,11 +179,10 @@ def ignore(path):
 # v1.183.0 的基线已含修复后的输出，本表清空，恢复全量逐字节零回归。
 HTML_CHANGED = set()
 
-# v1.285.0：内置歌词有字挂不上时，HTML 页眉补写「挂上 M 字，K 字没有音头
-# 可挂」（原先只说音节总数）。twolyrics / html_meta_inject / track_leak 三份
-# 的 HTML 页眉本轮有意变化，临时放行整份 HTML 比对；它们的三端谱面结构与
-# 文本/XML 输出逐字节不变。v1.286 基线包含新页眉后立即清空本表。
-HTML_SKIP = {"twolyrics.mid", "html_meta_inject.mid", "track_leak.mid"}
+# v1.285.0 曾临时放行 twolyrics / html_meta_inject / track_leak 三份的整份
+# HTML 比对（内置歌词页眉补写挂上数）。v1.286.0 的基线已包含新页眉，三份
+# 恢复照常逐字节比对，本表清空。
+HTML_SKIP = set()
 
 
 def html_skip(path):

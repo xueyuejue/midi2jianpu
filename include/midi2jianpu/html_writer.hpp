@@ -20,11 +20,16 @@ namespace m2j {
 // 文件里有 0x59 就印「MIDI调号」——于是 --key / --gong / --transpose 改了调
 // 之后，页眉照样把用户指定的调说成「MIDI调号」，与终端页眉（v1.51 起已分
 // 开说）自相矛盾。空串表示调用方没有可说的来源，此时沿用旧判定，逐字节不变。
+// externalLyricFormat：外部歌词实际按哪种格式解析（LRC / JSON）。页眉原来
+// 写死「歌词：外部 LRC」，贴 JSON 歌词时与同页提示栏「按 JSON 解析」矛盾
+// （v1.286.0）。默认 Lrc 只为兼容旧调用方（与旧行为等同）；真实入口按实际
+// 解析器传。
 std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                        const std::string& title = "",
                        const std::vector<LyricLine>* lyricLines = nullptr,
                        bool player = false,
                        int barsPerRow = 0,
-                       const std::string& keySourceNote = "");
+                       const std::string& keySourceNote = "",
+                       LyricFormat externalLyricFormat = LyricFormat::Lrc);
 
 } // namespace m2j

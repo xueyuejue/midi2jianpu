@@ -5911,6 +5911,80 @@ check(!t142.includes('3(7 )'),
   mod._midi2jianpu_set_track(-1);
 }
 
+// ---- 145. v1.286.0 外部歌词页眉：格式说对 + 丢字报挂上数 ----
+// 旧页眉把外部歌词一律写成「歌词：外部 LRC」，贴 JSON 时与同页提示栏
+// 「按 JSON 解析」矛盾；外部歌词丢字时页眉不报挂上数（CLI 有警告、提示栏
+// 有挂上数）。判据：页眉格式 == 实际解析格式，丢字时页眉挂上数 == CLI 警告
+// == HTML 实印非空词数，全挂上时保持原句不追加。
+{
+  mod._midi2jianpu_set_track(-1);
+  mod._midi2jianpu_set_quantize(1);
+  const spans145 = (html) => (html.match(/class='lyric'>[^<]+/g) || []).length;
+  const extInfo145 = (bytes, text) => {
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const n = mod.lengthBytesUTF8(text) + 1;
+    const lp = mod._malloc(n);
+    mod.stringToUTF8(text, lp, n);
+    const s = mod._midi2jianpu_lyric_info(p, bytes.length, lp);
+    const out = s ? mod.UTF8ToString(s) : '';
+    mod._free(lp); mod._free(p);
+    return out;
+  };
+  const kara145 = readFixture('karaoke.mid');
+  const chars145 = '甲乙丙丁戊己庚辛壬癸'.split('');
+  const json10_145 = JSON.stringify(chars145.map((t, i) => ({ start_beat: i, text: t })));
+  const c145 = makeCaller(mod);
+  c145.setMidi(kara145);
+  c145.setLyrics(json10_145);
+  c145.setTitle('外部 JSON');
+  const html145 = c145.call('midi2jianpu_html', -1, 1) || '';
+  check(html145.includes('歌词：外部 JSON（10 字，挂上 8 字，2 字没有音头可挂）'),
+    'JSON 外部歌词页眉标成 JSON 并报挂上 8 字',
+    (html145.match(/歌词：[^｜<]*/) || [''])[0]);
+  check(spans145(html145) === 8, 'JSON 外部歌词 HTML 实印 8 字',
+    String(spans145(html145)));
+  const li145 = extInfo145(kara145, json10_145);
+  check(li145.includes('按 JSON 解析 10 字') && li145.includes('挂上 8 字'),
+    '同页提示栏也按 JSON 解析并报挂上 8 字（两处不再互相矛盾）', li145);
+
+  const json3_145 = JSON.stringify(chars145.slice(0, 3).map((t, i) => ({ start_beat: i, text: t })));
+  const c145b = makeCaller(mod);
+  c145b.setMidi(kara145);
+  c145b.setLyrics(json3_145);
+  const html145b = c145b.call('midi2jianpu_html', -1, 1) || '';
+  check(html145b.includes('歌词：外部 JSON') &&
+        !html145b.includes('歌词：外部 JSON（') &&
+        !html145b.includes('歌词：外部 LRC'),
+    'JSON 全挂上时页眉保持原句、只写格式名',
+    (html145b.match(/歌词：[^｜<]*/) || [''])[0]);
+
+  const c145c = makeCaller(mod);
+  c145c.setMidi(kara145);
+  c145c.setLyrics('[00:00.00]甲乙丙丁戊己庚辛壬癸\n');
+  const html145c = c145c.call('midi2jianpu_html', -1, 1) || '';
+  check(html145c.includes('歌词：外部 LRC（10 字，挂上 8 字，2 字没有音头可挂）'),
+    'LRC 外部歌词同样报挂上 8 字',
+    (html145c.match(/歌词：[^｜<]*/) || [''])[0]);
+
+  const c145d = makeCaller(mod);
+  c145d.setMidi(kara145);
+  c145d.setLyrics('[00:00.00]甲乙丙\n');
+  const html145d = c145d.call('midi2jianpu_html', -1, 1) || '';
+  check(html145d.includes('歌词：外部 LRC') &&
+        !html145d.includes('歌词：外部 LRC（'),
+    'LRC 全挂上时页眉保持旧文案原样',
+    (html145d.match(/歌词：[^｜<]*/) || [''])[0]);
+
+  const c145e = makeCaller(mod);
+  c145e.setMidi(kara145);
+  c145e.setLyrics('');
+  const html145e = c145e.call('midi2jianpu_html', -1, 1) || '';
+  check(html145e.includes('歌词：MIDI 内置（5 音节）') && !html145e.includes('外部'),
+    '清空外部歌词后页眉回到内置歌词标注',
+    (html145e.match(/歌词：[^｜<]*/) || [''])[0]);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

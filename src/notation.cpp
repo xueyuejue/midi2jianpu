@@ -4847,9 +4847,26 @@ LyricSource lyricSourceOf(const MidiData& data, const std::vector<LyricLine>* ex
 }
 
 std::string lyricSourceLabel(const MidiData& data,
-                             const std::vector<LyricLine>* external) {
+                             const std::vector<LyricLine>* external,
+                             LyricFormat externalFormat) {
     switch (lyricSourceOf(data, external)) {
-        case LyricSource::External: return "歌词：外部 LRC";
+        case LyricSource::External: {
+            // 格式必须说对（v1.286.0）：外部 JSON 歌词被页眉写成「外部 LRC」
+            // 与同页提示栏「按 JSON 解析」自相矛盾（v1.175.0 修过网页端
+            // 同一句话，页眉这边漏了）。格式由调用方按实际解析器传入——
+            // CLI 还有扩展名与内容不符时的回退，不能再靠扩展名或重新嗅探。
+            std::string s = std::string("歌词：外部 ") +
+                (externalFormat == LyricFormat::Json ? "JSON" : "LRC");
+            // 挂上几字（v1.286.0）：与内置歌词同句式，真丢字时才追加括号，
+            // 全部挂上时维持原句（既有 LRC 页眉逐字节不变）。落位与 HTML 实印
+            // 走同一条 resolveLyrics 铺排，与 CLI stderr 警告同源。
+            const LyricAssignment la = resolveLyrics(
+                data, external, pickMelodyTrack(data, external));
+            if (la.charsTotal > 0 && la.charsPlaced < la.charsTotal)
+                s += "（" + std::to_string(la.charsTotal) + " 字" +
+                     placedLyricNote(la) + "）";
+            return s;
+        }
         case LyricSource::Midi:
             // 页眉自称「MIDI 内置（10 音节）」而谱面只剩 8 个字时，用户只能
             // 自己猜是不是漏印了（v1.285.0）。落位由渲染用的同一份 data 算出，

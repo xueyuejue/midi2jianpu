@@ -459,9 +459,13 @@ const char* midi2jianpu_html(const uint8_t* midiData, int size, int keyPitch, in
     std::vector<m2j::LyricLine> lyricLines;
     if (!g_lyrics.empty()) lyricLines = parseLyricsAuto(g_lyrics, data);
 
+    // 页眉的来源标注要按实际解析出的格式（v1.286.0）：lyric_info 早按
+    // detectLyricFormat("") 分「按 LRC / 按 JSON 解析」，页眉不能一律叫 LRC。
+    const m2j::LyricFormat extFmt = lyricLines.empty()
+        ? m2j::LyricFormat::Lrc : m2j::detectLyricFormat("", g_lyrics);
     g_result = m2j::renderHtml(data, key, g_title.empty() ? "简谱" : g_title,
                               lyricLines.empty() ? nullptr : &lyricLines,
-                              false, g_barsPerRow, keySourceNote);
+                              false, g_barsPerRow, keySourceNote, extFmt);
     return g_result.c_str();
 }
 
