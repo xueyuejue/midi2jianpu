@@ -1770,6 +1770,69 @@ int main() {
                   std::string::npos,
               "选中自带词的轨同样说明让位，实际: " + midiLyricHint(d, 1, true, true));
 
+        // v1.285.0：内置歌词只有「自带 N 个音节」而谱面印的字更少时，页眉与
+        // 网页提示栏都要说出「挂上几字、几字没挂上」，且与 CLI 警告同源。
+        // 另加第 6 个字落在末音（tick 3840 == 曲终）之后，挂不上。
+        MidiData dt285 = d;
+        dt285.midiLyrics.push_back({3840, "\xE6\x99\x9A", 1});
+        const LyricAssignment pt285 = midiLyricPlacement(dt285, -1);
+        check(pt285.charsTotal == 6 && pt285.charsPlaced == 5 && pt285.charsSkipped() == 1,
+              "内置歌词落位统计：6 个字挂上 5 个，末字在曲终后挂不上");
+        const std::string ht285 = lyricSourceLabel(dt285, nullptr);
+        check(ht285 == "歌词：MIDI 内置（6 音节，挂上 5 字，1 字没有音头可挂）",
+              "页眉说出挂上 5 字、1 字没有音头可挂，实际: " + ht285);
+        const std::string dtAuto285 = midiLyricHint(dt285, -1);
+        check(dtAuto285.find("此文件自带 6 个歌词音节（轨 1），挂上 5 字，1 字没有音头可挂") !=
+                  std::string::npos,
+              "自动模式提示挂上数，实际: " + dtAuto285);
+        const std::string dtOne285 = midiLyricHint(dt285, 1);
+        check(dtOne285.find("轨 1 自带 6 个歌词音节，挂上 5 字，1 字没有音头可挂") !=
+                  std::string::npos,
+              "单轨模式提示挂上数，实际: " + dtOne285);
+        check(lyricSourceLabel(d, nullptr).find("挂上") == std::string::npos &&
+                  midiLyricHint(d, -1).find("挂上") == std::string::npos,
+              "全部挂上时页眉与提示栏维持原句，不追加挂上数");
+        const std::string dtExt285 = midiLyricHint(dt285, -1, true, true);
+        check(dtExt285.find("已让位") != std::string::npos &&
+                  dtExt285.find("挂上") == std::string::npos,
+              "外部歌词让位时内置歌词不再报挂上数，实际: " + dtExt285);
+        // 提示栏的落位必须与谱面同一口径：量化把两个相邻音头并成一个之后，
+        // 未量化的 4 个音头会报「挂上 4 字」，谱面只印得出 3 个字（v1.285.0）。
+        MidiData dtq285;
+        dtq285.division = 480;
+        dtq285.timeSig.valid = true;
+        NoteEvent qn285;
+        qn285.track = 1; qn285.channel = 0;
+        const long qStart285[4] = {0, 6, 480, 960};
+        const long qDur285[4] = {470, 474, 480, 480};
+        for (int i = 0; i < 4; i++) {
+            qn285.startTicks = qStart285[i];
+            qn285.durationTicks = qDur285[i];
+            qn285.pitch = 60 + i;
+            dtq285.notes.push_back(qn285);
+        }
+        const char* qTxt285[4] = {"\xE7\x94\xB2", "\xE4\xB9\x99",
+                               "\xE4\xB8\x99", "\xE4\xB8\x81"};
+        for (int i = 0; i < 4; i++)
+            dtq285.midiLyrics.push_back({qStart285[i], qTxt285[i], 1});
+        const LyricAssignment pq2854285 = midiLyricPlacement(dtq285, -1);
+        check(pq2854285.charsTotal == 4 && pq2854285.charsPlaced == 4,
+              "量化前 4 个字各挂一个音头");
+        quantizeTiming(dtq285);
+        const LyricAssignment pq285 = midiLyricPlacement(dtq285, -1);
+        check(pq285.charsTotal == 4 && pq285.charsPlaced == 3 && pq285.charsSkipped() == 1,
+              "量化并掉一个音头后 4 个字只挂上 3 个");
+        const std::string hq285 = lyricSourceLabel(dtq285, nullptr);
+        check(hq285 == "歌词：MIDI 内置（4 音节，挂上 3 字，1 字没有音头可挂）",
+              "量化后的页眉说出挂上 3 字，实际: " + hq285);
+        // 调用方传入的落位（比如按渲染口径另算的那份）优先于就地重算：
+        // 传未量化的 4/4 统计进来时提示就不应再追加「挂上」后半句。
+        check(midiLyricHint(dtq285, -1).find("挂上 3 字") != std::string::npos,
+              "默认按传入 data 自己算落位，实际: " + midiLyricHint(dtq285, -1));
+        check(midiLyricHint(dtq285, -1, true, false, &pq2854285).find("挂上") == std::string::npos,
+              "显式传入落位时以传入结果为准，实际: " +
+                  midiLyricHint(dtq285, -1, true, false, &pq2854285));
+
         // 轨道诊断里的「歌词 N 字」必须数可唱音节，不能数 0x05 事件数：
         // d 的歌词轨有 9 条事件（含 @KMIDI / - / / 等），只有 5 个字。
         MidiData ts = d;

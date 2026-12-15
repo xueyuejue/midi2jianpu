@@ -40,6 +40,7 @@ grace / pitch0）都必须有至少 N 份素材，类别不认识也算失败。
   python tests/check_lyric_sync.py --self-test  # 纯逻辑自测
   python tests/check_lyric_sync.py --exe PATH   # 指定可执行文件
 """
+import glob
 import os
 import re
 import subprocess
@@ -143,6 +144,51 @@ def compare(html_body, xml_body):
 def slot_count(html_body):
     """HTML 里的词位总数（含空词位）。判同音合并有没有被抑制就看它。"""
     return len(SLOT.findall(html_body))
+
+
+# ---- 内置歌词（0x05）页眉 / 警告 / 实印同口径（v1.285.0） ----
+# 旧页眉只说「MIDI 内置（10 音节）」、网页提示栏只说「自带 10 个歌词音节」，
+# 谱面只印得出 8 个字时一处也不说；现在页眉必须把「挂上几字、几字没有音头
+# 可挂」说清楚，且与 CLI stderr 警告、HTML 实印非空词数三方一致。
+BUILTIN_HDR = re.compile(r"歌词：MIDI 内置（(\d+) 音节([^）]*)）")
+BUILTIN_WARN = re.compile(
+    r"(\d+) 个歌词字没有音头可挂（共 (\d+) 字，挂上 (\d+) 字）")
+MIN_BUILTIN_PIECES = 12     # 实测 15 份带内置歌词的素材
+MIN_BUILTIN_SKIP = 2        # 其中真丢字的（twolyrics / html_meta_inject / track_leak）
+
+
+def builtin_errors(label, header, stderr_text, printed):
+    """检查一份内置歌词谱：页眉、CLI 警告、HTML 实印字数三方对账。
+
+    printed 是 HTML 里非空的 class='lyric' 个数（空词位是延续占位，不算字）。
+    警告出现时页眉必须逐字写出同一组数（挂上 Y 字，K 字没有音头可挂）；
+    没有警告时页眉不许出现「挂上」后半句，且实印数 == 音节总数。
+    """
+    errs = []
+    m = BUILTIN_HDR.search(header or "")
+    if not m:
+        return ["%s：页眉找不到「歌词：MIDI 内置（N 音节…）」——无法对账" % label]
+    total = int(m.group(1))
+    tail = m.group(2)
+    w = BUILTIN_WARN.search(stderr_text or "")
+    if w:
+        skipped, wt, placed = int(w.group(1)), int(w.group(2)), int(w.group(3))
+        if wt != total:
+            errs.append("%s：警告说共 %d 字，页眉说 %d 音节" % (label, wt, total))
+        want = "，挂上 %d 字，%d 字没有音头可挂" % (placed, skipped)
+        if want not in tail:
+            errs.append("%s：页眉没写出与警告同组的「%s」（页眉：%s）"
+                        % (label, want, m.group(0)))
+        if printed != placed:
+            errs.append("%s：警告说挂上 %d 字，HTML 实印 %d 字"
+                        % (label, placed, printed))
+    else:
+        if "挂上" in tail:
+            errs.append("%s：没有丢字却写了挂上数（页眉：%s）" % (label, m.group(0)))
+        if printed != total:
+            errs.append("%s：没有丢字警告，但页眉 %d 音节、HTML 实印 %d 字"
+                        % (label, total, printed))
+    return errs
 
 
 def coverage_errors(cases):
@@ -282,6 +328,21 @@ def self_test():
     expect("schema 词法：<voice> 两端空白照 xs:string 去空白后仍分开",
            xml_rows(pad_xml) == [("甲",), ("乙",)], "%r" % (xml_rows(pad_xml),))
 
+    # 内置歌词三方对账（v1.285.0）：页眉 / 警告 / 实印必须同口径。
+    hdr_ok = "歌词：MIDI 内置（10 音节，挂上 8 字，2 字没有音头可挂，另 1 轨的 10 个音节已忽略）"
+    warn_ok = "警告: 2 个歌词字没有音头可挂（共 10 字，挂上 8 字）"
+    expect("内置歌词：扣掉2字后页眉与警告同组、实印数一致",
+           builtin_errors("t", hdr_ok, warn_ok, 8) == [],
+           "%r" % (builtin_errors("t", hdr_ok, warn_ok, 8),))
+    expect("内置歌词：全挂上时不写挂上后半句、实印==音节",
+           builtin_errors("t", "歌词：MIDI 内置（5 音节）", "", 5) == [])
+    expect("内置歌词：旧页眉只说音节总数必须报",
+           builtin_errors("t", "歌词：MIDI 内置（10 音节）", warn_ok, 8) != [])
+    expect("内置歌词：页眉说挂上8字而实印7字必须报",
+           builtin_errors("t", hdr_ok, warn_ok, 7) != [])
+    expect("内置歌词：没有警告却写了挂上数必须报",
+           builtin_errors("t", hdr_ok, "", 8) != [])
+
     # 素材表覆盖：整表清空 / 缺类 / 类别写错，都必须报「空转」而不是通过。
     expect("素材表为空报未核", coverage_errors([]) != [])
     expect("素材表缺 merge 类报空转",
@@ -415,8 +476,93 @@ def main():
     if checked == 0:
         print("[FAIL] 一份素材都没出谱：本闸一次比对都没做（不是通过）")
         bad += 1
-    print("校验 %d 份素材（%d 组），命令行统计核到 %d 组，%d 处不一致"
-          % (checked, len(CASES), placed_checked, bad))
+
+    # ---- 内置歌词（0x05）：页眉 / 警告 / 实印同口径（v1.285.0） ----
+    bi_checked = 0
+    bi_skipped = 0
+    for mid in sorted(glob.glob(os.path.join(FIX, "*.mid"))):
+        name = os.path.basename(mid)
+        h = os.path.join(tmp, "bi_" + name.replace(".mid", ".html"))
+        if os.path.exists(h):
+            os.remove(h)
+        r = subprocess.run([exe, mid, "--html", h], capture_output=True)
+        out = (r.stdout + r.stderr).decode("utf-8", "replace")
+        if "MIDI 内置歌词:" not in out:
+            continue
+        if r.returncode != 0 or not os.path.exists(h):
+            print("[FAIL] %s 带内置歌词却未能出谱（rc=%d）：本闸在该素材上无样本可核"
+                  % (name, r.returncode))
+            bad += 1
+            continue
+        hb = open(h, encoding="utf-8").read()
+        err_text = r.stderr.decode("utf-8", "replace")
+        printed = sum(1 for t in LYRIC.findall(hb) if t.strip())
+        errs = builtin_errors(name, hb, err_text, printed)
+        for e in errs:
+            print("[FAIL] " + e)
+            bad += 1
+        bi_checked += 1
+        if BUILTIN_WARN.search(err_text):
+            bi_skipped += 1
+
+    # 两份内存样本：末字落在曲终之后（5 音节只挂 4 字）；量化并掉一个音头
+    # （4 音节只挂 3 字），关掉量化又回到 4 字全挂上——页眉必须跟着改口。
+    sys.path.insert(0, FIX)
+    import make_fixture
+    samples = (
+        ("midi_lyric_tail.mid", make_fixture.build_midi_lyric_tail, [],
+         "歌词：MIDI 内置（5 音节，挂上 4 字，1 字没有音头可挂）", 4, 1),
+        ("midi_lyric_quant.mid", make_fixture.build_midi_lyric_quant, [],
+         "歌词：MIDI 内置（4 音节，挂上 3 字，1 字没有音头可挂）", 3, 1),
+        ("midi_lyric_quant.mid", make_fixture.build_midi_lyric_quant,
+         ["--no-quantize"], "歌词：MIDI 内置（4 音节）", 4, 0),
+    )
+    for name, builder, extra, want_hdr, want_n, want_skip in samples:
+        m = os.path.join(tmp, "ms_" + name)
+        open(m, "wb").write(builder())
+        h = m + ".html"
+        r = subprocess.run([exe, m, "--html", h] + extra, capture_output=True)
+        err_text = r.stderr.decode("utf-8", "replace")
+        if r.returncode != 0 or not os.path.exists(h):
+            print("[FAIL] 内存样本 %s %s 未能出谱（rc=%d）"
+                  % (name, " ".join(extra), r.returncode))
+            bad += 1
+            continue
+        hb = open(h, encoding="utf-8").read()
+        printed = sum(1 for t in LYRIC.findall(hb) if t.strip())
+        tag = "%s %s" % (name, " ".join(extra)) if extra else name
+        if want_hdr not in hb:
+            print("[FAIL] %s：页眉没写「%s」（实际：%s）"
+                  % (tag, want_hdr, (re.search(r"歌词：[^｜<]*", hb) or
+                                     type("M", (), {"group": lambda self, n=0: ""})()).group(0)))
+            bad += 1
+        if printed != want_n:
+            print("[FAIL] %s：HTML 实印 %d 字，应为 %d 字" % (tag, printed, want_n))
+            bad += 1
+        for e in builtin_errors(tag, hb, err_text, printed):
+            print("[FAIL] " + e)
+            bad += 1
+        bi_checked += 1
+        if want_skip:
+            bi_skipped += 1
+        else:
+            # 关掉量化这份不许报丢字警告
+            if BUILTIN_WARN.search(err_text):
+                print("[FAIL] %s：4 字全挂上却报了丢字警告：%s" % (tag, err_text.strip()))
+                bad += 1
+
+    if bi_checked < MIN_BUILTIN_PIECES:
+        print("[FAIL] 内置歌词只核到 %d 份（至少 %d 份）——本闸在缩水的语料上空转"
+              % (bi_checked, MIN_BUILTIN_PIECES))
+        bad += 1
+    if bi_skipped < MIN_BUILTIN_SKIP:
+        print("[FAIL] 真丢字的内置歌词样本只有 %d 份（至少 %d 份）——"
+              "「挂上几字」那条判据没有样本可咬" % (bi_skipped, MIN_BUILTIN_SKIP))
+        bad += 1
+
+    print("校验 %d 份素材（%d 组），命令行统计核到 %d 组，内置歌词核到 %d 份"
+          "（%d 份真丢字），%d 处不一致"
+          % (checked, len(CASES), placed_checked, bi_checked, bi_skipped, bad))
     return 1 if bad else 0
 
 

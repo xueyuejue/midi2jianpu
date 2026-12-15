@@ -5871,5 +5871,57 @@ def build_dyn_roundtrip_in_held_head() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_midi_lyric_tail() -> bytes:
+    """内置歌词末字落在末音之后的内存样本（v1.285.0）。
+
+    4 个四分音符（末音 tick 1440+480=1920 结束），5 个音节，第 5 字在
+    tick 2400——曲终之后没有音头可挂。旧版页眉只说「MIDI 内置（5 音节）」、
+    网页提示栏只说「自带 5 个歌词音节」，谱面只印 4 个字却一字不提；现在
+    两处都要写「挂上 4 字，1 字没有音头可挂」，与 CLI stderr 警告同源。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Vocal"))
+    t1.program(0, 54, 0)
+    for i in range(4):
+        t1.note(0, 60 + i, 90, i * DIV, DIV)
+    for tick, text in ((0, "\u6625"), (480, "\u7720"), (960, "\u4e0d"),
+                       (1440, "\u89c9"), (2400, "\u6653")):
+        t1.add(tick, meta(0x05, text.encode("utf-8")))
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
+def build_midi_lyric_quant() -> bytes:
+    """量化把两个相邻音头并成一个、挂词数变少的内存样本（v1.285.0）。
+
+    两个音头差 6 tick（量化网格 20 tick），各带一字；默认量化后并成一个，
+    4 个字只挂上 3 个，页眉须写「挂上 3 字，1 字没有音头可挂」；--no-quantize
+    仍是 4 个音头、4 个字全挂上，页眉维持原句不追加挂上数。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, (500000).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Vocal"))
+    t1.program(0, 54, 0)
+    for pitch, start, dur in ((60, 0, 470), (62, 6, 474),
+                              (64, 480, 480), (65, 960, 480)):
+        t1.note(0, pitch, 90, start, dur)
+    for tick, text in ((0, "\u7532"), (6, "\u4e59"),
+                       (480, "\u4e19"), (960, "\u4e01")):
+        t1.add(tick, meta(0x05, text.encode("utf-8")))
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 if __name__ == "__main__":
     main()

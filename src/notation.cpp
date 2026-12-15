@@ -4584,8 +4584,28 @@ LyricTrackPick pickMidiLyricTrack(const MidiData& data) {
     return pick;
 }
 
+// 内置歌词在当前渲染口径下挂上几个字。主旋律轨由 pickMelodyTrack 给出，
+// 所选轨模式直接看所选轨——两者都走 resolveLyrics 的同一条内置歌词通路，
+// 与三个输出层画歌词用的是同一次铺排。传 -1 或没有音头时返回空统计。
+LyricAssignment midiLyricPlacement(const MidiData& data, int selectedTrack) {
+    int main = selectedTrack;
+    if (main < 0) main = pickMelodyTrack(data, nullptr);
+    return resolveLyrics(data, nullptr, main);
+}
+
+// 「，挂上 8 字，2 字没有音头可挂」：只有在真有字挂不上时才说。
+// 全部挂上时「有个音节」已经与实印字数相等，不追加后半句，既有页眉逐字节不变。
+// 这段话与 CLI 的 stderr 警告（共 X 字，挂上 Y 字）以及外部歌词体检的
+// 「挂上 M 字」同一把尺子（v1.285.0）。
+static std::string placedLyricNote(const LyricAssignment& la) {
+    if (la.charsTotal == 0 || la.charsPlaced >= la.charsTotal) return std::string();
+    return "，挂上 " + std::to_string(la.charsPlaced) + " 字，" +
+           std::to_string(la.charsSkipped()) + " 字没有音头可挂";
+}
+
 std::string midiLyricHint(const MidiData& data, int selectedTrack,
-                          bool useMidiLyrics, bool externalLyricsActive) {
+                          bool useMidiLyrics, bool externalLyricsActive,
+                          const LyricAssignment* placement) {
     // 关掉内置歌词后必须改口：这开关在解析层把 midiLyrics 清空了，谱面已经
     // 没词。若提示里还说「自带 N 个音节」「把轨道选回自动才会用上」，用户
     // 会按提示去翻轨道，却发现怎么选都没有词——CLI --no-midi-lyrics 早就
@@ -4609,9 +4629,18 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         // 自动（全部轨）：只有一条轨的词会被采用，其余整轨忽略——必须说出来，
         // 否则「自带 10 个音节」看起来像全曲只有 10 个字。外部歌词在场时
         // 「其余整轨忽略」已经是次要信息，改成直接说内置歌词整体让位。
-        return "此文件自带 " + std::to_string(pick.syllables) + " 个歌词音节（轨 " +
-               std::to_string(pick.track) + "）" +
-               (externalLyricsActive ? yieldNote : droppedLyricNote(data));
+        //
+        // 落位（v1.285.0）：光说「自带 10 个音节」而谱面只印 8 个字，看起来
+        // 像少了两个字；量化把音头并掉后更明显。挂上数与页眉同源；外部歌词
+        // 在场时内置歌词整体让位，挂上几字已无意义，不再报。
+        std::string s = "此文件自带 " + std::to_string(pick.syllables) +
+                        " 个歌词音节（轨 " + std::to_string(pick.track) + "）";
+        if (!externalLyricsActive) {
+            const LyricAssignment la = placement
+                ? *placement : midiLyricPlacement(data, selectedTrack);
+            s += placedLyricNote(la);
+        }
+        return s + (externalLyricsActive ? yieldNote : droppedLyricNote(data));
     }
 
     int mine = 0;
@@ -4631,6 +4660,11 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         if (others > 0)
             s += "，另 " + std::to_string(others) + " 轨的 " +
                  std::to_string(otherSyllables) + " 个音节不参与（只取所选轨）";
+        if (!externalLyricsActive) {
+            const LyricAssignment la = placement
+                ? *placement : midiLyricPlacement(data, selectedTrack);
+            s += placedLyricNote(la);
+        }
         return s + yieldNote;
     }
     // 所选轨一个字都没有，但文件别处有词：这时绝不能说「此文件没有内置歌词」，
@@ -4817,8 +4851,12 @@ std::string lyricSourceLabel(const MidiData& data,
     switch (lyricSourceOf(data, external)) {
         case LyricSource::External: return "歌词：外部 LRC";
         case LyricSource::Midi:
+            // 页眉自称「MIDI 内置（10 音节）」而谱面只剩 8 个字时，用户只能
+            // 自己猜是不是漏印了（v1.285.0）。落位由渲染用的同一份 data 算出，
+            // 与提示栏、CLI 警告同源；全部挂上时不追加后半句，既有页眉不变。
             return "歌词：MIDI 内置（" +
                    std::to_string(pickMidiLyricTrack(data).syllables) + " 音节" +
+                   placedLyricNote(midiLyricPlacement(data, -1)) +
                    droppedLyricNote(data) + "）";
         default: return std::string();
     }

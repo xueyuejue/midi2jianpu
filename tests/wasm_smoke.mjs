@@ -5818,6 +5818,99 @@ check(!t142.includes('3(7 )'),
     'WASM 尾后渐慢不在 MusicXML 写 rit./accel.');
 }
 
+// ---- 144. v1.285.0 内置歌词「挂上几字」在网页提示栏与页眉同口径 ----
+// 旧版网页提示栏只说「此文件自带 N 个歌词音节」、页眉只说「MIDI 内置（N 音节）」，
+// 谱面只印得出更少的字时一处也不提；而提示栏按全曲解析（没过量化 / 渲染管线），
+// 量化并掉音头后还会把挂上数算回未量化的口径。判据：页眉、提示栏报的挂上数
+// == HTML 实印非空词数，全挂上时维持原句不追加。
+{
+  const lyricSpans144 = (html) =>
+    (html.match(/class='lyric'>[^<]+/g) || []).length;
+  const lyricInfo144 = (bytes, track, ext) => {
+    mod._midi2jianpu_set_track(track);
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const s = mod._midi2jianpu_midi_lyric_info(p, bytes.length, ext || 0);
+    const out = s ? mod.UTF8ToString(s) : '';
+    mod._free(p);
+    return out;
+  };
+  const lyricHtml144 = (bytes, track) => {
+    mod._midi2jianpu_set_track(track);
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    mod._midi2jianpu_html(p, bytes.length, -1, 1);
+    const len = mod._midi2jianpu_result_len();
+    const buf = mod._malloc(len + 1);
+    mod._midi2jianpu_copy_result(buf, len + 1);
+    const html = mod.UTF8ToString(buf);
+    mod._free(p); mod._free(buf);
+    return html;
+  };
+  const two144 = readFixture('twolyrics.mid');
+  mod._midi2jianpu_set_use_midi_lyrics(1);
+  mod._midi2jianpu_set_quantize(1);
+  const infoTwo144 = lyricInfo144(two144, -1, 0);
+  check(infoTwo144.includes('挂上 8 字') && infoTwo144.includes('2 字没有音头可挂') &&
+        infoTwo144.includes('另 1 轨的 10 个音节已忽略'),
+    'twolyrics 提示栏说出挂上 8 字、2 字没有音头可挂并保留忽略说明', infoTwo144);
+  const htmlTwo144 = lyricHtml144(two144, -1);
+  check(htmlTwo144.includes('歌词：MIDI 内置（10 音节，挂上 8 字，2 字没有音头可挂，另 1 轨的 10 个音节已忽略）'),
+    'twolyrics 页眉写出同一组挂上数',
+    (htmlTwo144.match(/歌词：[^｜<]*/) || [''])[0]);
+  check(lyricSpans144(htmlTwo144) === 8,
+    'twolyrics HTML 实印非空词数与挂上数一致', String(lyricSpans144(htmlTwo144)));
+  const infoExt144 = lyricInfo144(two144, -1, 1);
+  check(infoExt144.includes('已让位') && !infoExt144.includes('挂上'),
+    '外部歌词在场时内置歌词不再报挂上数', infoExt144);
+
+  // 量化合并两个差 6 tick 的音头：提示栏与页眉必须跟同页谱面一起变成挂上 3 字。
+  const quant144 = new Uint8Array(Buffer.from(
+    '4d546864000000060001000201e04d54726b0000002600ff0309436f6e647563746f72' +
+    '00ff510307a12000ff58040402180800ff5902000000ff2f004d54726b0000004f00ff030556' +
+    '6f63616c00c03600903c5a00ff0503e794b206903e5a00ff0503e4b9998350803c400a803e40' +
+    '0090405a00ff0503e4b89983608040400090415a00ff0503e4b881836080414000ff2f00', 'hex'));
+  mod._midi2jianpu_set_quantize(1);
+  const infoQ144 = lyricInfo144(quant144, -1, 0);
+  const htmlQ144 = lyricHtml144(quant144, -1);
+  check(infoQ144.includes('挂上 3 字') && infoQ144.includes('1 字没有音头可挂'),
+    '量化并掉音头后提示栏说挂上 3 字（不是未量化的 4 字）', infoQ144);
+  check(htmlQ144.includes('歌词：MIDI 内置（4 音节，挂上 3 字，1 字没有音头可挂）') &&
+        lyricSpans144(htmlQ144) === 3,
+    '量化后页眉与 HTML 实印同为 3 字',
+    (htmlQ144.match(/歌词：[^｜<]*/) || [''])[0]);
+  mod._midi2jianpu_set_quantize(0);
+  const infoQOff144 = lyricInfo144(quant144, -1, 0);
+  const htmlQOff144 = lyricHtml144(quant144, -1);
+  check(infoQOff144.includes('此文件自带 4 个歌词音节（轨 1）') &&
+        !infoQOff144.includes('挂上') && !infoQOff144.includes('没有音头可挂'),
+    '关掉量化后 4 字全挂上，提示栏不再报丢字', infoQOff144);
+  check(htmlQOff144.includes('歌词：MIDI 内置（4 音节）') &&
+        lyricSpans144(htmlQOff144) === 4,
+    '关掉量化后页眉不追加挂上数、实印 4 字',
+    (htmlQOff144.match(/歌词：[^｜<]*/) || [''])[0]);
+  mod._midi2jianpu_set_quantize(1);
+
+  // format 2：默认只画第 0 段（没词），提示栏描述全曲时不能借全曲音头报挂上数；
+  // 选中带词的第 1 段（8 音节配 4 音）才说挂上 4 字。
+  const fmt144 = readFixture('track_fmt2.mid');
+  const infoFmtAuto144 = lyricInfo144(fmt144, -1, 0);
+  check(infoFmtAuto144.includes('此文件自带 8 个歌词音节（轨 1）') &&
+        !infoFmtAuto144.includes('挂上'),
+    'format 2 默认段没词时提示栏不按全曲音头报挂上数', infoFmtAuto144);
+  const infoFmtOne144 = lyricInfo144(fmt144, 1, 0);
+  const htmlFmtOne144 = lyricHtml144(fmt144, 1);
+  check(infoFmtOne144.includes('轨 1 自带 8 个歌词音节') &&
+        infoFmtOne144.includes('挂上 4 字') &&
+        infoFmtOne144.includes('4 字没有音头可挂'),
+    'format 2 选中带词段时提示栏说挂上 4 字', infoFmtOne144);
+  check(htmlFmtOne144.includes('歌词：MIDI 内置（8 音节，挂上 4 字，4 字没有音头可挂）') &&
+        lyricSpans144(htmlFmtOne144) === 4,
+    'format 2 选中带词段页眉与实印同为 4 字',
+    (htmlFmtOne144.match(/歌词：[^｜<]*/) || [''])[0]);
+  mod._midi2jianpu_set_track(-1);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

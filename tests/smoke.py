@@ -1546,8 +1546,9 @@ def main():
         rc, _, err = run(exe, tl, "--html", tlh)
         check(rc == 0, "双歌词轨导出 HTML", err[:200])
         th = open(tlh, encoding="utf-8").read()
-        check("歌词：MIDI 内置（10 音节，另 1 轨的 10 个音节已忽略）" in th,
-              "页眉的歌词来源也带上忽略说明")
+        check("歌词：MIDI 内置（10 音节，挂上 8 字，2 字没有音头可挂，"
+              "另 1 轨的 10 个音节已忽略）" in th,
+              "页眉的歌词来源带上忽略说明与挂上数（v1.285.0）")
         words = [w for w in re.findall(r"<span class='lyric'>([^<]*)</span>", th) if w]
         check(words == list("春眠不觉晓处处闻"),
               "只剩第一段词，没有和第二段交错", "".join(words))

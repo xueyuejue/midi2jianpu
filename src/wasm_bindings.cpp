@@ -158,6 +158,20 @@ static void applyRenderPipeline(m2j::MidiData& data) {
     applyQuantize(data);
 }
 
+// 提示栏只借用渲染管线算歌词落位，不能顺手改写「最近一次渲染」的统计量
+// 与弱起报错——那些全局量属于紧接着/上一次的谱面渲染，提示栏可能先跑。
+static void applyRenderPipelineQuiet(m2j::MidiData& data) {
+    const int tf = g_transposeFolded;
+    const bool km = g_keySigMoved;
+    const int qa = g_quantizeAdjusted;
+    const std::string pe = g_pickupError;
+    applyRenderPipeline(data);
+    g_transposeFolded = tf;
+    g_keySigMoved = km;
+    g_quantizeAdjusted = qa;
+    g_pickupError = pe;
+}
+
 // keyPitch 是 JS 侧随手传进来的 int，没有任何约束。音级本身是模 12 的量
 // （同调号相差八度），所以 0..11 之外的值按模 12 折回，负值一律表示自动。
 // v1.199 之前这里把 keyPitch 原样塞进 KeyEstimate，而 keyFifths / keyName
@@ -744,9 +758,26 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
         g_result.clear();
         return g_result.c_str();
     }
+    // 落位统计（v1.285.0）必须和同页谱面吃同一份渲染管线：上面的 data 是
+    // 全曲解析，只用来回答「词在哪条轨、有几字」；「挂上几字」要按渲染口径
+    // 另算一份（按轨过滤 / format 2 取当前段 / 移调 / 渲染开关 / 量化）。
+    // 漏了量化时，两个差 6 tick 的音头会被并成一个——提示栏说挂上 4 字，
+    // 同页谱面只印得出 3 个字，还一句「没有音头可挂」都不说（v1.187.0 的
+    // 外部歌词体检已走过同一坑，内置歌词这边当时只报音节总数所以没暴露）。
+    m2j::LyricAssignment placed;
+    bool havePlaced = false;
+    if (!externalLyricsActive) {
+        m2j::MidiData renderData;
+        if (loadJ(midiData, size, renderData, g_trackFilter >= 0, g_trackFilter)) {
+            applyRenderPipelineQuiet(renderData);
+            placed = m2j::midiLyricPlacement(renderData, g_trackFilter);
+            havePlaced = true;
+        }
+    }
     // 带上内置歌词开关：关掉时提示改口「已忽略 … N 个事件」，与 CLI 同源。
     g_result = m2j::midiLyricHint(data, g_trackFilter, g_useMidiLyrics,
-                                  externalLyricsActive != 0);
+                                  externalLyricsActive != 0,
+                                  havePlaced ? &placed : nullptr);
     return g_result.c_str();
 }
 

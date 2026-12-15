@@ -505,7 +505,14 @@ std::string droppedLyricNote(const MidiData& data);
 // 默认值让旧调用点行为不变。
 std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics = true,
-                          bool externalLyricsActive = false);
+                          bool externalLyricsActive = false,
+                          const LyricAssignment* placement = nullptr);
+
+// 内置歌词在当前渲染口径下挂上几个字（v1.285.0）：页眉与网页提示栏共用。
+// selectedTrack < 0 时按 pickMelodyTrack 定旋律轨，否则只看所选轨。
+// 传进来的 data 必须是渲染用的那一份（已过量化 / 渲染开关 / 按轨过滤 /
+// format 2 取段），否则量化把两个音头并成一个后，提示仍会说所有字都挂上了。
+LyricAssignment midiLyricPlacement(const MidiData& data, int selectedTrack);
 
 // 外部歌词真正采用时的一句话：「外部歌词优先，MIDI 内置歌词已让位」。
 // CLI 与网页 lyric_info 共用同一句，避免命令行说了让位、网页却把
