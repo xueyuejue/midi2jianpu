@@ -16212,6 +16212,79 @@ int main() {
               "同小节转回调不写出 1=C → 1=C(第1小节): " + rtKeys.summary(g));
     }
 
+    // ---- v1.284.0：转调 / 渐慢统计接口与实印记号同口径 ----
+    // A 同小节 C→G→C：两次转调吸附到小节线后终值落回曲首调，页眉与三端实印
+    //   0 处；旧版 CLI 诊断与网页 key_change_count 按原始 0x59 事件数报 2 处。
+    // B 末小节之后的转调 / 渐慢：v1.283.0 已裁页眉与 CLI 诊断，但网页提示用
+    //   的 key_change_count / tempo_ramp_count 仍把尾后记号算进去。
+    {
+        const KeyEstimate key{0, true};
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.keySig = KeySignature{0, false, true};
+        d.applyKeyChanges = true;
+        d.trackNames[0] = "Piano";
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 96;
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 60 + i; n.startTicks = i * 480; n.startSeconds = i * 0.5;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        }
+        // A 同小节往返
+        MidiData rt = d;
+        rt.tempoChanges = {{0, 120.0}};
+        rt.keySigChanges = {{0, KeySignature{0, false, true}},
+                            {960, KeySignature{1, false, true}},
+                            {1440, KeySignature{0, false, true}}};
+        const BarGrid rg = barGridOf(rt);
+        check(KeyMap(rt, key).summary(rg) == "1=C 大调",
+              "同小节转调往返摘要不写 1=C → 1=C(第1小节)");
+        check(keyModulationCount(rt) == 0,
+              "同小节 C→G→C 吸附后实印 0 处转调: " + std::to_string(keyModulationCount(rt)));
+        // 跨小节前的第 1 小节内真转调仍计 1 处
+        MidiData one = d;
+        one.tempoChanges = {{0, 120.0}};
+        one.keySigChanges = {{0, KeySignature{0, false, true}},
+                             {960, KeySignature{1, false, true}}};
+        check(keyModulationCount(one) == 1, "小节内一次真转调仍计 1 处");
+        // B 尾后转调：共享计数为 0（v1.283 已裁页眉，这里钉住同一份计数）
+        MidiData tailKey = d;
+        tailKey.tempoChanges = {{0, 120.0}, {1920, 90.0}};
+        tailKey.keySigChanges = {{0, KeySignature{0, false, true}},
+                                 {1920, KeySignature{1, false, true}}};
+        check(keyModulationCount(tailKey) == 0,
+              "末小节之后的转调不计入实印转调点数");
+        check(KeyMap(tailKey, key).summary(barGridOf(tailKey)) == "1=C 大调",
+              "尾后转调不进页眉转调链");
+
+        // C 尾后渐慢：小节内 90@960 是真变速（计 1），tick 1920 起连续
+        //   9 个节点 100→60 的 rit. 没有谱行承载（渐变计 0）。
+        MidiData ramp = d;
+        ramp.tempoChanges = {{0, 120.0}, {960, 90.0}};
+        for (int k = 0; k < 9; k++)
+            ramp.tempoChanges.push_back({1920 + k * 120, 100.0 - k * 5.0});
+        check(tempoChangeCount(ramp) == 1,
+              "尾后渐慢不改变小节内那一次变速的处数: " + std::to_string(tempoChangeCount(ramp)));
+        check(tempoRampCount(ramp) == 0,
+              "末小节之后的 rit. 不计入实印渐慢记号数: " + std::to_string(tempoRampCount(ramp)));
+        check(tempoSummary(ramp) == "♩=120 → 90(第1小节)",
+              "尾后渐慢不进页眉速度链: " + tempoSummary(ramp));
+        const std::string rh = renderHtml(ramp, key, "t");
+        check(rh.find("rit.") == std::string::npos &&
+              rh.find("accel.") == std::string::npos,
+              "尾后渐慢不在 HTML 谱面印 rit./accel.");
+        // D 小节内真实渐快仍计 1（反向：裁切不许把谱面内那段也吃掉）
+        MidiData up = d;
+        up.tempoChanges = {{0, 120.0}};
+        for (int k = 0; k < 6; k++)
+            up.tempoChanges.push_back({480 + k * 120, 125.0 + k * 5.0});
+        check(tempoRampCount(up) == 1,
+              "小节内真渐快仍计 1 处: " + std::to_string(tempoRampCount(up)));
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

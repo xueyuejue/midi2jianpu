@@ -780,12 +780,14 @@ int midi2jianpu_pentatonic_info(const uint8_t* midiData, int size) {
     return p.finalPitchClass * 10000 + p.gongPitchClass * 100 + (int)p.mode;
 }
 
-// 查询文件里的实质转调点数，供网页提示「检测到 N 处转调，唱名已按段换算」。
-// 与内置歌词计数一样只读文件，不受任何渲染开关影响；解析失败返回 0。
+// 网页提示「检测到 N 处转调」的计数：与页眉转调链 / 实印「转 1=X」同一份
+// 结果（keyModulationCount：裁掉末小节之后、吸附小节线、同小节合并且去
+// no-op）。旧版直接数 keyChangesOf() 原始事件：同小节 C→G→C 吸附后实印 0
+// 处却报 2 处，末小节之后的转调也照报（v1.284.0）。只读文件，解析失败 0。
 int midi2jianpu_key_change_count(const uint8_t* midiData, int size) {
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
-    return (int)m2j::keyChangesOf(data).size();
+    return (int)m2j::keyModulationCount(data);
 }
 
 // 实质变速点数。网页贴了 LRC 时提示「已按 tempo map 分段对齐」，否则
@@ -800,13 +802,12 @@ int midi2jianpu_tempo_change_count(const uint8_t* midiData, int size) {
 //
 // 网页要解释一件事：一段 rit. 在 MIDI 里往往是几十个连续的 set_tempo，
 // 谱面上却只标一个「rit. 120→60」。不说明的话用户会以为漏了速度数据。
+// 与 tempoChangeCount 同一把尺子裁到谱面真正画到的位置（v1.284.0）：末小节
+// 之后那段渐慢没有谱行承载，不能报进「其中 N 处渐快渐慢」。
 int midi2jianpu_tempo_ramp_count(const uint8_t* midiData, int size) {
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
-    int n = 0;
-    for (const auto& m : m2j::tempoMarksOf(data))
-        if (m.kind != m2j::TempoMarkKind::Step) n++;
-    return n;
+    return m2j::tempoRampCount(data);
 }
 
 // 网页版「力度与演奏法」开关：0 = 谱面只留音符，非 0 = 写出表情（默认）。

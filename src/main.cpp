@@ -898,7 +898,9 @@ int main(int argc, char** argv) {
               + ", 拍号=" + meter + ") (" + keySource + ")\n\n";
     std::cout << header << jianpu;
     // 诊断计数与页眉摘要同一口径：末小节之后的变拍 / 转调没有谱行承载，
-    // 不计入「拍号变化 N 处 / 转调 N 处」（v1.283.0）。
+    // 不计入「拍号变化 N 处 / 转调 N 处」（v1.283.0）；转调处数直接取实印的
+    // 转调点（KeyMap 裁切 + 吸附 + 合并且去 no-op），同小节 C→G→C 往返吸附后
+    // 一处都没印，不能再按原始 0x59 事件报 2 处（v1.284.0）。
     const long diagSpanEnd = m2j::notatedSpanEnd(data, m2j::barGridOf(data));
     size_t meterCount = 0;
     for (const auto& c : m2j::meterChangesOf(data))
@@ -906,9 +908,7 @@ int main(int argc, char** argv) {
     if (meterCount > 0)
         std::cout << "\n拍号变化 " << meterCount
                   << " 处，小节线已按各段拍号分别划分\n";
-    size_t keyCount = 0;
-    for (const auto& c : m2j::keyChangesOf(data))
-        if (c.tick < diagSpanEnd) keyCount++;
+    const size_t keyCount = m2j::keyModulationCount(data);
     if (keyCount > 0)
         std::cout << "\n转调 " << keyCount
                   << " 处，唱名已按各段调号分别换算（--no-key-changes 可忽略）\n";

@@ -42,6 +42,10 @@
   G 选项路：`--transpose +2` / `--pickup 1` / `--track 2` 三路仍逐行同批。
   H 覆盖：核过份数、带转调 / 带变拍号素材数、标记数、逐行核过的行数、样本与
     路径例数都要够（#32 数不出项数就是空转）。
+  I 曲尾之后：末小节之后的变拍 / 转调没有谱行承载，页眉与三端正文都不许出现
+    （v1.283.0）。
+  J 同小节往返：C→G→C 两次转调吸附到小节线后终值落回曲首调，三端实印 0 处，
+    CLI 诊断也不许按原始 0x59 事件报「转调 2 处」（v1.284.0）。
 
 行数对不齐时（文本按声部拆行、MusicXML 把多声部收进同一个 `<part>`）A/C 退回
 「未核」并在通过行单列，不写成通过（#35 三种「没有」分开）。判定用的段落名
@@ -97,6 +101,7 @@ MIN_SAMPLE_MARKS = 2      # 内存样本上每种标记的最少条数
 MIN_PATH_CASES = 3
 MIN_NEG = 1
 MIN_TAIL_CASES = 1    # 曲尾之后的变拍/转调样本（v1.283.0）
+MIN_ROUNDTRIP_CASES = 1  # 同小节 C→G→C 往返转调样本（v1.284.0）
 
 PATHS = (("--transpose", "+2"), ("--pickup", "1"), ("--track", "2"))
 
@@ -411,6 +416,30 @@ def tail_header_errors(label, ts, hs, xs):
     return errs
 
 
+def roundtrip_errors(label, stdout, ts, hs, xs):
+    """J：同小节 C→G→C 吸附后实印 0 处转调，诊断不许按原始事件报数。"""
+    errs = []
+    if re.search(r"转调 \d+ 处", stdout) or re.search(r"拍号变化 \d+ 处", stdout):
+        errs.append("%s：谱面没有实印转调/变拍，诊断却报了计数——%s"
+                    % (label, stdout.strip().replace("\n", " / ")[:120]))
+    hdr = next((l for l in ts.splitlines() if "1=" in l and "♩=" in l), "")
+    if "→" in hdr:
+        errs.append("%s：同小节往返转调吸附后摘要仍写出变化链——%s"
+                    % (label, hdr.strip()))
+    m = re.search(r'<div class="meta">(.*?)</div>', hs, re.S)
+    meta = m.group(1) if m else ""
+    if "→" in meta:
+        errs.append("%s：HTML 页眉仍写出变化链——%s" % (label, meta))
+    if "[转1=" in ts:
+        errs.append("%s：文本谱正文出现转调标记" % label)
+    if "class='keychg'" in hs:
+        errs.append("%s：HTML 正文出现转调标记" % label)
+    fifth = re.findall(r"<fifths>(-?\d+)</fifths>", xs)
+    if any(v != "0" for v in fifth):
+        errs.append("%s：MusicXML 出现转调 <fifths> %r" % (label, fifth))
+    return errs
+
+
 def coverage_errors(st):
     errs = []
     checks = (
@@ -424,6 +453,7 @@ def coverage_errors(st):
         ("选项路例数", st.get("path_cases", 0), MIN_PATH_CASES),
         ("负向例数", st.get("neg_cases", 0), MIN_NEG),
         ("尾后例数", st.get("tail_cases", 0), MIN_TAIL_CASES),
+        ("往返转调样本", st.get("roundtrip_cases", 0), MIN_ROUNDTRIP_CASES),
     )
     for name, got, want in checks:
         if got < want:
@@ -446,9 +476,9 @@ def run(exe, mid, td, extra=()):
             os.remove(stem + ext)
     cmd = [exe, mid, "--output", stem + ".txt", "--html", stem + ".html",
            "--musicxml", stem + ".xml"] + list(extra)
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   check=False)
-    out = {}
+    cp = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                        check=False, text=True, encoding="utf-8", errors="replace")
+    out = {"stdout": cp.stdout or ""}
     for ext in (".txt", ".html", ".xml"):
         p = stem + ext
         out[ext] = open(p, encoding="utf-8", errors="replace").read() \
@@ -586,6 +616,18 @@ def audit(exe, only=None):
             st["tail_cases"] = 1
             errs.extend(tail_header_errors("tail_marks.mid", to[".txt"],
                                            to[".html"], to[".xml"]))
+
+        # J 判据：同小节 C→G→C 往返（v1.284.0）
+        rt = os.path.join(td, "samebar_key_roundtrip.mid")
+        open(rt, "wb").write(make_fixture.build_samebar_key_roundtrip())
+        ro = run(exe, rt, td)
+        if not ro[".txt"]:
+            errs.append("samebar_key_roundtrip.mid：样本没有出谱")
+        else:
+            st["roundtrip_cases"] = 1
+            errs.extend(roundtrip_errors("samebar_key_roundtrip.mid",
+                                         ro.get("stdout", ""),
+                                         ro[".txt"], ro[".html"], ro[".xml"]))
 
     errs.extend(coverage_errors(st))
     return errs, unaligned, st
@@ -765,12 +807,18 @@ def self_test():
                           "1=C 大调 → 1=G(第2小节)    4/4    ♩=120\n",
                           good_h, good_x) != [],
        "页眉写曲尾之后的转调必须报")
+    ck(roundtrip_errors("t", "", good_t, good_h, good_x) == [],
+       "同小节往返后页眉/正文无转调、诊断无计数时不许报")
+    ck(roundtrip_errors("t", "转调 2 处，唱名已按各段调号分别换算\n",
+                        good_t, good_h, good_x) != [],
+       "同小节往返没有实印转调却报「转调 2 处」必须报")
     full = Counter(audited=MIN_PIECES, pieces=MIN_MARK_PIECES,
                    mod_pieces=MIN_MOD_PIECES,
                    meter_pieces=MIN_METER_PIECES, marks=MIN_MARKS,
                    rows_checked=MIN_ROWS, sample_marks=MIN_SAMPLE_MARKS,
                    path_cases=MIN_PATH_CASES, neg_cases=MIN_NEG,
-                   tail_cases=MIN_TAIL_CASES)
+                   tail_cases=MIN_TAIL_CASES,
+                   roundtrip_cases=MIN_ROUNDTRIP_CASES)
     ck(not coverage_errors(full), "覆盖达标时无错")
     empty = Counter(audited=MIN_PIECES - 1)
     ck(any("核过份数" in e for e in coverage_errors(empty)),
@@ -781,6 +829,9 @@ def self_test():
        "带标记素材不足要报（语料里没有这种形状就是盲区）")
     ck(any("逐行核过的行数" in e for e in coverage_errors(empty)),
        "逐行核过的行数为零要报")
+    ck(any("往返转调样本" in e
+           for e in coverage_errors(Counter(audited=MIN_PIECES))),
+       "同小节往返样本为零要报，否则判据空转")
 
     print("check_row_marks self-test: %d 项，%d 失败" % (total, bad))
     return bad
@@ -804,11 +855,13 @@ def main():
     for u in unaligned:
         print("[skip] %s" % u)
     print("逐行标记（变拍号 / 转调）三端对账：核过 %d 份 / 带标记 %d 份（转调 %d / "
-          "变拍号 %d）/ 标记 %d 条 / 逐行核过 %d 行 / 负向 %d / 路径 %d"
+          "变拍号 %d）/ 标记 %d 条 / 逐行核过 %d 行 / 负向 %d / 路径 %d / 尾后 %d / "
+          "同小节往返 %d"
           % (st.get("audited", 0), st.get("pieces", 0), st.get("mod_pieces", 0),
              st.get("meter_pieces", 0),
              st.get("marks", 0), st.get("rows_checked", 0), st.get("neg_cases", 0),
-             st.get("path_cases", 0)))
+             st.get("path_cases", 0), st.get("tail_cases", 0),
+             st.get("roundtrip_cases", 0)))
     if unaligned:
         print("行数对不齐、退回未核 %d 份（不折进通过）" % len(unaligned))
     if errs:

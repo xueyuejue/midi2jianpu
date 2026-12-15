@@ -5265,6 +5265,61 @@ def build_tail_marks() -> bytes:
     return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
 
 
+def build_samebar_key_roundtrip() -> bytes:
+    """同小节 C→G→C 往返转调的内存样本（v1.284.0）。
+
+    4/4 第 1 小节 4 个四分音符；0x59 在 0 写 C、tick 960 写 G、tick 1440 写 C。
+    两次转调都吸附到第 1 小节线，终值落回曲首调——页眉转调链与三端谱面的
+    「转 1=X」一处都没有；旧版 CLI 诊断与网页提示却按原始 0x59 事件数报
+    「转调 2 处」。要求计数为 0 且三端产物不出现转调标记。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, round(60_000_000 / 120).to_bytes(3, "big")))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+    t0.add(960, meta(0x59, bytes([1, 0])))
+    t0.add(1440, meta(0x59, bytes([0, 0])))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    for i in range(4):
+        t1.note(0, 60 + i, 90, i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
+def build_tail_ramp() -> bytes:
+    """末小节之后的一段渐慢（v1.284.0）。
+
+    第 1 小节 4 个四分音符；小节内 90@960 是真实变速；从 tick 1920（第 2 小节
+    线）起连续 8 个 set_tempo 节点（100→60）构成一段 rit.。三端只画 1 小节，
+    谱面只有 `♩=120 → 90(第1小节)`，旧版网页「其中 N 处渐快渐慢」把尾后那段
+    也算进去，声称谱面有 rit./accel. 而三端一处都没有。要求渐变计数为 0、
+    变速计数仍为 1（小节内那一次），且三端不出现 rit./accel.。
+    """
+    def us(bpm):
+        return round(60_000_000 / bpm).to_bytes(3, "big")
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, us(120)))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+    t0.add(960, meta(0x51, us(90)))
+    for k, bpm in enumerate((100, 95, 90, 85, 80, 75, 70, 65, 60)):
+        t0.add(BAR + k * 120, meta(0x51, us(bpm)))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    for i in range(4):
+        t1.note(0, 60 + i, 90, i * DIV, DIV)
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 def build_bar_tempo_roundtrip() -> bytes:
     """相邻两拍各变一次速的内存样本（v1.282.0）。
 

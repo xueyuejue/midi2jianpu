@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2427 项）
+      - name: 单元测试（2437 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -307,7 +307,7 @@ jobs:
           python3 tests/check_section_marks.py --self-test
           python3 tests/check_section_marks.py
 
-      - name: 变拍号 / 转调逐行落点三端对账（38 项自测 + 130 份素材）
+      - name: 变拍号 / 转调逐行落点三端对账（41 项自测 + 130 份素材）
         # 变拍号与转调是「逐行生效」的全局标记：前者改变「这一行每小节有几拍」，
         # 后者改变「这一行每个数字读作什么」，只看伴奏那一块也得知道。
         # 旧版文本谱把两条写在 if (chords && ...) 里、HTML 的 .meter 门控在
@@ -412,7 +412,7 @@ jobs:
         # navigator / document / 定时器跑真实函数，纯 Node、无第三方依赖。
         run: node tests/check_html_copy.mjs
 
-      - name: WASM 产物冒烟（142 组，含版本号守护）
+      - name: WASM 产物冒烟（143 组，含版本号守护）
         run: node tests/wasm_smoke.mjs
 
       - name: 编译 Linux CLI（跨端比对要同一份源码的另一套工具链）

@@ -1966,6 +1966,15 @@ KeyMap::KeyMap(const MidiData& data, const KeyEstimate& base) : base_(base) {
     }
 }
 
+size_t keyModulationCount(const MidiData& data) {
+    // 与页眉转调链 / 谱面「转 1=X」同一份结果：KeyMap 已按 notatedSpanEnd
+    // 裁切、吸附小节线、同小节合并并去掉相对前一档同音级的 no-op。计数与
+    // base 无关（base 只平移绝对音名，不决定两档是否同音级），用中性 base
+    // 拿同一份 changes_（v1.284.0）。
+    KeyEstimate neutral;
+    return KeyMap(data, neutral).changes().size();
+}
+
 KeyEstimate KeyMap::at(long tick) const {
     KeyEstimate k = base_;
     for (const auto& c : changes_) {
@@ -4043,6 +4052,19 @@ int tempoChangeCount(const MidiData& data) {
     for (const auto& m : tempoMarksOf(data))
         if (m.tick < spanEnd) n++;
     return n > 0 ? (int)n - 1 : 0;
+}
+
+int tempoRampCount(const MidiData& data) {
+    // 与 tempoChangeCount 同一把尺子（v1.284.0）：末小节之后那段渐快 / 渐慢
+    // 没有谱行承载，web 提示不能再说「其中 N 处渐快渐慢，谱面按 rit./accel.
+    // 收成一个记号」——三端谱面一处都没有。旧版直接遍历 tempoMarksOf 的
+    // 非 Step 记号，尾巴上多长一段 rit. 就多报一处。
+    const BarGrid grid = barGridOf(data);
+    const long spanEnd = notatedSpanEnd(data, grid);
+    int n = 0;
+    for (const auto& m : tempoMarksOf(data))
+        if (m.tick < spanEnd && m.kind != TempoMarkKind::Step) n++;
+    return n;
 }
 
 // ---- 速度标记折叠 ----

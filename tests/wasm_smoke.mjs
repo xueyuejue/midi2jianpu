@@ -5742,6 +5742,82 @@ check(groups142.length >= 8 && groups142.every((n) => n === 3),
 check(!t142.includes('3(7 )'),
   'WASM 同源：行尾不再挂单颗 3(7 )（那一颗在本小节只剩 100 tick）',
   t142.slice(-260));
+// ---- 143. v1.284.0 转调 / 渐慢提示计数与实印记号同口径 ----
+// 网页提示「检测到 N 处转调」「其中 N 处渐快渐慢」过去直接数 keyChangesOf
+// 原始事件与 tempoMarksOf 全部记号：同小节 C→G→C 吸附后实印 0 处却报 2 处，
+// 末小节之后的转调 / 渐慢也照报，与三端谱面（及 v1.283.0 已裁过的页眉）
+// 对不上。判据：两份缺陷样本必须 0，小节内真转调 / 真变速 / 真渐变仍照数。
+{
+  const callN143 = (fnName, bytes) => {
+    const fn = mod['_' + fnName];
+    if (typeof fn !== 'function') return null;
+    const ptr = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, ptr);
+    const v = fn(ptr, bytes.length);
+    mod._free(ptr);
+    return v;
+  };
+  const samebarRt143 = new Uint8Array(Buffer.from(
+    '4d546864000000060001000201e04d54726b0000003400ff0309436f6e647563746f7200ff510307a12000ff58040402' +
+    '180800ff590200008740ff590201008360ff5902000000ff2f004d54726b0000003500ff03064d656c6f647900c00000' +
+    '903c5a8360803c4000903d5a8360803d4000903e5a8360803e4000903f5a8360803f4000ff2f00', 'hex'));
+  const tailRamp143 = new Uint8Array(Buffer.from(
+    '4d546864000000060001000201e04d54726b0000006e00ff0309436f6e647563746f7200ff510307a12000ff58040402' +
+    '180800ff590200008740ff51030a2c2b8740ff51030927c078ff510309a31b78ff51030a2c2b78ff51030ac55a78ff51' +
+    '030b71b078ff51030c350078ff51030d143778ff51030e15c578ff51030f424000ff2f004d54726b0000003500ff0306' +
+    '4d656c6f647900c00000903c5a8360803c4000903d5a8360803d4000903e5a8360803e4000903f5a8360803f4000ff2f' +
+    '00', 'hex'));
+  const tailKey143 = new Uint8Array(Buffer.from(
+    '4d546864000000060001000201e04d54726b0000004d00ff0309436f6e647563746f7200ff510307a12000ff58040402' +
+    '180800ff5902000000ff0605496e74726f8f00ff51030a2c2b00ff5902010000ff58040302180800ff06045461696c00' +
+    'ff2f004d54726b0000004300ff03064d656c6f647900c00000903c5a8360803c4000903d5a8360803d4000903e5a8360' +
+    '803e4000903f5a8360803f4000b00b3c8170b00b5a8170b00b6e00ff2f00', 'hex'));
+  const kcSamebar143 = callN143('midi2jianpu_key_change_count', samebarRt143);
+  check(kcSamebar143 === 0,
+    '同小节 C→G→C 吸附后实印 0 处转调：key_change_count 返回 0（旧版按原始事件报 2）',
+    String(kcSamebar143));
+  const kcTail143 = callN143('midi2jianpu_key_change_count', tailKey143);
+  check(kcTail143 === 0,
+    '末小节之后的转调：key_change_count 返回 0（旧版报 1）', String(kcTail143));
+  const tcTail143 = callN143('midi2jianpu_tempo_change_count', tailRamp143);
+  check(tcTail143 === 1,
+    '小节内的真变速仍计 1 处：tempo_change_count 返回 1', String(tcTail143));
+  const trTail143 = callN143('midi2jianpu_tempo_ramp_count', tailRamp143);
+  check(trTail143 === 0,
+    '末小节之后的 rit. 不计入渐变处数：tempo_ramp_count 返回 0（旧版报 1）',
+    String(trTail143));
+
+  const mod143 = readFixture('modulation.mid');
+  const ramp143 = readFixture('tempo_ramp.mid');
+  if (mod143) {
+    const kcMod143 = callN143('midi2jianpu_key_change_count', mod143);
+    check(kcMod143 === 2,
+      '反向：谱面内两次真实转调仍报 2 处', String(kcMod143));
+  }
+  if (ramp143) {
+    const trMod143 = callN143('midi2jianpu_tempo_ramp_count', ramp143);
+    check(trMod143 === 2,
+      '反向：谱面内两段渐快渐慢仍计 2 处', String(trMod143));
+  }
+
+  const tk = makeCaller(mod);
+  tk.setMidi(tailKey143);
+  tk.setTitle('尾后转调');
+  const tkHtml = tk.call('midi2jianpu_html', -1, 1) || '';
+  check(tkHtml.includes('1=C 大调') && !tkHtml.includes('1=G(第2小节)'),
+    'WASM 尾后转调不进页眉（与 key_change_count 同口径）', tkHtml.slice(0, 220));
+  const tr = makeCaller(mod);
+  tr.setMidi(tailRamp143);
+  tr.setTitle('尾后渐慢');
+  const trHtml = tr.call('midi2jianpu_html', -1, 1) || '';
+  check(trHtml.includes('♩=120 → 90(第1小节)') && !trHtml.includes('rit.') &&
+        !trHtml.includes('accel.'),
+    'WASM 尾后渐慢不进页眉速度链、谱面不印 rit./accel.', trHtml.slice(0, 260));
+  const trXml = tr.call('midi2jianpu_musicxml', -1, 1) || '';
+  check(!trXml.includes('rit.') && !trXml.includes('accel.'),
+    'WASM 尾后渐慢不在 MusicXML 写 rit./accel.');
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

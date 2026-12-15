@@ -354,6 +354,11 @@ std::vector<LyricLine> parseLrcText(const std::string& lrc, const MidiData& data
 // 走 tempoMarksOf 的折叠结果，所以一段渐慢只算一处，不是几十处。
 int tempoChangeCount(const MidiData& data);
 
+// 谱面实印的渐快 / 渐慢记号数（网页提示「其中 N 处渐快渐慢」用）。与
+// tempoChangeCount 同一把尺子：只数 tick < notatedSpanEnd 的折叠记号，末小节
+// 之后那段 rit. 没有谱行承载，不算（v1.284.0）。
+int tempoRampCount(const MidiData& data);
+
 // ---- 速度标记（渐快渐慢的折叠）----
 //
 // DAW 里的渐慢 / 渐快在 MIDI 里不是一条曲线，而是**几十个连续的 set_tempo
@@ -830,8 +835,15 @@ private:
 };
 
 // 实质性的转调点（按 tick 排序，已去重复声明、去掉与当前生效调号相同的）。
-// 空 = 全曲同一个调。
+// 空 = 全曲同一个调。只反映 0x59 事件表，未按谱面范围/小节吸附折算。
 std::vector<KeySigPoint> keyChangesOf(const MidiData& data);
+
+// 谱面实印的转调点数：与 KeyMap / 页眉转调链 / 每行「转 1=X」是同一份结果
+// （已按 notatedSpanEnd 裁掉末小节之后、吸附到小节线、同小节合并、去掉相对
+// 前一档同音级的 no-op）。CLI「转调 N 处」与网页提示共用它。旧版直接数
+// keyChangesOf() 的原始事件：同小节 C→G→C 吸附后实印 0 处却报「转调 2 处」，
+// 末小节之后的转调网页也照报（v1.284.0）。
+size_t keyModulationCount(const MidiData& data);
 
 // 实质性的拍号变化（已按 tick 排序、去掉多轨重复声明、去掉曲首那一个）。
 // 空 = 全曲同一个拍号。
