@@ -6188,6 +6188,111 @@ check(!t142.includes('3(7 )'),
     piBack147 + ' | ' + mBack147);
 }
 
+// ---- 148. v1.289.0 外部歌词「是否真的被采用」与同页页眉/谱面同源 ----
+// midi_lyric_info 的第三个参数过去由网页按「歌词框非空」传入：贴一段还没
+// 写对的文字（或注释）时一个字都解析不出来，谱面与页眉仍回退 MIDI 内置
+// 歌词，提示栏却说「外部歌词优先，MIDI 内置歌词已让位」——同页三处打架
+// （CLI 只在 lyricLines 非空时才打印让位说明）。新导出 external_lyric_active
+// 与渲染同一入口（parseLyricsAuto）判定是否真会被采用：空 / 全空白 /
+// 零解析 / 时间戳全越界都回 0；LRC 与 JSON 都解析出字才回 1。
+{
+  const kb = readFixture('karaoke.mid');
+  mod._midi2jianpu_set_track(-1);
+  mod._midi2jianpu_set_transpose(0);
+  mod._midi2jianpu_set_quantize(1);
+  mod._midi2jianpu_set_use_midi_lyrics(1);
+  mod._midi2jianpu_set_use_pentatonic(1);
+  mod._midi2jianpu_set_use_dynamics(1);
+  mod._midi2jianpu_set_pickup(-1);
+  mod._midi2jianpu_set_gong(-1, 99);
+  mod._midi2jianpu_set_key_spelling(99);
+  const strPtr148 = (s) => {
+    const n = mod.lengthBytesUTF8(s) + 1;
+    const p = mod._malloc(n);
+    mod.stringToUTF8(s, p, n);
+    return p;
+  };
+  const extActive148 = (text) => {
+    if (typeof mod._midi2jianpu_external_lyric_active !== 'function') return null;
+    const p = mod._malloc(kb.length);
+    mod.HEAPU8.set(kb, p);
+    const lp = strPtr148(text);
+    const r = mod._midi2jianpu_external_lyric_active(p, kb.length, lp);
+    mod._free(lp);
+    mod._free(p);
+    return r;
+  };
+  const midiHint148 = (flag) => {
+    const p = mod._malloc(kb.length);
+    mod.HEAPU8.set(kb, p);
+    const ptr = mod._midi2jianpu_midi_lyric_info(p, kb.length, flag);
+    const s = ptr ? mod.UTF8ToString(ptr) : '';
+    mod._free(p);
+    return s;
+  };
+  const html148 = (lyrics) => {
+    const c = makeCaller(mod);
+    c.setMidi(kb);
+    c.setLyrics(lyrics);
+    c.setTitle('外部歌词');
+    return c.call('midi2jianpu_html', -1, 1) || '';
+  };
+  const words148 = (html) =>
+    [...html.matchAll(/class='lyric'>([^<]*)</g)].map((m) => m[1]).join('');
+  const meta148 = (html) => (html.match(/<div class="meta">(.*?)<\/div>/s) || [])[1] || '';
+
+  check(extActive148('') === 0 && extActive148('   \n\t ') === 0,
+    '空 / 全空白歌词：external_lyric_active 判 0（未采用）',
+    String(extActive148('')) + '/' + String(extActive148('   \n\t ')));
+
+  const garbage = '这不是歌词\n只是随便写的话';
+  const allDropped = '[offset:999999999999]\n[00:00.10]你\n[00:00.60]好';
+  check(extActive148(garbage) === 0 && extActive148(allDropped) === 0,
+    '零解析文字与时间戳全越界的 LRC：external_lyric_active 判 0（谱面回退内置）',
+    String(extActive148(garbage)) + '/' + String(extActive148(allDropped)));
+
+  const hGarbage = html148(garbage);
+  const mGarbage = meta148(hGarbage);
+  const gExt = extActive148(garbage);
+  const hintGarbage = midiHint148(gExt === null ? 1 : gExt);
+  check(gExt === 0 && mGarbage.includes('歌词：MIDI 内置（5 音节）') &&
+        hintGarbage.includes('此文件自带 5 个歌词音节（轨 1）') &&
+        !hintGarbage.includes('已让位') &&
+        words148(hGarbage) === '你好世界Hello',
+    '贴零解析文字：页眉/谱面仍用内置歌词，提示栏不说「已让位」',
+    hintGarbage + ' | ' + mGarbage + ' | ' + words148(hGarbage));
+  check(midiHint148(1).includes('MIDI 内置歌词已让位'),
+    '旧口径（非空即传 1）在零解析文字下仍说已让位（复现旧分叉供对照）',
+    midiHint148(1));
+
+  const lrc = '[00:00.10]你\n[00:00.60]好';
+  const hLrc = html148(lrc);
+  const mLrc = meta148(hLrc);
+  const hintLrc = midiHint148(extActive148(lrc));
+  check(extActive148(lrc) === 1 && mLrc.includes('歌词：外部 LRC') &&
+        hintLrc.includes('MIDI 内置歌词已让位') && words148(hLrc) === '你好',
+    '有效 LRC：external_lyric_active 判 1，页眉/提示/谱面一致用外部歌词',
+    String(extActive148(lrc)) + ' | ' + mLrc + ' | ' + hintLrc + ' | ' + words148(hLrc));
+
+  const jl = '[{"start_beat":1,"text":"你"},{"start_beat":2,"text":"好"}]';
+  const hJson = html148(jl);
+  const mJson = meta148(hJson);
+  const hintJson = midiHint148(extActive148(jl));
+  check(extActive148(jl) === 1 && mJson.includes('歌词：外部 JSON') &&
+        hintJson.includes('MIDI 内置歌词已让位') && words148(hJson) === '你好',
+    '有效 JSON：external_lyric_active 判 1，页眉按外部 JSON 标注',
+    String(extActive148(jl)) + ' | ' + mJson + ' | ' + hintJson);
+
+  const hDrop = html148(allDropped);
+  const mDrop = meta148(hDrop);
+  const dExt = extActive148(allDropped);
+  const hintDrop = midiHint148(dExt === null ? 1 : dExt);
+  check(dExt === 0 && mDrop.includes('歌词：MIDI 内置（5 音节）') &&
+        !hintDrop.includes('已让位') && words148(hDrop) === '你好世界Hello',
+    '时间戳全越界的 LRC：判定 0，页眉与谱面回退内置歌词且提示不说已让位',
+    hintDrop + ' | ' + mDrop);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

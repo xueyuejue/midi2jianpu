@@ -226,13 +226,18 @@ def check_track_label_shows_instrument(src):
 
 
 def check_builtin_lyric_external_flag(src):
-    """内置歌词提示必须知道「外部歌词在不在用」（v1.192.0）。
+    """内置歌词提示必须知道「外部歌词在不在用」（v1.192.0 / v1.289.0）。
 
     `midi_lyric_info` 走全曲解析，能说出内置歌词在哪条轨；但只有第三个参数
-    （歌词框是否非空）能让它在「选中一条没词的轨」时改口。漏传时页面会说
-    「把轨道选回「自动」才会用上」——自动模式仍优先外部歌词，照做只会换掉
-    旋律轨，内置歌词还是不会生效。这个参数由网页从 `lyricsText` 现算，
+    （外部歌词是否真的在用）能让它在「选中一条没词的轨」时改口。漏传时页面
+    会说「把轨道选回「自动」才会用上」——自动模式仍优先外部歌词，照做只会
+    换掉旋律轨，内置歌词还是不会生效。这个参数由网页从 `lyricsText` 现算，
     不能指望 wasm 里的旧全局（updateFileHints 常在新歌词落到 wasm 之前跑）。
+
+    v1.289.0：只看歌词框非空还不够——贴了一段还没写对的文字时一个字都解析
+    不出来，谱面与页眉仍用 MIDI 内置歌词，提示却会说「外部歌词优先，MIDI
+    内置歌词已让位」。是否被采用必须过与渲染同入口的
+    `_midi2jianpu_external_lyric_active`。
     """
     body = function_body(src, "function updateFileHints")
     if body is None:
@@ -244,10 +249,14 @@ def check_builtin_lyric_external_flag(src):
     if len(args) < 3:
         return ["midi_lyric_info 没传「外部歌词在不在用」的第三个参数，"
                 "选中没词的轨时会建议选回自动（外部歌词仍优先，建议是假的）"]
-    if "lyricsText" not in args[2]:
-        return ["midi_lyric_info 的第三个参数不是从歌词框现算的，"
-                "会读到上一次转换留下的旧状态"]
-    return []
+    errs = []
+    if re.fullmatch(r"\d+", args[2]) or "lyricsText" not in body:
+        errs.append("midi_lyric_info 的第三个参数不是从歌词框现算的，"
+                    "会读到上一次转换留下的旧状态")
+    if "_midi2jianpu_external_lyric_active" not in body:
+        errs.append("外部歌词标志只看歌词框非空，没经 external_lyric_active "
+                    "判是否真解析出歌词（贴无效歌词时提示说已让位、谱面仍用内置）")
+    return errs
 
 
 # 单点判据：每条守一件事，逐条点名。项数由这张表算，不手写常量。
@@ -340,8 +349,16 @@ def self_test():
     parts += [lyric_block(a) for a, _ in LYRIC_RULES]
     parts.append(
         "function updateFileHints() {\n"
-        "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1,\n"
-        "    ($('lyricsText').value || '').trim() ? 1 : 0);\n"
+        "  var extActive = ($('lyricsText').value || '').trim() ? 1 : 0;\n"
+        "  if (wasmMod._midi2jianpu_external_lyric_active) {\n"
+        "    var el = $('lyricsText').value || '';\n"
+        "    var en = wasmMod.lengthBytesUTF8(el) + 1;\n"
+        "    var ep = wasmMod._malloc(en);\n"
+        "    wasmMod.stringToUTF8(el, ep, en);\n"
+        "    extActive = wasmMod._midi2jianpu_external_lyric_active(p, 1, ep) ? 1 : 0;\n"
+        "    wasmMod._free(ep);\n"
+        "  }\n"
+        "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1, extActive);\n"
         "  var f = wasmMod._midi2jianpu_lyric_format(lp);\n"
         "  if (f === 1) tmsg += '，LRC 已按 tempo map 分段对齐';\n"
         "  hints.push('歌词：已忽略 ' + drp +\n"
@@ -485,8 +502,7 @@ def self_test():
            len(got) == 2 and all("吞掉" in e for e in got), "%s" % got)
 
     # 内置歌词提示漏传「外部歌词在不在用」：应报一条并点出「假的」。
-    good_ext = ("  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1,\n"
-                "    ($('lyricsText').value || '').trim() ? 1 : 0);\n")
+    good_ext = "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1, extActive);\n"
     assert good_ext in good
     got = check(good.replace(good_ext,
                              "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1);\n"))
@@ -496,6 +512,12 @@ def self_test():
                              "  var li = wasmMod._midi2jianpu_midi_lyric_info(p, 1, 0);\n"))
     expect("第三参数不是现算被报出（会读旧状态）",
            len(got) == 1 and "旧状态" in got[0], "%s" % got)
+    # v1.289.0：外部歌词标志退回「歌词框非空」——贴一段解析不出的词时提示栏
+    # 说内置歌词已让位，而同页页眉与谱面仍在内置歌词。应单独报一条。
+    got = check(good.replace("_midi2jianpu_external_lyric_active",
+                             "_midi2jianpu_unused"))
+    expect("外部歌词标志只看非空被报出（贴无效歌词时会说已让位）",
+           len(got) == 1 and "已让位" in got[0], "%s" % got)
 
     print("自测 %d 项，失败 %d 项" % (total, fails))
     return 1 if fails else 0

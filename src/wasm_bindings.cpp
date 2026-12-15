@@ -785,6 +785,29 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
     return g_result.c_str();
 }
 
+// 网页提示栏：「歌词框里的文字是否真的会被当成外部歌词采用」。
+// v1.289.0：midi_lyric_info 的 externalLyricsActive 过去由网页按「歌词框
+// 非空」传入——贴了一段还没写对的词（或只有注释）时一个字都解析不出来，
+// 谱面与页眉仍回退 MIDI 内置歌词，提示栏却说「外部歌词优先，MIDI 内置
+// 歌词已让位」，同页三处结论打架（CLI 只在 lyricLines 非空时才打印让位
+// 说明）。是否采用必须走与渲染同一入口 parseLyricsAuto：空 / 全空白 /
+// 一个字都没认出来 / 时间戳全越界被丢掉都回 0。渲染端本就只在 lyricLines
+// 非空时才把 lyricPtr 交给 writer，这里与它同一条判据。
+int midi2jianpu_external_lyric_active(const uint8_t* midiData, int size,
+                                      const char* lyrics) {
+    if (!lyrics) return 0;
+    const std::string text(lyrics);
+    bool blank = true;
+    for (char c : text) {
+        if (!std::isspace((unsigned char)c)) { blank = false; break; }
+    }
+    if (blank) return 0;
+    m2j::MidiData data;
+    if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
+    // 与 html / lyric_info 同一位置：先过渲染管线再解析（Quiet 不扰动统计量）。
+    applyRenderPipelineQuiet(data);
+    return parseLyricsAuto(text, data).empty() ? 0 : 1;
+}
 // 网页版「使用 MIDI 自带歌词」开关：0 = 忽略，非 0 = 自动加载（默认）。
 void midi2jianpu_set_use_midi_lyrics(int on) {
     g_useMidiLyrics = (on != 0);
