@@ -808,7 +808,13 @@ int midi2jianpu_pentatonic_info(const uint8_t* midiData, int size) {
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
     // 移调会把宫音整个挪走：提示里还说原调的宫音，就与谱面「1=X」对不上了。
-    applyTranspose(data);
+    // v1.288.0：整条渲染管线都要过，不能只 applyTranspose——detectPentatonic
+    // 按 pickMelodyTrack 选旋律轨、按量化后的音头/时值算音级权重，而
+    // applyRenderOptions 里的「忽略内置歌词」会清空 midiLyrics（它给所在轨 +5
+    // 证据分）。旧版漏掉这一步：关掉内置歌词后页眉改口「五声宫音校正」（选回
+    // 无词的那条五声轨），提示栏仍按有词轨算出「没检出」而不显示校正提示，
+    // 同页页眉说校正了、提示栏一声不吭。Quiet 变体不扰动渲染统计全局量。
+    applyRenderPipelineQuiet(data);
     if (data.keySig.valid) return 0;
     const m2j::PentatonicEstimate p = m2j::detectPentatonic(data);
     if (!p.detected) return 0;

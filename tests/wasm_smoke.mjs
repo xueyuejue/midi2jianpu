@@ -6084,6 +6084,110 @@ check(!t142.includes('3(7 )'),
   mod._midi2jianpu_set_pickup(-1);
 }
 
+// ---- 147. v1.288.0 五声宫音校正提示必须与同页页眉同管线 ----
+// pentatonic_info 过去只 applyTranspose，漏了 applyRenderOptions 与量化：
+// 「忽略内置歌词」会清空 midiLyrics，而 midiLyrics 给所在轨 +5 证据分，
+// 直接决定 pickMelodyTrack 选哪条旋律轨。合成两轨样本：轨 0 是 8 个音的
+// C 宫五声（C D E G A），轨 1 是 4 个音（F# A C# F#）自带歌词。默认歌词
+// 参与选轨时页眉判 A（F#小调）且不校正；关掉内置歌词后旋律轨回到轨 0，
+// 页眉改口「1=C 大调 · C 宫调式 / 五声宫音校正」，提示栏却因旧导出仍
+// 按有词轨算出「没检出」而一声不吭（同页两套结论）。
+{
+  function vlq147(n) {
+    const out = [n & 0x7F];
+    n >>= 7;
+    while (n) { out.unshift((n & 0x7F) | 0x80); n >>= 7; }
+    return out;
+  }
+  function buildTrack147(events, endTick) {
+    const evs = events.slice();
+    evs.push([endTick, 1e9, [0xFF, 0x2F, 0x00]]);
+    evs.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+    const body = [];
+    let last = 0;
+    for (const [tick, , data] of evs) {
+      body.push(...vlq147(tick - last), ...data);
+      last = tick;
+    }
+    return [0x4D, 0x54, 0x72, 0x6B,
+      (body.length >>> 24) & 255, (body.length >>> 16) & 255,
+      (body.length >>> 8) & 255, body.length & 255, ...body];
+  }
+  function smf147() {
+    const t0 = [];
+    let seq = 0;
+    const add0 = (tick, data) => t0.push([tick, seq++, data]);
+    [60, 62, 64, 67, 69, 72, 69, 60].forEach((p, i) => {
+      add0(i * 480, [0x90, p, 90]);
+      add0(i * 480 + 400, [0x80, p, 0]);
+    });
+    const t1 = [];
+    seq = 0;
+    const add1 = (tick, data) => t1.push([tick, seq++, data]);
+    const lyricBytes = [[0xE4, 0xB8, 0x80], [0xE4, 0xB8, 0x81],
+                        [0xE4, 0xB8, 0x82], [0xE4, 0xB8, 0x83]];
+    [66, 69, 73, 78].forEach((p, i) => {
+      add1(i * 480, [0xFF, 0x05, 0x03, ...lyricBytes[i]]);
+      add1(i * 480, [0x91, p, 100]);
+      add1(i * 480 + 400, [0x81, p, 0]);
+    });
+    const smf = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6,
+                 0, 1, 0, 2, 0x01, 0xE0,
+                 ...buildTrack147(t0, 3840), ...buildTrack147(t1, 1920)];
+    return new Uint8Array(smf);
+  }
+  const pk147 = smf147();
+  mod._midi2jianpu_set_track(-1);
+  mod._midi2jianpu_set_transpose(0);
+  mod._midi2jianpu_set_quantize(1);
+  mod._midi2jianpu_set_use_dynamics(1);
+  mod._midi2jianpu_set_use_pentatonic(1);
+  mod._midi2jianpu_set_pickup(-1);
+  mod._midi2jianpu_set_gong(-1, 99);
+  mod._midi2jianpu_set_key_spelling(99);
+  const c147 = makeCaller(mod);
+  c147.setMidi(pk147);
+  c147.setLyrics('');
+  c147.setTitle('五声提示');
+  const setLyr147 = (on) => {
+    mod._midi2jianpu_set_use_midi_lyrics(on ? 1 : 0);
+    c147.setUseMidiLyrics(!!on);
+  };
+  const meta147 = (html) => (html.match(/<div class="meta">(.*?)<\/div>/s) || [])[1] || '';
+  const pi147 = () => {
+    const p = mod._malloc(pk147.length);
+    mod.HEAPU8.set(pk147, p);
+    const r = mod._midi2jianpu_pentatonic_info(p, pk147.length);
+    mod._free(p);
+    return r;
+  };
+  setLyr147(true);
+  const mOn147 = meta147(c147.call('midi2jianpu_html', -1, 1) || '');
+  check(!mOn147.includes('五声宫音校正') && pi147() === 0,
+    '默认内置歌词参与选轨：页眉不校正、pentatonic_info 也为 0', mOn147);
+  setLyr147(false);
+  const mOff147 = meta147(c147.call('midi2jianpu_html', -1, 1) || '');
+  check(mOff147.includes('1=C 大调') && mOff147.includes('五声宫音校正'),
+    '关掉内置歌词：旋律轨回到五声轨，页眉改口 1=C / 五声宫音校正', mOff147);
+  const piOff147 = pi147();
+  check(piOff147 === 1,
+    '关掉内置歌词：pentatonic_info 报 C 宫调式（终音 0 / 宫音 0 / 宫 1），与页眉一致',
+    String(piOff147));
+  mod._midi2jianpu_set_transpose(2);
+  const mTr147 = meta147(c147.call('midi2jianpu_html', -1, 1) || '');
+  const piTr147 = pi147();
+  check(piTr147 === 20201 && mTr147.includes('1=D 大调') && mTr147.includes('D 宫调式'),
+    '移调 +2 同时移宫音：pentatonic_info 报 20201，与页眉 1=D / D 宫调式一致',
+    piTr147 + ' | ' + mTr147);
+  mod._midi2jianpu_set_transpose(0);
+  setLyr147(true);
+  const mBack147 = meta147(c147.call('midi2jianpu_html', -1, 1) || '');
+  const piBack147 = pi147();
+  check(piBack147 === 0 && !mBack147.includes('五声宫音校正'),
+    '打开内置歌词恢复原判定：pentatonic_info 回 0、页眉回自动猜测',
+    piBack147 + ' | ' + mBack147);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);
