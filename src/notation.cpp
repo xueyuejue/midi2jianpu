@@ -1469,10 +1469,13 @@ std::string meterSummary(const MidiData& data) {
     TimeSignature first = data.timeSig.valid ? data.timeSig : TimeSignature{4, 2, true};
     std::ostringstream os;
     os << first.toString();
-    const auto changes = meterChangesOf(data);
+    const BarGrid grid = barGridOf(data);
+    const long spanEnd = notatedSpanEnd(data, grid);
+    std::vector<TimeSigPoint> changes;
+    for (const auto& c : meterChangesOf(data))
+        if (c.tick < spanEnd) changes.push_back(c);   // 末小节之后没有谱行承载（v1.283.0）
     if (changes.empty()) return os.str();
 
-    const BarGrid grid = barGridOf(data);
     for (size_t i = 0; i < changes.size() && i < 4; i++) {
         long bar = grid.barIndex(changes[i].tick);
         os << " → " << changes[i].sig.toString()
@@ -1542,6 +1545,21 @@ BarGrid barGridOf(const MidiData& data) {
     }
     if (g.starts.empty()) { g.starts.push_back(0); g.sigs.push_back(first); }
     return g;
+}
+
+// 谱面真正画到的最后位置：最后一个音所在小节的右端。落在 >= 这个 tick 的
+// 记号在文本谱 / HTML / MusicXML 里都没有承载它的栏位——三端只画到最后一个
+// 音所在的小节。摘要与诊断却过去按整份 MIDI 的网格算小节号：一份只有第 1
+// 小节 4 个音、末尾 tempo/key/meter/marker/CC 全在 tick 1920（第 2 小节线）
+// 的文件，页眉会写「♩=120 → 90(第2小节)」「1=C → 1=G(第2小节)」「段落 2」
+// 并计进「拍号变化 1 处 / 转调 1 处」，而谱面一个记号都没有（v1.283.0）。
+// 没有音符时没有「末小节」可裁，返回 LONG_MAX 保持原口径。
+long notatedSpanEnd(const MidiData& data, const BarGrid& grid) {
+    long maxEnd = 0;
+    for (const auto& n : data.notes)
+        maxEnd = std::max(maxEnd, n.startTicks + std::max<long>(n.durationTicks, 1));
+    if (maxEnd <= 0) return LONG_MAX;
+    return grid.barEnd(grid.barIndex(maxEnd - 1));
 }
 
 long effectivePickupTicks(const MidiData& data) {
@@ -1900,6 +1918,7 @@ KeyMap::KeyMap(const MidiData& data, const KeyEstimate& base) : base_(base) {
     if (pts.empty()) return;
 
     const BarGrid grid = barGridOf(data);
+    const long spanEnd = notatedSpanEnd(data, grid);
     const int sf0 = data.keySigChanges.front().sig.sharpsFlats;
     const int doPc0 = notationDoPitchClass(base);
     // 转调点也该记住自己的升降号侧，否则中间转进 Gb 的那一段照样会被
@@ -1925,10 +1944,25 @@ KeyMap::KeyMap(const MidiData& data, const KeyEstimate& base) : base_(base) {
         // 吸附到小节起点：简谱的转调标记落在小节线上，不允许一小节里
         // 前半用旧唱名、后半用新唱名。
         const long tick = grid.barStart(grid.barIndex(p.tick));
+        if (tick >= spanEnd) continue;   // 末小节之后的转调没有谱行承载（v1.283.0）
         KeyChange ch{tick, k, d, "1=" + keyName(k)};
         if (!changes_.empty() && changes_.back().tick >= tick) changes_.back() = ch;
         else changes_.push_back(ch);
         curDo = doPc;
+    }
+    // 同小节里两次转调经「吸附到小节线」后只剩最后一次：若它正好落回曲首
+    // 调（C→G→C 同小节），替换出来的终值与 base 相同——那不是转调，摘要
+    // 不能写成「1=C 大调 → 1=C(第1小节)」（v1.283.0 顺带修）。
+    if (!changes_.empty()) {
+        std::vector<KeyChange> keep;
+        int prevDo = doPc0;
+        for (const auto& c : changes_) {
+            const int pc = notationDoPitchClass(c.key);
+            if (pc == prevDo) continue;
+            keep.push_back(c);
+            prevDo = pc;
+        }
+        changes_.swap(keep);
     }
 }
 
@@ -2577,14 +2611,22 @@ static std::string formatTrack(
 // 五条全指同一小节，读者拿不到任何信息；折叠后同样一段渐慢只写一个
 // 「rit. 120→60(第3小节)」。
 std::string tempoSummary(const MidiData& data) {
-    const std::vector<TempoMark> marks = tempoMarksOf(data);
+    std::vector<TempoMark> marks = tempoMarksOf(data);
+    const BarGrid grid = barGridOf(data);
+    // 末小节之后的变速没有谱行承载（v1.283.0）：摘要的小节号按整份 MIDI
+    // 的网格算，落在第 2 小节而谱面只有第 1 小节时会凭空多出一条。
+    const long spanEnd = notatedSpanEnd(data, grid);
+    marks.erase(std::remove_if(marks.begin(), marks.end(),
+                               [spanEnd](const TempoMark& m) {
+                                   return m.tick >= spanEnd;
+                               }),
+                marks.end());
     if (marks.empty()) return std::string();
 
     std::ostringstream os;
     os << "♩=" << marks[0].bpm;
     if (marks.size() > 1) {
         // 小节号走网格换算：弱起曲目里 tick/小节长 会整体偏一号
-        BarGrid grid = barGridOf(data);
         for (size_t i = 1; i < marks.size() && i <= 4; i++) {
             const TempoMark& m = marks[i];
             const long bar = grid.measureNumber(grid.barIndex(m.tick));
@@ -3994,8 +4036,12 @@ std::vector<LyricSyllable> parseLrc(const std::string& lrcPath, int division, in
 int tempoChangeCount(const MidiData& data) {
     // 折叠后的记号数减掉曲首那一个，才是「中途变了几次速」。
     // 一段渐慢从 17 个事件收敛成 1 个记号，提示语里的数字才对得上读者
-    // 在谱面上数得到的标记。
-    const size_t n = tempoMarksOf(data).size();
+    // 在谱面上数得到的标记。末小节之后的变速没有谱行承载，不计入（v1.283.0）。
+    const BarGrid grid = barGridOf(data);
+    const long spanEnd = notatedSpanEnd(data, grid);
+    size_t n = 0;
+    for (const auto& m : tempoMarksOf(data))
+        if (m.tick < spanEnd) n++;
     return n > 0 ? (int)n - 1 : 0;
 }
 
@@ -4939,17 +4985,31 @@ ExpressionMap::ExpressionMap(const MidiData& data) {
 
     const int div = data.division > 0 ? data.division : 480;
 
+    // 末小节之后的力度 / 楔形 / 段落事件没有谱行承载（v1.283.0）：先按
+    // 「谱面真正画到的位置」裁掉，摘要才不会再对着一份 1 小节的谱报
+    // 「力度 3 · 渐强 1 · 段落 2」。
+    const long spanEnd = notatedSpanEnd(data, barGridOf(data));
+
     // 解析层已经按 tick 排过序，但单元测试直接构造 MidiData 时不保证有序，
     // 这里再排一次（stable：同 tick 后写覆盖的语义不变）。
     dyn_ = data.dynamics;
     std::stable_sort(dyn_.begin(), dyn_.end(),
                      [](const DynPoint& a, const DynPoint& b) { return a.tick < b.tick; });
+    dyn_.erase(std::remove_if(dyn_.begin(), dyn_.end(),
+                              [spanEnd](const DynPoint& p) { return p.tick >= spanEnd; }),
+               dyn_.end());
     std::vector<PitchBendPoint> bends = data.pitchBends;
     std::stable_sort(bends.begin(), bends.end(),
                      [](const PitchBendPoint& a, const PitchBendPoint& b) { return a.tick < b.tick; });
+    bends.erase(std::remove_if(bends.begin(), bends.end(),
+                               [spanEnd](const PitchBendPoint& p) { return p.tick >= spanEnd; }),
+                bends.end());
     std::vector<MarkerEvent> markers = data.markers;
     std::stable_sort(markers.begin(), markers.end(),
                      [](const MarkerEvent& a, const MarkerEvent& b) { return a.tick < b.tick; });
+    markers.erase(std::remove_if(markers.begin(), markers.end(),
+                                 [spanEnd](const MarkerEvent& m) { return m.tick >= spanEnd; }),
+                  markers.end());
 
     // ---- 1. CC11 Expression：档位变化 + 单调渐变段 ----
     // 力度是按通道的：伴奏轨的渐强不能标到旋律谱上。

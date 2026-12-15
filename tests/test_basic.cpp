@@ -16145,6 +16145,73 @@ int main() {
         }
     }
 
+    // ---- v1.283.0：末小节之后的记号不进页眉摘要 / 声明 / 诊断计数 ----
+    // 只有第 1 小节 4 个四分音符；tempo/key/meter/marker/CC11 全落在 tick
+    // 1920（第 2 小节线），三端谱面只画到第 1 小节，这些记号没有任何一端
+    // 承载。旧版摘要按整份 MIDI 网格算小节号，写出「♩=120 → 90(第2小节)」
+    // 「1=C → 1=G(第2小节)」「4/4 → 3/4(第2小节)」「力度 3 · 渐强 1 · 段落 2」。
+    {
+        const KeyEstimate key{0, true};
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.timeSig = TimeSignature{4, 2, true};
+        d.keySig = KeySignature{0, false, true};
+        d.applyKeyChanges = true;
+        d.trackNames[0] = "Piano";
+        NoteEvent n;
+        n.track = 0; n.channel = 0; n.velocity = 96;
+        for (int i = 0; i < 4; i++) {
+            n.pitch = 60 + i; n.startTicks = i * 480; n.startSeconds = i * 0.5;
+            n.durationTicks = 480; n.durationSeconds = 0.5;
+            d.notes.push_back(n);
+        }
+        d.tempoChanges = {{0, 120.0}, {1920, 90.0}};
+        d.keySigChanges = {{0, KeySignature{0, false, true}},
+                           {1920, KeySignature{1, false, true}}};
+        d.timeSigChanges = {{0, TimeSignature{4, 2, true}},
+                            {1920, TimeSignature{3, 2, true}}};
+        d.markers = {{0, "Intro"}, {1920, "Tail"}};
+        d.dynamics = {{1920, 60, 0}, {2160, 90, 0}, {2400, 110, 0}};
+
+        const BarGrid g = barGridOf(d);
+        check(notatedSpanEnd(d, g) == 1920,
+              "notatedSpanEnd 是最后一个小节（含音）的右端 1920");
+        check(tempoSummary(d) == "♩=120",
+              "末小节之后的变速不进页眉摘要: " + tempoSummary(d));
+        check(tempoChangeCount(d) == 0, "末小节之后的变速不计入变速处数");
+        check(meterSummary(d) == "4/4",
+              "末小节之后的变拍不进页眉摘要: " + meterSummary(d));
+        const KeyMap keys(d, key);
+        check(keys.summary(g) == "1=C 大调" && !keys.hasChange(),
+              "末小节之后的转调不进页眉摘要: " + keys.summary(g));
+        const ExpressionMap em(d);
+        check(em.summary() == "段落 1",
+              "末小节之后的力度/楔形/段落不进声明: " + em.summary());
+        const std::string txt = formatJianpu(d, key);
+        check(txt.find("第2小节") == std::string::npos &&
+              txt.find("♩=120 →") == std::string::npos,
+              "文本谱页眉不出现不存在的第 2 小节记号");
+        check(renderHtml(d, key, "t").find("1=G(第2小节)") == std::string::npos,
+              "HTML 页眉不出现不存在的第 2 小节转调");
+        check(renderMusicXml(d, key).find("<fifths>1</fifths>") == std::string::npos,
+              "MusicXML 仍只有曲首调号");
+
+        // 同小节里 C→G→C：吸附到小节线后终值落回曲首调，那不是转调，
+        // 摘要不能写成「1=C 大调 → 1=C(第1小节)」。
+        MidiData rt = d;
+        rt.tempoChanges.clear();
+        rt.timeSigChanges.clear();
+        rt.markers.clear();
+        rt.dynamics.clear();
+        rt.keySigChanges = {{0, KeySignature{0, false, true}},
+                            {480, KeySignature{1, false, true}},
+                            {960, KeySignature{0, false, true}}};
+        const KeyMap rtKeys(rt, key);
+        check(rtKeys.summary(g) == "1=C 大调",
+              "同小节转回调不写出 1=C → 1=C(第1小节): " + rtKeys.summary(g));
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

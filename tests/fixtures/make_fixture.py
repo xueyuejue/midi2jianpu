@@ -5229,6 +5229,42 @@ def build_bar_tempo() -> bytes:
             + t0.render() + t1.render() + t2.render())
 
 
+def build_tail_marks() -> bytes:
+    """末小节之后的记号样本（v1.283.0）。
+
+    只有第 1 小节 4 个四分音符，其余事件全在 tick 1920（第 2 小节线）：
+    tempo 90 / 调号 G / 拍号 3/4 / 段落名 Tail / CC11 渐强三连点。
+    三端谱面只画到最后一个音所在的小节，这些记号在任何一端都没有栏位；
+    旧版页眉摘要与诊断却按整份 MIDI 的网格算小节号，写出
+    「1=C → 1=G(第2小节)」「4/4 → 3/4(第2小节)」「♩=120 → 90(第2小节)」
+    「力度 3 · 渐强 1 · 段落 2」以及「拍号变化 1 处 / 转调 1 处」。
+    """
+    def us(bpm):
+        return round(60_000_000 / bpm).to_bytes(3, "big")
+
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, us(120)))
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))
+    t0.add(0, meta(0x59, bytes([0, 0])))
+    t0.add(0, meta(0x06, b"Intro"))
+    t0.add(BAR, meta(0x51, us(90)))
+    t0.add(BAR, meta(0x59, bytes([1, 0])))
+    t0.add(BAR, meta(0x58, bytes([3, 2, 24, 8])))
+    t0.add(BAR, meta(0x06, b"Tail"))
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Melody"))
+    t1.program(0, 0, 0)
+    for i in range(4):
+        t1.note(0, 60 + i, 90, i * DIV, DIV)
+    t1.add(BAR, bytes([0xB0, 0x0B, 60]))
+    t1.add(BAR + 240, bytes([0xB0, 0x0B, 90]))
+    t1.add(BAR + 480, bytes([0xB0, 0x0B, 110]))
+
+    return b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV) + t0.render() + t1.render()
+
+
 def build_bar_tempo_roundtrip() -> bytes:
     """相邻两拍各变一次速的内存样本（v1.282.0）。
 

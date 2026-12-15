@@ -81,6 +81,7 @@ MIN_ROWS = 3
 MIN_NEG = 1
 MIN_PATH_CASES = 3
 MIN_SAMPLE_MARKS = 2
+MIN_TAIL_CASES = 1   # 曲尾之后的段落名样本（v1.283.0）
 
 PATHS = (("--transpose", "+2"), ("--pickup", "1"), ("--track", "2"))
 
@@ -365,7 +366,8 @@ def coverage_errors(st):
     for key, lo in (("pieces", MIN_PIECES), ("section_pieces", MIN_SECTION_PIECES),
                     ("marks", MIN_MARKS), ("rows", MIN_ROWS),
                     ("neg_cases", MIN_NEG), ("path_cases", MIN_PATH_CASES),
-                    ("sample_marks", MIN_SAMPLE_MARKS)):
+                    ("sample_marks", MIN_SAMPLE_MARKS),
+                    ("tail_cases", MIN_TAIL_CASES)):
         if st.get(key, 0) < lo:
             out.append("%s 只核到 %d，少于下限 %d（判据在空转）"
                        % (key, st.get(key, 0), lo))
@@ -395,7 +397,7 @@ def audit(exe, only=None):
     errs = []
     st = {"pieces": 0, "section_pieces": 0, "marks": 0, "rows": 0,
           "neg_cases": 0, "path_cases": 0, "sample_marks": 0,
-          "unreadable": 0, "rejected": []}
+          "unreadable": 0, "rejected": [], "tail_cases": 0}
 
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
@@ -474,6 +476,30 @@ def audit(exe, only=None):
                     errs.append("%s [--no-dynamics]：页眉仍在声明段落 %r/%r"
                                 % (tag, d1, d2))
 
+        # ---- 内存样本：曲尾之后的段落名（v1.283.0） ----
+        # 只有第 1 小节有音，段落名 Tail 与 Intro 在 tick 1920（第 2 小节线）。
+        # 三端只画到第 1 小节，Tail 不印；旧版页眉仍写「段落 2」。
+        tail = os.path.join(td, "tail_marks.mid")
+        with open(tail, "wb") as f:
+            f.write(make_fixture.build_tail_marks())
+        r, p, h, x = run(exe, tail, td)
+        if r.returncode != 0:
+            errs.append("tail_marks.mid：退出码 %d（样本必须能出谱）"
+                        % r.returncode)
+        else:
+            ts, xs, hs = read(p), read(x), read(h)
+            tnames = {"Intro", "Tail"}
+            _, tt, _ = text_sections(ts, tnames)
+            _, xt, _ = xml_sections(xs, tnames)
+            _, ht, _ = html_sections(hs, tnames)
+            tag2 = "tail_marks.mid"
+            st["tail_cases"] = 1
+            if "Tail" in tt or "Tail" in xt or "Tail" in ht:
+                errs.append("%s：曲尾之后的段落名 Tail 被印出来了" % tag2)
+            errs.extend(name_errors(tag2, tt, xt, ht))
+            errs.extend(declare_errors(tag2, text_declared(ts),
+                                       html_declared(hs), xml_word_count(xs)))
+
         # ---- 全量素材 ----
         for mid in files:
             name = os.path.basename(mid)
@@ -523,8 +549,10 @@ def audit(exe, only=None):
           % (len(st["rejected"]),
              "".join(" %s(rc=%d)" % r for r in st["rejected"])))
     print("名字读不出（非 UTF-8，只核 XML↔HTML）：%d 份" % st["unreadable"])
-    print("内存样本 section_part.mid：%d 个段落名；负向 --no-dynamics %d 例；"
-          "选项路 %d 例" % (st["sample_marks"], st["neg_cases"], st["path_cases"]))
+    print("内存样本 section_part.mid：%d 个段落名；尾后样本 %d 例；"
+          "负向 --no-dynamics %d 例；选项路 %d 例"
+          % (st["sample_marks"], st["tail_cases"], st["neg_cases"],
+             st["path_cases"]))
     if errs:
         for e in errs:
             print("  [FAIL] " + e)
@@ -646,12 +674,15 @@ def self_test():
     ck(declare_errors("t", 2, 1, 2) != [], "两端页眉不一致必须报")
     ck(declare_errors("t", 1, 1, 2) != [], "声明少于实印必须报")
     ck(declare_errors("t", None, None, 1) != [], "有段落名却没声明必须报")
+    ck(declare_errors("t", 2, 2, 1) != [],
+       "尾后段落被页眉声明成 2、实印 1 必须报")
     ck(declare_errors("t", None, None, 0) == [], "双空不算缺陷（#30）")
 
     # ---- H：覆盖不足要报未核 ----
     full = {"pieces": MIN_PIECES, "section_pieces": MIN_SECTION_PIECES,
             "marks": MIN_MARKS, "rows": MIN_ROWS, "neg_cases": MIN_NEG,
-            "path_cases": MIN_PATH_CASES, "sample_marks": MIN_SAMPLE_MARKS}
+            "path_cases": MIN_PATH_CASES, "sample_marks": MIN_SAMPLE_MARKS,
+            "tail_cases": MIN_TAIL_CASES}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in full:
         broke = dict(full)

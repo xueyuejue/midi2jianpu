@@ -96,6 +96,7 @@ MIN_ROWS = 6              # 逐行核过的谱行数（A/C 真正比对过的行
 MIN_SAMPLE_MARKS = 2      # 内存样本上每种标记的最少条数
 MIN_PATH_CASES = 3
 MIN_NEG = 1
+MIN_TAIL_CASES = 1    # 曲尾之后的变拍/转调样本（v1.283.0）
 
 PATHS = (("--transpose", "+2"), ("--pickup", "1"), ("--track", "2"))
 
@@ -385,6 +386,31 @@ def xml_errors(label, tr, xr):
     return errs
 
 
+def tail_header_errors(label, ts, hs, xs):
+    """I：曲尾之后的变拍 / 转调没有谱行承载，页眉与三端正文都不许出现。"""
+    errs = []
+    hdr = next((l for l in ts.splitlines() if "1=" in l and "♩=" in l), "")
+    if "→" in hdr:
+        errs.append("%s：文本页眉把曲尾之后的转调/变拍写成变化链——%s"
+                    % (label, hdr.strip()))
+    m = re.search(r'<div class="meta">(.*?)</div>', hs, re.S)
+    meta = m.group(1) if m else ""
+    if "→" in meta:
+        errs.append("%s：HTML 页眉把曲尾之后的转调/变拍写成变化链——%s"
+                    % (label, meta))
+    if "[转1=" in ts or re.search(r"\[\d+/\d+\]", ts):
+        errs.append("%s：文本谱正文出现曲尾之后的变拍/转调标记" % label)
+    if "class='meter'" in hs or "class='keychg'" in hs:
+        errs.append("%s：HTML 正文出现曲尾之后的变拍/转调标记" % label)
+    fifth = re.findall(r"<fifths>(-?\d+)</fifths>", xs)
+    beats = re.findall(r"<beats>(\d+)</beats>", xs)
+    if any(v != "0" for v in fifth):
+        errs.append("%s：MusicXML 出现曲尾之后的转调 <fifths> %r" % (label, fifth))
+    if any(v != "4" for v in beats):
+        errs.append("%s：MusicXML 出现曲尾之后的变拍 <beats> %r" % (label, beats))
+    return errs
+
+
 def coverage_errors(st):
     errs = []
     checks = (
@@ -397,6 +423,7 @@ def coverage_errors(st):
         ("内存样本标记", st.get("sample_marks", 0), MIN_SAMPLE_MARKS),
         ("选项路例数", st.get("path_cases", 0), MIN_PATH_CASES),
         ("负向例数", st.get("neg_cases", 0), MIN_NEG),
+        ("尾后例数", st.get("tail_cases", 0), MIN_TAIL_CASES),
     )
     for name, got, want in checks:
         if got < want:
@@ -548,6 +575,17 @@ def audit(exe, only=None):
                     errs.append("样本：HTML 缺第 %d 小节的 %s" % (bar, kind))
                 if not any((bar, kind) in mark_set(r["marks"]) for r in sxr):
                     errs.append("样本：MusicXML 缺第 %d 小节的 %s" % (bar, kind))
+
+        # I 判据：曲尾之后的变拍 / 转调（v1.283.0）
+        tail = os.path.join(td, "tail_marks.mid")
+        open(tail, "wb").write(make_fixture.build_tail_marks())
+        to = run(exe, tail, td)
+        if not to[".txt"]:
+            errs.append("tail_marks.mid：样本没有出谱")
+        else:
+            st["tail_cases"] = 1
+            errs.extend(tail_header_errors("tail_marks.mid", to[".txt"],
+                                           to[".html"], to[".xml"]))
 
     errs.extend(coverage_errors(st))
     return errs, unaligned, st
@@ -718,11 +756,21 @@ def self_test():
     ck(any("<fifths> 序列不同" in e for e in errs), "各 part 的 <fifths> 序列必须相同")
 
     # 覆盖判据
+    good_t = "1=C 大调    4/4    ♩=120    声部：Melody\n"
+    good_h = "<div class=\"meta\">1=C 大调 ｜ 4/4 ｜ ♩=120</div>\n"
+    good_x = "<fifths>0</fifths><beats>4</beats>\n"
+    ck(tail_header_errors("t", good_t, good_h, good_x) == [],
+       "曲尾之后没有标记时不许报")
+    ck(tail_header_errors("t",
+                          "1=C 大调 → 1=G(第2小节)    4/4    ♩=120\n",
+                          good_h, good_x) != [],
+       "页眉写曲尾之后的转调必须报")
     full = Counter(audited=MIN_PIECES, pieces=MIN_MARK_PIECES,
                    mod_pieces=MIN_MOD_PIECES,
                    meter_pieces=MIN_METER_PIECES, marks=MIN_MARKS,
                    rows_checked=MIN_ROWS, sample_marks=MIN_SAMPLE_MARKS,
-                   path_cases=MIN_PATH_CASES, neg_cases=MIN_NEG)
+                   path_cases=MIN_PATH_CASES, neg_cases=MIN_NEG,
+                   tail_cases=MIN_TAIL_CASES)
     ck(not coverage_errors(full), "覆盖达标时无错")
     empty = Counter(audited=MIN_PIECES - 1)
     ck(any("核过份数" in e for e in coverage_errors(empty)),

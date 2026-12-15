@@ -73,6 +73,7 @@ MIN_MARKS = 10        # 方向记号总数下界，实测 12
 MIN_BARS = 6          # 含楔形的小节数下界（两路合计），实测见通过行
 MIN_NEG = 2           # --no-dynamics 负向例数
 MIN_PATH_CASES = 12   # 三路合计带楔形样例数下界（三路各 7 = 21）
+MIN_TAIL_CASES = 1    # 曲尾之后的 CC11 楔形样本（v1.283.0）
 
 PATHS = (("--pickup", "1"), ("--transpose", "+2"), ("--track", "1"))
 
@@ -201,7 +202,8 @@ def coverage_errors(st):
     out = []
     for key, lo in (("pieces", MIN_PIECES), ("wedge_pieces", MIN_WEDGE_PIECES),
                     ("marks", MIN_MARKS), ("bars", MIN_BARS),
-                    ("neg_cases", MIN_NEG), ("path_cases", MIN_PATH_CASES)):
+                    ("neg_cases", MIN_NEG), ("path_cases", MIN_PATH_CASES),
+                    ("tail_cases", MIN_TAIL_CASES)):
         if st.get(key, 0) < lo:
             out.append("%s 只核到 %d，少于下限 %d（判据在空转）"
                        % (key, st.get(key, 0), lo))
@@ -230,7 +232,7 @@ def audit(exe, only=None):
         return 2
     errs = []
     st = {"pieces": 0, "wedge_pieces": 0, "marks": 0, "bars": 0,
-          "neg_cases": 0, "path_cases": 0, "rejected": []}
+          "neg_cases": 0, "path_cases": 0, "tail_cases": 0, "rejected": []}
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
         files = [os.path.join(FIX, only)]
@@ -297,6 +299,30 @@ def audit(exe, only=None):
                 tag = "%s [%s %s]" % (os.path.basename(mid), opt[0], opt[1])
                 errs.extend(dir_errors(tag, td_dirs, xd, hd))
 
+        # G：曲尾之后的 CC11 楔形不进声明（v1.283.0）。只有第 1 小节有音，
+        # CC11 渐强三连点全在 tick 1920 之后：三端谱面一个楔形都没有，旧版
+        # 页眉却写「力度 3 · 渐强 1」。
+        sys.path.insert(0, FIX)
+        import make_fixture
+        tail = os.path.join(td, "tail_marks.mid")
+        with open(tail, "wb") as f:
+            f.write(make_fixture.build_tail_marks())
+        r, p, h, x = run(exe, tail, td)
+        if r.returncode != 0:
+            errs.append("tail_marks.mid：退出码 %d（样本必须能出谱）"
+                        % r.returncode)
+        else:
+            st["tail_cases"] = 1
+            ts, xs, hs = read(p), read(x), read(h)
+            _, td_dirs, decl = text_wedges(ts)
+            _, xd = xml_wedges(xs)
+            hd = html_wedges(hs)
+            tag = "tail_marks.mid"
+            errs.extend(dir_errors(tag, td_dirs, xd, hd))
+            errs.extend(declare_errors(tag, decl, td_dirs))
+            if decl != (None, None):
+                errs.append("%s：页眉仍声明曲尾之后的楔形 %r" % (tag, decl))
+
     if only:
         print("--fixture 单份模式：只核这一份，覆盖面下限不参与（CI 走全量）")
     else:
@@ -307,8 +333,9 @@ def audit(exe, only=None):
     print("按设计不出谱（rc≠0，不是缺陷）：%d 份%s"
           % (len(st["rejected"]),
              "".join(" %s(rc=%d)" % r for r in st["rejected"])))
-    print("负向 --no-dynamics：%d 例三端清零；选项路：%d 例三端仍同批"
-          % (st["neg_cases"], st["path_cases"]))
+    print("负向 --no-dynamics：%d 例三端清零；选项路：%d 例三端仍同批；"
+          "尾后样本：%d 例" % (st["neg_cases"], st["path_cases"],
+                              st["tail_cases"]))
     if errs:
         for e in errs:
             print("  [FAIL] " + e)
@@ -388,11 +415,13 @@ def self_test():
        "有楔形却没声明必须报")
     ck(declare_errors("t", (None, None), {}) == [],
        "双空不算缺陷（#30）")
+    ck(declare_errors("t", (1, None), {}) != [],
+       "尾后楔形被页眉声明成 1、实印 0 必须报")
 
     # D：覆盖不足要报未核。
     full = {"pieces": MIN_PIECES, "wedge_pieces": MIN_WEDGE_PIECES,
             "marks": MIN_MARKS, "bars": MIN_BARS, "neg_cases": MIN_NEG,
-            "path_cases": MIN_PATH_CASES}
+            "path_cases": MIN_PATH_CASES, "tail_cases": MIN_TAIL_CASES}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in full:
         broke = dict(full)

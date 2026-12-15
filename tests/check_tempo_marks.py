@@ -36,6 +36,10 @@
     「抖动取末值」分支，只剩最后那个 140——中间两档整条消失，页眉 / HTML /
     XML 三端**一致地错**（A~D 全都看不出来），这里另用「四档必须全在」
     的独立期望钉住。
+  E4 **曲尾之后的变速不进摘要**（v1.283.0）：第四份内存样本只有第 1 小节
+    4 个四分音符，tempo 90 落在 tick 1920（第 2 小节线）。三端谱面只画到
+    第 1 小节，页眉链却旧会写 `♩=120 → 90(第2小节)`——独立期望是页眉 /
+    HTML / XML 都只剩曲首 `♩=120` 一条。
   F **选项路**：--transpose / --pickup / --track 各路三端仍同批。
   G **--no-dynamics**：速度不在表情关闭范围内，三端一个不少。
   H **覆盖率下限**：核过份数、带变速份数、同小节多次变速的样本数、负向
@@ -68,6 +72,7 @@ MIN_PATH_CASES = 3            # 三条选项路
 MIN_SAMPLE_MARKS = 3          # 内存样本第 1 小节的记号数
 MIN_EMPTY_MARKS = 1           # 空小节样本第 2 小节必须有的记号数
 MIN_ROUNDTRIP_MARKS = 4       # 相邻两拍各变一次速样本第 1 小节必须四档全在
+MIN_TAIL_MARKS = 1            # 尾后样本页眉/HTML/XML 都只剩曲首这一条
 
 
 PATHS = (("--transpose", "+2"), ("--pickup", "1"), ("--track", "2"))
@@ -342,6 +347,23 @@ def roundtrip_errors(label, tc, hc, xc):
     return errs
 
 
+def tail_errors(label, tc, hc, xc):
+    """E4：曲尾（末小节线）之后的变速没有谱行承载，不许出现在摘要里。"""
+    want_t = [(("step", 120), None)]
+    want_b = [(("step", 120), 1)]
+    errs = []
+    if tc != want_t:
+        errs.append("%s：页眉链应只有曲首 ♩=120，实际 %r（曲尾之后的变速"
+                    "被页眉摘要成第 2 小节）" % (label, tc))
+    if hc != want_b:
+        errs.append("%s：HTML 应只有第 1 小节一条 ♩=120，实际 %r"
+                    % (label, hc))
+    if xc != want_b:
+        errs.append("%s：XML 应只有 measure 1 一条速度块，实际 %r"
+                    % (label, xc))
+    return errs
+
+
 def coverage_errors(st):
     """H：覆盖不足 = 未核，不许冒充通过。"""
     out = []
@@ -350,7 +372,8 @@ def coverage_errors(st):
                     ("neg_cases", MIN_NEG), ("path_cases", MIN_PATH_CASES),
                     ("sample_marks", MIN_SAMPLE_MARKS),
                     ("empty_marks", MIN_EMPTY_MARKS),
-                    ("roundtrip_marks", MIN_ROUNDTRIP_MARKS)):
+                    ("roundtrip_marks", MIN_ROUNDTRIP_MARKS),
+                    ("tail_marks", MIN_TAIL_MARKS)):
         if st.get(key, 0) < lo:
             out.append("%s 只核到 %d，少于下限 %d（判据在空转）"
                        % (key, st.get(key, 0), lo))
@@ -380,7 +403,7 @@ def audit(exe, only=None):
     errs = []
     st = {"pieces": 0, "tempo_pieces": 0, "multi_pieces": 0, "marks": 0,
           "neg_cases": 0, "path_cases": 0, "sample_marks": 0,
-          "empty_marks": 0, "roundtrip_marks": 0}
+          "empty_marks": 0, "roundtrip_marks": 0, "tail_marks": 0}
 
     files = sorted(glob.glob(os.path.join(FIX, "*.mid")))
     if only:
@@ -437,6 +460,23 @@ def audit(exe, only=None):
             xc = xml_marks(xs)
             st["roundtrip_marks"] = len([k for k, b in hc if b == 1])
             errs.extend(roundtrip_errors("bar_tempo_roundtrip.mid", tc, hc, xc))
+
+        # ---- 内存样本：曲尾之后的变速（v1.283.0） ----
+        tail_sample = os.path.join(td, "tail_marks.mid")
+        with open(tail_sample, "wb") as f:
+            f.write(make_fixture.build_tail_marks())
+        r, p, h, x = run(exe, tail_sample, td)
+        if r.returncode != 0:
+            errs.append("tail_marks.mid：退出码 %d（样本必须能出谱）"
+                        % r.returncode)
+        else:
+            ts, hs, xs = read(p), read(h), read(x)
+            hdr = next((l for l in ts.split("\n") if "♩=" in l), "")
+            tc = chain_marks(speed_chain(hdr))
+            hc = html_marks(hs)
+            xc = xml_marks(xs)
+            st["tail_marks"] = len(hc)
+            errs.extend(tail_errors("tail_marks.mid", tc, hc, xc))
 
         # ---- 逐份素材 ----
         for mid in files:
@@ -495,10 +535,12 @@ def audit(exe, only=None):
 
     errs.extend(coverage_errors(st))
     print("速度记号三端对账：核过 %d 份 / 带变速 %d 份 / 同小节多次 %d 份 / "
-          "标记 %d 条 / 样本 %d 条 / 空小节 %d 条 / 相邻拍 %d 条 / 负向 %d / 路径 %d"
+          "标记 %d 条 / 样本 %d 条 / 空小节 %d 条 / 相邻拍 %d 条 / 尾后 %d 条 / "
+          "负向 %d / 路径 %d"
           % (st["pieces"], st["tempo_pieces"], st["multi_pieces"],
              st["marks"], st["sample_marks"], st["empty_marks"],
-             st["roundtrip_marks"], st["neg_cases"], st["path_cases"]))
+             st["roundtrip_marks"], st["tail_marks"], st["neg_cases"],
+             st["path_cases"]))
     if errs:
         for e in errs:
             print("  [FAIL]", e)
@@ -609,6 +651,14 @@ def self_test():
     ck(empty_bar_errors("t", etc, ehc, exc) == [], "空小节三端齐全不许报")
     ck(empty_bar_errors("t", etc, ehc[:1], exc) != [], "HTML 空小节丢一条必须报")
 
+    tail_tc = [((("step", 120)), None)]
+    tail_want = [(("step", 120), 1)]
+    ck(tail_errors("t", tail_tc, tail_want, tail_want) == [],
+       "尾后样本只剩曲首一条不许报")
+    ck(tail_errors("t", tail_tc + [("step", 90), 2],
+                   tail_want, tail_want) != [],
+       "尾后变速写进摘要必须报")
+
     if FIX not in sys.path:
         sys.path.insert(0, FIX)
     import make_fixture as _mf
@@ -621,7 +671,8 @@ def self_test():
             "multi_pieces": MIN_MULTI_BAR, "marks": MIN_MARKS,
             "neg_cases": MIN_NEG, "path_cases": MIN_PATH_CASES,
             "sample_marks": MIN_SAMPLE_MARKS, "empty_marks": MIN_EMPTY_MARKS,
-            "roundtrip_marks": MIN_ROUNDTRIP_MARKS}
+            "roundtrip_marks": MIN_ROUNDTRIP_MARKS,
+            "tail_marks": MIN_TAIL_MARKS}
     ck(coverage_errors(full) == [], "齐备时不许报未核")
     for key in full:
         broke = dict(full)

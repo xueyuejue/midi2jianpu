@@ -897,13 +897,20 @@ int main(int argc, char** argv) {
               + " 个音符 (division=" + std::to_string(data.division)
               + ", 拍号=" + meter + ") (" + keySource + ")\n\n";
     std::cout << header << jianpu;
-    const auto meterChanges = m2j::meterChangesOf(data);
-    if (!meterChanges.empty())
-        std::cout << "\n拍号变化 " << meterChanges.size()
+    // 诊断计数与页眉摘要同一口径：末小节之后的变拍 / 转调没有谱行承载，
+    // 不计入「拍号变化 N 处 / 转调 N 处」（v1.283.0）。
+    const long diagSpanEnd = m2j::notatedSpanEnd(data, m2j::barGridOf(data));
+    size_t meterCount = 0;
+    for (const auto& c : m2j::meterChangesOf(data))
+        if (c.tick < diagSpanEnd) meterCount++;
+    if (meterCount > 0)
+        std::cout << "\n拍号变化 " << meterCount
                   << " 处，小节线已按各段拍号分别划分\n";
-    const auto keyChanges = m2j::keyChangesOf(data);
-    if (!keyChanges.empty())
-        std::cout << "\n转调 " << keyChanges.size()
+    size_t keyCount = 0;
+    for (const auto& c : m2j::keyChangesOf(data))
+        if (c.tick < diagSpanEnd) keyCount++;
+    if (keyCount > 0)
+        std::cout << "\n转调 " << keyCount
                   << " 处，唱名已按各段调号分别换算（--no-key-changes 可忽略）\n";
 
     if (!txtOut.empty()) {

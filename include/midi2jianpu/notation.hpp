@@ -772,6 +772,11 @@ struct BarGrid {
 
 BarGrid barGridOf(const MidiData& data);
 
+// 谱面真正画到的最后位置（最后一个音所在小节的右端）。落在 >= 该 tick 的
+// 速度 / 转调 / 变拍 / 段落 / 力度记号不属于任何一条谱行，摘要与声明不计入
+// （v1.283.0）；没有音符时返回 LONG_MAX（没有末小节可裁）。
+long notatedSpanEnd(const MidiData& data, const BarGrid& grid);
+
 // 检测三连音: 返回每个音符是否属于三连音组
 //
 // grid 非空时要求一组三音落在**同一小节**内（v1.240.0）：`3(...)` 的记账是
