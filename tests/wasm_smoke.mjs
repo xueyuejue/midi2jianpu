@@ -5985,6 +5985,105 @@ check(!t142.includes('3(7 )'),
     (html145e.match(/歌词：[^｜<]*/) || [''])[0]);
 }
 
+// ---- 146. v1.287.0 弱起改末小节：提示计数必须与同页谱面同源 ----
+// 提示栏的转调 / 变速 / 表情计数都裁到 notatedSpanEnd（最后一个音所在
+// 小节的右端）。弱起选项会改 BarGrid：同一份「1 拍弱起 + 1 整小节」的
+// 5 音曲子，自动判 1 拍时末小节在 tick 2400，尾后 tick 3000 的转调 / 变速 /
+// 段落名都该裁掉；选「无弱起」后末小节延到 3840，三样都进页眉与谱面。
+// 旧导出直接数原始数据，不应用 g_pickupBeats：页眉已印出变化链，提示栏
+// 三个计数却都报 0（同一页两套结论）。
+{
+  function vlq146(n) {
+    const out = [n & 0x7F];
+    n >>= 7;
+    while (n) { out.unshift((n & 0x7F) | 0x80); n >>= 7; }
+    return out;
+  }
+  function smf146() {
+    const evs = [];
+    let seq = 0;
+    const add = (tick, bytes) => evs.push([tick, seq++, bytes]);
+    add(0, [0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08]);
+    add(0, [0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
+    add(0, [0xFF, 0x59, 0x02, 0x00, 0x00]);
+    [0, 480, 960, 1440, 1920].forEach((t, i) => {
+      add(t, [0x90, 60 + i * 2, 80]);
+      add(t + 480, [0x80, 60 + i * 2, 0]);
+    });
+    add(3000, [0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40]);
+    add(3000, [0xFF, 0x59, 0x02, 0x01, 0x00]);
+    add(3000, [0xFF, 0x06, 0x04, 0x54, 0x61, 0x69, 0x6C]);
+    add(3100, [0xFF, 0x2F, 0x00]);
+    evs.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+    const trk = [];
+    let last = 0;
+    for (const [tick, , data] of evs) {
+      trk.push(...vlq146(tick - last), ...data);
+      last = tick;
+    }
+    const smf = [];
+    smf.push(0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0);
+    smf.push(0x4D, 0x54, 0x72, 0x6B,
+      (trk.length >>> 24) & 255, (trk.length >>> 16) & 255,
+      (trk.length >>> 8) & 255, trk.length & 255);
+    smf.push(...trk);
+    return new Uint8Array(smf);
+  }
+  const pk146 = smf146();
+  mod._midi2jianpu_set_track(-1);
+  mod._midi2jianpu_set_transpose(0);
+  mod._midi2jianpu_set_quantize(1);
+  mod._midi2jianpu_set_use_dynamics(1);
+  mod._midi2jianpu_set_key_changes(1);
+  mod._midi2jianpu_set_pickup(-1);
+  const html146 = (pickup) => {
+    mod._midi2jianpu_set_pickup(pickup);
+    const c146 = makeCaller(mod);
+    c146.setMidi(pk146);
+    c146.setLyrics('');
+    c146.setTitle('弱起提示');
+    return c146.call('midi2jianpu_html', -1, 1) || '';
+  };
+  const meta146 = (html) => (html.match(/<div class="meta">(.*?)<\/div>/s) || [])[1] || '';
+  const counts146 = (pickup) => {
+    mod._midi2jianpu_set_pickup(pickup);
+    const p = mod._malloc(pk146.length);
+    mod.HEAPU8.set(pk146, p);
+    const r = {
+      key: mod._midi2jianpu_key_change_count(p, pk146.length),
+      tempo: mod._midi2jianpu_tempo_change_count(p, pk146.length),
+      ramp: mod._midi2jianpu_tempo_ramp_count(p, pk146.length),
+      expr: mod._midi2jianpu_expression_count(p, pk146.length),
+    };
+    mod._free(p);
+    return r;
+  };
+  const mAuto146 = meta146(html146(-1));
+  check(!mAuto146.includes('1=G') && !mAuto146.includes('→ 60') &&
+        !mAuto146.includes('段落 1'),
+    '默认自动弱起 1 拍：尾后转调/变速/段落名都被裁掉', mAuto146);
+  const cAuto146 = counts146(-1);
+  check(cAuto146.key === 0 && cAuto146.tempo === 0 && cAuto146.expr === 0,
+    '自动弱起下三个提示计数都是 0（与页眉一致）', JSON.stringify(cAuto146));
+  const mNo146 = meta146(html146(0));
+  check(mNo146.includes('1=C 大调 → 1=G(第2小节)') &&
+        mNo146.includes('♩=120 → 60(第2小节)') && mNo146.includes('段落 1'),
+    '无弱起：末小节延到 3840，三条尾后记号都进页眉', mNo146);
+  const cNo146 = counts146(0);
+  check(cNo146.key === 1, '无弱起 key_change_count 报 1 处转调', String(cNo146.key));
+  check(cNo146.tempo === 1, '无弱起 tempo_change_count 报 1 处变速', String(cNo146.tempo));
+  check(cNo146.ramp === 0, '无弱起阶跃变速不是渐慢，tempo_ramp_count 仍 0', String(cNo146.ramp));
+  check(cNo146.expr === 1, '无弱起 expression_count 报 1 处表情（段落）', String(cNo146.expr));
+  mod._midi2jianpu_set_key_changes(0);
+  const mOff146 = meta146(html146(0));
+  const cOff146 = counts146(0);
+  check(!mOff146.includes('1=G') && cOff146.key === 1,
+    '关掉转调开关：页眉不印转调，但 key_change_count 仍报 1 让提示栏说「已忽略」',
+    cOff146.key + ' | ' + mOff146);
+  mod._midi2jianpu_set_key_changes(1);
+  mod._midi2jianpu_set_pickup(-1);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

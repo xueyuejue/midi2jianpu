@@ -52,6 +52,9 @@ RULES = [
     # v1.187 起 lyric_info 跟着量化走，量化开关也成了「会改提示」的开关：
     # 只 convert() 不刷提示，谱面 6 字而提示仍说挂上 5 字（v1.189.0）。
     ("quantBox.onchange", "_midi2jianpu_set_quantize", "时值量化开关"),
+    # v1.287.0：弱起改变小节网格与 notatedSpanEnd，转调 / 变速 / 表情的
+    # 提示计数都按它裁切——光重渲染不推状态，提示栏会按旧末小节报数。
+    ("$('pickup').onchange", "_midi2jianpu_set_pickup", "弱起下拉"),
 ]
 
 # 改了歌词文本、必须刷提示的入口。清空按钮曾只 convert()（v1.174.0 修）。
@@ -437,13 +440,19 @@ def self_test():
     expect("转换失败没收尾被报出（会拿到错误内容）",
            len(got) == 1 and "错误内容" in got[0], "%s" % got)
 
-    # 弱起下拉漏绑：应单独报一条，且点出「分叉」。
+    # 弱起下拉只刷提示 / 不重渲染：RULES 顺序通过，RENDER 判据应单独报一条并
+    # 点出「分叉」（v1.287.0 起弱起也进 RULES，不再是裸 convert() 块）。
     pickup_block = ("  $('pickup').onchange = function () {\n"
-                    "    if (midiBytes) convert();\n"
+                    "    wasmMod._midi2jianpu_set_pickup(1);\n"
+                    "    if (midiBytes) { updateFileHints(); convert(); }\n"
                     "  };\n")
     assert pickup_block in good
-    got = check(good.replace(pickup_block, ""))
-    expect("弱起下拉漏绑被报出（谱面与产物分叉）",
+    got = check(good.replace(pickup_block,
+                             "  $('pickup').onchange = function () {\n"
+                             "    wasmMod._midi2jianpu_set_pickup(1);\n"
+                             "    if (midiBytes) updateFileHints();\n"
+                             "  };\n"))
+    expect("弱起下拉改了却不重渲染被报出（谱面与产物分叉）",
            len(got) == 1 and "分叉" in got[0], "%s" % got)
 
     # 状态行回到整段 HTML 抓调号：应单独报一条，且点出「标题」。

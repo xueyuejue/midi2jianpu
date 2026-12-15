@@ -229,6 +229,14 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
     var hints = [];
     // 文件提示也要按当前选中轨解析，否则切换段落后统计还是上一条轨的
     if (wasmMod._midi2jianpu_set_track) wasmMod._midi2jianpu_set_track(currentTrack());
+    // 弱起同样决定小节网格与谱面画到的末小节（notatedSpanEnd）：转调 /
+    // 变速 / 表情的提示计数都裁到这个位置，不同弱起会改变尾后记号算不算。
+    // 每次刷新提示前都按当前下拉推一次，与 track 同理——首次加载或事件
+    // 顺序不同时也不会让计数读到上一条弱起（v1.287.0）。
+    if (wasmMod._midi2jianpu_set_pickup) {
+      var pk0 = parseFloat($('pickup').value);
+      wasmMod._midi2jianpu_set_pickup(isNaN(pk0) ? -1 : pk0);
+    }
     var p = wasmMod._malloc(midiBytes.length);
     wasmMod.HEAPU8.set(midiBytes, p);
     if (wasmMod._midi2jianpu_midi_lyric_info) {
@@ -638,8 +646,15 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
   // 而「复制简谱」「下载 MusicXML」走 callWasm 时会重读下拉框拿到新值——
   // 同一页面看到与拿到的是两份谱。越界退回自动的说明也只在 convert() 里
   // 写进状态行，不重渲染就永远看不到。
+  // v1.287.0：弱起还改变 notatedSpanEnd，转调 / 变速 / 表情的提示计数都
+  // 按它裁切——必须先把新值推到 wasm 再刷提示，否则提示栏仍按旧末小节数，
+  // 与刚重渲染的页眉矛盾。
   $('pickup').onchange = function () {
-    if (midiBytes && wasmReady) convert();
+    if (wasmMod && wasmMod._midi2jianpu_set_pickup) {
+      var pk = parseFloat($('pickup').value);
+      wasmMod._midi2jianpu_set_pickup(isNaN(pk) ? -1 : pk);
+    }
+    if (midiBytes && wasmReady) { updateFileHints(); convert(); }
   };
   $('lyricsBtn').onclick = function () { $('lyricsFile').click(); };
 

@@ -818,18 +818,31 @@ int midi2jianpu_pentatonic_info(const uint8_t* midiData, int size) {
 // 网页提示「检测到 N 处转调」的计数：与页眉转调链 / 实印「转 1=X」同一份
 // 结果（keyModulationCount：裁掉末小节之后、吸附小节线、同小节合并且去
 // no-op）。旧版直接数 keyChangesOf() 原始事件：同小节 C→G→C 吸附后实印 0
-// 处却报 2 处，末小节之后的转调也照报（v1.284.0）。只读文件，解析失败 0。
+// 处却报 2 处，末小节之后的转调也照报（v1.284.0）。
+//
+// v1.287.0：计数还必须吃与同页谱面相同的渲染管线。页眉 / 三端画到哪个小节
+// 由 notatedSpanEnd 按 BarGrid 算，而弱起（g_pickupBeats）会改小节网格、
+// 量化会改末音 tick——两者都能把末小节线之后的转调裁进来或裁出去。旧版
+// 直接数原始数据：网页选「无弱起」时谱面页眉印出「1=C → 1=G(第2小节)」、
+// 提示栏却说「0 处转调」，同一页面两套结论。转调开关关掉时提示仍要说
+// 「检测到 N 处转调，已忽略…」，所以计数前把 applyKeyChanges 放回 true：
+// 数的是「若开着会印几处」，不是「此刻印了几处」。
 int midi2jianpu_key_change_count(const uint8_t* midiData, int size) {
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
+    applyRenderPipelineQuiet(data);
+    if (!data.applyKeyChanges) data.applyKeyChanges = true;
     return (int)m2j::keyModulationCount(data);
 }
 
 // 实质变速点数。网页贴了 LRC 时提示「已按 tempo map 分段对齐」，否则
 // 用户看不出「后半段歌词为什么没跑偏」是刻意做的还是碰巧。
+// v1.287.0：同 key_change_count，先过渲染管线（弱起 / 量化决定末小节
+// notatedSpanEnd 裁到哪，计数必须与页眉速度链和同页谱面同一份数据）。
 int midi2jianpu_tempo_change_count(const uint8_t* midiData, int size) {
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
+    applyRenderPipelineQuiet(data);
     return m2j::tempoChangeCount(data);
 }
 
@@ -839,9 +852,13 @@ int midi2jianpu_tempo_change_count(const uint8_t* midiData, int size) {
 // 谱面上却只标一个「rit. 120→60」。不说明的话用户会以为漏了速度数据。
 // 与 tempoChangeCount 同一把尺子裁到谱面真正画到的位置（v1.284.0）：末小节
 // 之后那段渐慢没有谱行承载，不能报进「其中 N 处渐快渐慢」。
+// v1.287.0：与 tempo_change_count 同一条渲染管线，弱起 / 量化把末小节
+// 裁到哪里，这里就数到哪里（否则页眉已经裁掉的尾后 rit. 仍会被算进
+// 「其中 N 处渐快渐慢」）。
 int midi2jianpu_tempo_ramp_count(const uint8_t* midiData, int size) {
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
+    applyRenderPipelineQuiet(data);
     return m2j::tempoRampCount(data);
 }
 
@@ -868,11 +885,16 @@ void midi2jianpu_set_soft_pedal_scale(double scale) {
 }
 
 // 文件里实际检出的演奏表情记号总数，供网页提示「检测到 N 处表情」。
-// 只是读文件，不渲染；关掉开关时返回 0，网页就不必再自己判断复选框状态。
+// 关掉开关时返回 0，网页就不必再自己判断复选框状态。
+// v1.287.0：与同页页眉 expr.summary() / 谱面实印同一份数据——先过渲染
+// 管线（弱起 / 量化决定末小节裁切与倚音 / 断奏判定的音头间隔）。旧版
+// 数的是未量化、未裁切（未应用弱起）的原始数据：网页选「无弱起」时
+// 页眉已经印出「段落 1」、提示栏却说「0 处演奏表情」。
 int midi2jianpu_expression_count(const uint8_t* midiData, int size) {
     if (!g_useDynamics) return 0;
     m2j::MidiData data;
     if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) return 0;
+    applyRenderPipelineQuiet(data);
     return m2j::ExpressionMap(data).totalCount();
 }
 
