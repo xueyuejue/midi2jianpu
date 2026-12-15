@@ -6364,6 +6364,74 @@ check(!t142.includes('3(7 )'),
     '外部歌词在场时不再给内置歌词的选段建议（v1.192 口径不变）', fmtExt);
 }
 
+// ---- 150. v1.291.0 format 2 多歌词轨时提示标点叠成「，；」 ----
+// v1.290.0 给自动模式补「这些词在另一段」时，在 droppedLyricNote() 已以
+// 「，另 N 轨…」结尾之后又加了一个「，」，拼出「，；」。原 track_fmt2.mid
+// 只有一条歌词轨，碰不到这半条支路；这里在它后面接第三MTrk（轨 2 自带 1
+// 个歌词音节），让「忽略别轨」与「选段建议」同时出现在同一句提示里。
+{
+  const base150 = readFixture('track_fmt2.mid');
+  const trk150 = [
+    0x4D, 0x54, 0x72, 0x6B, 0, 0, 0, 20,
+    0x00, 0xFF, 0x05, 0x03, 0xE4, 0xB8, 0x99,
+    0x00, 0x90, 0x3C, 0x64,
+    0x83, 0x60, 0x80, 0x3C, 0x00,
+    0x00, 0xFF, 0x2F, 0x00,
+  ];
+  const fmt150 = new Uint8Array(base150.length + trk150.length);
+  fmt150.set(base150);
+  fmt150.set(trk150, base150.length);
+  fmt150[10] = 0;
+  fmt150[11] = 3;
+  const setup150 = (track) => {
+    mod._midi2jianpu_set_track(track);
+    mod._midi2jianpu_set_transpose(0);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_use_midi_lyrics(1);
+    mod._midi2jianpu_set_use_pentatonic(1);
+    mod._midi2jianpu_set_use_dynamics(1);
+    mod._midi2jianpu_set_pickup(-1);
+    mod._midi2jianpu_set_gong(-1, 99);
+    mod._midi2jianpu_set_key_spelling(99);
+    mod._midi2jianpu_set_lyrics('');
+  };
+  const hint150 = (bytes, track, ext) => {
+    setup150(track);
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const ptr = mod._midi2jianpu_midi_lyric_info(p, bytes.length, ext || 0);
+    const s = ptr ? mod.UTF8ToString(ptr) : '';
+    mod._free(p);
+    return s;
+  };
+
+  const auto150 = hint150(fmt150, -1);
+  check(auto150.includes('8 个歌词音节（轨 1）') &&
+        auto150.includes('另 1 轨的 1 个音节已忽略') &&
+        !auto150.includes('，；'),
+    'format 2 两条歌词轨：忽略说明与选段建议不拼出「，；」', auto150);
+  check(auto150.includes('已忽略；这些词在另一段，选到轨 1') === true,
+    '忽略说明后用单个「；」接选段建议', auto150);
+  const track0150 = hint150(fmt150, 0);
+  check(track0150.includes('选到轨 1') && !track0150.includes('「自动」'),
+    '第三段也有词时，选第一段仍指到正确的那一段', track0150);
+  const track1150 = hint150(fmt150, 1);
+  check(track1150.includes('轨 1 自带 8 个歌词音节') &&
+        track1150.includes('挂上 4 字'),
+    '选到词最多的那一段：挂上数照旧报 4 字', track1150);
+  const track2150 = hint150(fmt150, 2);
+  check(track2150.includes('轨 2 自带 1 个歌词音节') &&
+        track2150.includes('另 1 轨的 8 个音节不参与'),
+    '第三MTrk 真被解析成一条独立歌词轨', track2150);
+  const two150 = hint150(readFixture('twolyrics.mid'), -1);
+  check(two150.includes('另 1 轨的 10 个音节已忽略') &&
+        !two150.includes('这些词在另一段'),
+    '普通双歌词轨文件不误报 format 2 的选段建议', two150);
+  const ext150 = hint150(fmt150, -1, 1);
+  check(ext150.includes('已让位') && !ext150.includes('这些词在另一段'),
+    '外部歌词在场时多轨样本也不给假建议', ext150);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

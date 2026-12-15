@@ -1774,6 +1774,22 @@ int main() {
         check(f2ext.find("外部歌词优先") != std::string::npos &&
                   f2ext.find("选到轨 1") == std::string::npos,
               "外部歌词在场时不再给内置歌词的选段建议，实际: " + f2ext);
+        // v1.291.0：format 2 的另一条轨也有词时，自动模式的提示先说「另 N 轨
+        // 已忽略」，再接选段建议。v1.290.0 两处标点叠加会拼出「，；」。
+        MidiData df2drop = d4;
+        df2drop.format = 2;
+        df2drop.format2SequenceCount = 3;
+        df2drop.format2UsedTrack = 0;
+        const std::string f2drop = midiLyricHint(df2drop, -1);
+        check(f2drop.find("另 1 轨的 1 个音节已忽略；这些词在另一段，选到轨 1") !=
+                  std::string::npos && f2drop.find("，；") == std::string::npos,
+              "format 2 多轨歌词的提示标点不叠成「，；」，实际: " + f2drop);
+        check(midiLyricHint(df2drop, 0).find("选到轨 1") != std::string::npos &&
+                  midiLyricHint(df2drop, 0).find("「自动」") == std::string::npos,
+              "另一段也有词时，选中没词的第一段仍指到正确段落");
+        check(midiLyricHint(df2drop, -1, true, true).find("这些词在另一段") ==
+                  std::string::npos,
+              "外部歌词已让位时不再给选段建议（多轨样本）");
         // v1.192.0：外部歌词已在用时，内置歌词整体让位。此时再说「选回自动
         // 才会用上」是假建议——自动模式仍优先外部歌词，照做只会换掉旋律轨。
         const std::string extHint = midiLyricHint(d, 2, true, true);

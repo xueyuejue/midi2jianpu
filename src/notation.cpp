@@ -4649,7 +4649,8 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         std::string tail = externalLyricsActive ? yieldNote : droppedLyricNote(data);
         if (!externalLyricsActive && separateSequences &&
             pick.track != data.format2UsedTrack) {
-            if (!tail.empty()) tail += "，";
+            // droppedLyricNote() 已经以「，另 N 轨…」结尾，这里统一用「；」
+            // 接上选段建议；v1.290.0 两套标点叠加会拼出「，；」（v1.291.0）。
             tail += "；这些词在另一段，选到轨 " +
                     std::to_string(pick.track) + " 才会用上";
         }
