@@ -4625,6 +4625,12 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         ? "；" + externalLyricYieldHint(data) : std::string();
 
     const LyricTrackPick pick = pickMidiLyricTrack(data);
+    // v1.290.0：format 2 的每条轨是独立序列，默认 / 自动只转第一段。
+    // 「把轨道选回「自动」才会用上」在普通文件里成立（自动模式仍把别的轨
+    // 歌词当证据选旋律轨）；format 2 下自动也只转第一段，词若在别的段，
+    // 照做一句都印不出来。这里按文件格式分岔，普通文件文案逐字节不变。
+    const bool separateSequences =
+        data.format == 2 && data.format2SequenceCount > 1;
     if (selectedTrack < 0) {
         // 自动（全部轨）：只有一条轨的词会被采用，其余整轨忽略——必须说出来，
         // 否则「自带 10 个音节」看起来像全曲只有 10 个字。外部歌词在场时
@@ -4640,7 +4646,14 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
                 ? *placement : midiLyricPlacement(data, selectedTrack);
             s += placedLyricNote(la);
         }
-        return s + (externalLyricsActive ? yieldNote : droppedLyricNote(data));
+        std::string tail = externalLyricsActive ? yieldNote : droppedLyricNote(data);
+        if (!externalLyricsActive && separateSequences &&
+            pick.track != data.format2UsedTrack) {
+            if (!tail.empty()) tail += "，";
+            tail += "；这些词在另一段，选到轨 " +
+                    std::to_string(pick.track) + " 才会用上";
+        }
+        return s + tail;
     }
 
     int mine = 0;
@@ -4671,10 +4684,14 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
     // 用户会以为这份 MIDI 压根不带词，转而去翻一个根本不存在的 LRC。
     // 但外部歌词在场时也绝不能说「把轨道选回「自动」才会用上」——自动模式
     // 依然优先外部歌词，照做只会把旋律轨换掉，内置歌词还是不会生效（v1.192）。
+    std::string advice = "，把轨道选回「自动」才会用上";
+    if (separateSequences)
+        advice = "，把轨道选到轨 " + std::to_string(pick.track) +
+                 " 才会用上（format 2 各段独立）";
     return "轨 " + std::to_string(selectedTrack) + " 没有歌词；文件的 " +
            std::to_string(pick.syllables) + " 个音节在轨 " +
            std::to_string(pick.track) +
-           (externalLyricsActive ? yieldNote : "，把轨道选回「自动」才会用上");
+           (externalLyricsActive ? yieldNote : advice);
 }
 
 std::string droppedLyricNote(const MidiData& data) {

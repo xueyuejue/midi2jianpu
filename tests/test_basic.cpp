@@ -1756,6 +1756,24 @@ int main() {
               "选中没词的轨时不能说「此文件没有」，实际: " + noLyric);
         check(midiLyricHint(d, 2).find("「自动」") != std::string::npos,
               "选中没词的轨时给出可操作的建议");
+        // v1.290.0：format 2 各轨是独立序列，「选回自动」仍是第一段，
+        // 词在第二段时照做一句都印不出来，必须指到真正有词的那一段。
+        MidiData df2 = d;
+        df2.format = 2;
+        df2.format2SequenceCount = 2;
+        df2.format2UsedTrack = 0;
+        const std::string f2none = midiLyricHint(df2, 0);
+        check(f2none.find("选到轨 1") != std::string::npos &&
+                  f2none.find("「自动」") == std::string::npos,
+              "format 2 选了没词的段时指到有词的那段，不叫用户选回自动，实际: " +
+                  f2none);
+        const std::string f2auto = midiLyricHint(df2, -1);
+        check(f2auto.find("；这些词在另一段，选到轨 1") != std::string::npos,
+              "format 2 自动模式也点明词不在当前段，实际: " + f2auto);
+        const std::string f2ext = midiLyricHint(df2, 0, true, true);
+        check(f2ext.find("外部歌词优先") != std::string::npos &&
+                  f2ext.find("选到轨 1") == std::string::npos,
+              "外部歌词在场时不再给内置歌词的选段建议，实际: " + f2ext);
         // v1.192.0：外部歌词已在用时，内置歌词整体让位。此时再说「选回自动
         // 才会用上」是假建议——自动模式仍优先外部歌词，照做只会换掉旋律轨。
         const std::string extHint = midiLyricHint(d, 2, true, true);

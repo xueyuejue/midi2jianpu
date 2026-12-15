@@ -6293,6 +6293,77 @@ check(!t142.includes('3(7 )'),
     hintDrop + ' | ' + mDrop);
 }
 
+// ---- 149. v1.290.0 format 2 的「选回自动」是假建议 ----
+// track_fmt2.mid 有两段独立序列：轨 0「SongA」无词，轨 1「SongB」有 8 个
+// 内置音节。选轨 0 时提示栏过去说「把轨道选回「自动」才会用上」，但自动
+// 仍只转第一段，谱面一个字都印不出来。普通文件（twolyrics.mid）的自动
+// 模式确实会采用别的轨歌词，老建议必须逐字节保留。
+{
+  const fmt149 = readFixture('track_fmt2.mid');
+  const two149 = readFixture('twolyrics.mid');
+  const setup149 = (track) => {
+    mod._midi2jianpu_set_track(track);
+    mod._midi2jianpu_set_transpose(0);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_use_midi_lyrics(1);
+    mod._midi2jianpu_set_use_pentatonic(1);
+    mod._midi2jianpu_set_use_dynamics(1);
+    mod._midi2jianpu_set_pickup(-1);
+    mod._midi2jianpu_set_gong(-1, 99);
+    mod._midi2jianpu_set_key_spelling(99);
+    mod._midi2jianpu_set_lyrics('');
+  };
+  const hint149 = (bytes, track) => {
+    setup149(track);
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const ptr = mod._midi2jianpu_midi_lyric_info(p, bytes.length, 0);
+    const s = ptr ? mod.UTF8ToString(ptr) : '';
+    mod._free(p);
+    return s;
+  };
+  const words149 = (bytes, track) => {
+    setup149(track);
+    const c = makeCaller(mod);
+    c.setMidi(bytes);
+    c.setLyrics('');
+    c.setTitle('选段对账');
+    const html = c.call('midi2jianpu_html', -1, 1) || '';
+    return [...html.matchAll(/class='lyric'>([^<]*)</g)].map((m) => m[1]).join('');
+  };
+
+  const fmt0 = hint149(fmt149, 0);
+  check(fmt0.includes('8 个音节在轨 1') && fmt0.includes('选到轨 1') &&
+        !fmt0.includes('「自动」'),
+    "format 2 选了没词的段：指到有词的那段，不再建议选回自动", fmt0);
+  const fmtAuto = hint149(fmt149, -1);
+  check(fmtAuto.includes('；这些词在另一段，选到轨 1') &&
+        words149(fmt149, -1) === '',
+    'format 2 自动模式也点明词不在当前段（谱面确实 0 字）', fmtAuto);
+  const fmt1 = hint149(fmt149, 1);
+  check(fmt1.includes('轨 1 自带 8 个歌词音节') &&
+        fmt1.includes('挂上 4 字') && words149(fmt149, 1) === '乙乙乙乙',
+    '选到有词的第二段：提示挂上数与谱面 4 字一致',
+    fmt1 + ' | ' + words149(fmt149, 1));
+  const fmt2 = hint149(fmt149, 2);
+  check(fmt2.includes('选到轨 1') && !fmt2.includes('「自动」'),
+    '越界轨也不把第二段的词说成不存在或改口自动', fmt2);
+  const two0 = hint149(two149, 0);
+  check(two0.includes('10 个音节在轨 1') && two0.includes('「自动」') &&
+        !two0.includes('另一段') && words149(two149, 0) === '' &&
+        words149(two149, -1) !== '',
+    '普通文件保留「选回自动」：自动模式真的会用上别的轨歌词', two0);
+  setup149(0);
+  const pf = mod._malloc(fmt149.length);
+  mod.HEAPU8.set(fmt149, pf);
+  const extPtr = mod._midi2jianpu_midi_lyric_info(pf, fmt149.length, 1);
+  const fmtExt = extPtr ? mod.UTF8ToString(extPtr) : '';
+  mod._free(pf);
+  setup149(-1);
+  check(fmtExt.includes('已让位') && !fmtExt.includes('选到轨 1'),
+    '外部歌词在场时不再给内置歌词的选段建议（v1.192 口径不变）', fmtExt);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);
