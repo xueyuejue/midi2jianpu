@@ -4606,7 +4606,8 @@ static std::string placedLyricNote(const LyricAssignment& la) {
 std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics, bool externalLyricsActive,
                           const LyricAssignment* placement,
-                          int ignoredLyricEvents) {
+                          int ignoredLyricEvents,
+                          bool builtinLyricsInScope) {
     // 关掉内置歌词后必须改口：这开关在解析层把 midiLyrics 清空了，谱面已经
     // 没词。若提示里还说「自带 N 个音节」「把轨道选回自动才会用上」，用户
     // 会按提示去翻轨道，却发现怎么选都没有词——CLI --no-midi-lyrics 早就
@@ -4632,8 +4633,12 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
     // 外部歌词已经在用时，内置歌词一律不参与——不管它落在哪条轨。
     // 追加的这句话与 CLI「外部歌词优先，MIDI 内置歌词已让位」逐字相同，
     // 放在内置歌词那条提示里，用户不必把两条提示拼起来猜谁生效。
-    const std::string yieldNote = externalLyricsActive
-        ? "；" + externalLyricYieldHint(data) : std::string();
+    // v1.293.0：只问当前渲染口径里有没有词。data 是全曲解析，format 2
+    // 默认段或所选轨本身没词时，别处的词根本没被这次渲染读到，CLI 的
+    // externalLyricYieldHint(data) 也返回空串；网页不能凭空说「已让位」。
+    const std::string yieldNote =
+        (externalLyricsActive && builtinLyricsInScope)
+            ? "；" + externalLyricYieldHint(data) : std::string();
 
     const LyricTrackPick pick = pickMidiLyricTrack(data);
     // v1.290.0：format 2 的每条轨是独立序列，默认 / 自动只转第一段。

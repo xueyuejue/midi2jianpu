@@ -1818,6 +1818,21 @@ int main() {
                   "轨 1 自带 5 个歌词音节；外部歌词优先，MIDI 内置歌词已让位") !=
                   std::string::npos,
               "选中自带词的轨同样说明让位，实际: " + midiLyricHint(d, 1, true, true));
+        // v1.293.0：让位只在当前渲染口径真有内置歌词被顶掉时才说。data 是
+        // 全曲解析，format 2 默认段 / 所选轨没词时，别处的词与本次渲染无关。
+        const std::string extNoScopeF2 =
+            midiLyricHint(df2, 0, true, true, nullptr, -1, false);
+        check(extNoScopeF2.find("已让位") == std::string::npos &&
+                  extNoScopeF2.find("选到轨 1") == std::string::npos,
+              "format 2 当前段没词时不谎报让位、也不给假建议，实际: " +
+                  extNoScopeF2);
+        const std::string extNoScopeTrack =
+            midiLyricHint(d, 2, true, true, nullptr, -1, false);
+        check(extNoScopeTrack.find("已让位") == std::string::npos &&
+                  extNoScopeTrack.find("「自动」") == std::string::npos &&
+                  extNoScopeTrack.find("5 个音节在轨 1") != std::string::npos,
+              "所选轨没词时只说词在哪，不说已让位/选回自动，实际: " +
+                  extNoScopeTrack);
 
         // v1.285.0：内置歌词只有「自带 N 个音节」而谱面印的字更少时，页眉与
         // 网页提示栏都要说出「挂上几字、几字没挂上」，且与 CLI 警告同源。

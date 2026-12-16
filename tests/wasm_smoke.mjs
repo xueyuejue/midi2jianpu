@@ -4585,9 +4585,11 @@ if (existsSync(twoLyrics76)) {
       mod._midi2jianpu_midi_lyric_info(p, midi.length, ext)) || '';
   };
   const ext2 = hint(2, 1);
+  // v1.293.0：轨 2 本身没有内置歌词，这次渲染根本没有词被外部歌词顶掉，
+  // 不能再凭全曲别处的 5 个音节说「已让位」；只保留「词在轨 1」的定位。
   check(ext2.includes('轨 2 没有歌词') && ext2.includes('5 个音节在轨 1') &&
-        ext2.includes(phrase) && !ext2.includes('「自动」'),
-    '外部歌词在场时不再建议把轨道选回自动', ext2);
+        !ext2.includes(phrase) && !ext2.includes('「自动」'),
+    '选中无词的轨时既不假建议选回自动，也不谎报已让位', ext2);
   const noExt2 = hint(2, 0);
   check(noExt2.includes('「自动」') && !noExt2.includes('已让位'),
     '没有外部歌词时仍保留可操作建议（旧行为不变）', noExt2);
@@ -6361,8 +6363,9 @@ check(!t142.includes('3(7 )'),
   const fmtExt = extPtr ? mod.UTF8ToString(extPtr) : '';
   mod._free(pf);
   setup149(-1);
-  check(fmtExt.includes('已让位') && !fmtExt.includes('选到轨 1'),
-    '外部歌词在场时不再给内置歌词的选段建议（v1.192 口径不变）', fmtExt);
+  check(!fmtExt.includes('已让位') && !fmtExt.includes('选到轨 1') &&
+        fmtExt.includes('8 个音节在轨 1'),
+    'format 2 默认段没词时不谎报让位，也不给无效选段建议', fmtExt);
 }
 
 // ---- 150. v1.291.0 format 2 多歌词轨时提示标点叠成「，；」 ----
@@ -6429,8 +6432,8 @@ check(!t142.includes('3(7 )'),
         !two150.includes('这些词在另一段'),
     '普通双歌词轨文件不误报 format 2 的选段建议', two150);
   const ext150 = hint150(fmt150, -1, 1);
-  check(ext150.includes('已让位') && !ext150.includes('这些词在另一段'),
-    '外部歌词在场时多轨样本也不给假建议', ext150);
+  check(!ext150.includes('已让位') && !ext150.includes('这些词在另一段'),
+    '外部歌词在场且默认段没词时不给假建议、也不谎报让位', ext150);
 }
 
 // ---- 151. v1.292.0 关内置歌词时的事件数要看当前段，不看全曲 ----
@@ -6485,6 +6488,59 @@ check(!t142.includes('3(7 )'),
   check(twoExt151 === '已忽略 MIDI 内置歌词: 10 个事件' &&
         !twoExt151.includes('已让位'),
     '外部歌词在场且关内置歌词时，事件数同样按当前段算', twoExt151);
+}
+
+// ---- 152. v1.293.0 外部歌词让位提示要说当前渲染口径 ----
+// midi_lyric_info 的 data 是全曲解析，旧版拿它判「外部歌词优先，MIDI 内置
+// 歌词已让位」：format 2 默认只转第一段 SongA（无词），却把第二段 SongB 的
+// 8 个音节说成被顶掉；--track 0 选中无词的轨时也把轨 1 的词说成已让位。
+// CLI 的 externalLyricYieldHint(data) 只看当前解析结果，这两种情况一声不吭。
+// 网页必须同一把尺子：当前渲染范围里有词被外部歌词顶掉才说这句。
+{
+  const f2_152 = readFixture('track_fmt2.mid');
+  const leak152 = readFixture('track_leak.mid');
+  const two152 = readFixture('twolyrics.mid');
+  const hint152 = (bytes, track) => {
+    mod._midi2jianpu_set_track(track);
+    mod._midi2jianpu_set_use_midi_lyrics(1);
+    mod._midi2jianpu_set_transpose(0);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_pickup(-1);
+    mod._midi2jianpu_set_gong(-1, 99);
+    mod._midi2jianpu_set_key_spelling(99);
+    mod._midi2jianpu_set_lyrics('');
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const ln = mod.lengthBytesUTF8(sampleLrc) + 1;
+    const lp = mod._malloc(ln);
+    mod.stringToUTF8(sampleLrc, lp, ln);
+    const ext = mod._midi2jianpu_external_lyric_active(p, bytes.length, lp);
+    const ptr = mod._midi2jianpu_midi_lyric_info(p, bytes.length, ext);
+    const s = ptr ? mod.UTF8ToString(ptr) : '';
+    mod._free(lp); mod._free(p);
+    mod._midi2jianpu_set_track(-1);
+    return s;
+  };
+  const phrase152 = '外部歌词优先，MIDI 内置歌词已让位';
+  const f2Auto152 = hint152(f2_152, -1);
+  check(!f2Auto152.includes(phrase152) &&
+        f2Auto152.includes('此文件自带 8 个歌词音节（轨 1）'),
+    'format 2 默认段无词时不把另一段的音节说成已让位', f2Auto152);
+  const f2Zero152 = hint152(f2_152, 0);
+  check(!f2Zero152.includes(phrase152) &&
+        f2Zero152.includes('轨 0 没有歌词') &&
+        f2Zero152.includes('8 个音节在轨 1'),
+    'format 2 选中无词段时只说词在哪，不说已让位', f2Zero152);
+  const f2One152 = hint152(f2_152, 1);
+  check(f2One152.includes(phrase152),
+    '选到有词的第二段时让位说明照旧', f2One152);
+  const leakZero152 = hint152(leak152, 0);
+  check(!leakZero152.includes(phrase152) &&
+        leakZero152.includes('16 个音节在轨 1'),
+    '选中无词的轨时不把别轨的歌词说成已让位', leakZero152);
+  const twoAuto152 = hint152(two152, -1);
+  check(twoAuto152.includes(phrase152),
+    '默认全曲有词时让位说明保持原样', twoAuto152);
 }
 
 if (failures.length) {

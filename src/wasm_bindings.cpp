@@ -777,24 +777,27 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
     // 而不是上面 data 里的全曲事件。选了轨 1、或 format 2 默认只转第一段时，
     // 全曲数会把别的轨 / 别的独立序列也算进去：twolyrics.mid 轨 1 说 20
     // 而 CLI 说 10，track_fmt2.mid 默认段根本没词却说忽略 4 个事件。
-    // 这里在 applyRenderPipelineQuiet() 清空 midiLyrics 之前先取原始数。
-    if (!externalLyricsActive || !g_useMidiLyrics) {
-        m2j::MidiData renderData;
-        if (loadJ(midiData, size, renderData, g_trackFilter >= 0, g_trackFilter)) {
-            if (!g_useMidiLyrics)
-                ignoredLyricEvents = (int)renderData.midiLyrics.size();
-            if (!externalLyricsActive) {
-                applyRenderPipelineQuiet(renderData);
-                placed = m2j::midiLyricPlacement(renderData, g_trackFilter);
-                havePlaced = true;
-            }
+    // v1.293.0：同一份 renderData 还要回答「这次渲染里到底有没有内置歌词
+    // 被外部歌词顶掉」。format 2 默认段 / 所选轨本身无词时，全曲别处的词
+    // 与本次渲染无关，不能再声称「已让位」。三者都必须在
+    // applyRenderPipelineQuiet() 清空 midiLyrics 之前先取。
+    bool builtinLyricsInScope = false;
+    m2j::MidiData renderData;
+    if (loadJ(midiData, size, renderData, g_trackFilter >= 0, g_trackFilter)) {
+        builtinLyricsInScope = !renderData.midiLyrics.empty();
+        if (!g_useMidiLyrics)
+            ignoredLyricEvents = (int)renderData.midiLyrics.size();
+        if (!externalLyricsActive) {
+            applyRenderPipelineQuiet(renderData);
+            placed = m2j::midiLyricPlacement(renderData, g_trackFilter);
+            havePlaced = true;
         }
     }
     // 带上内置歌词开关：关掉时提示改口「已忽略 … N 个事件」，与 CLI 同源。
     g_result = m2j::midiLyricHint(data, g_trackFilter, g_useMidiLyrics,
                                   externalLyricsActive != 0,
                                   havePlaced ? &placed : nullptr,
-                                  ignoredLyricEvents);
+                                  ignoredLyricEvents, builtinLyricsInScope);
     return g_result.c_str();
 }
 
