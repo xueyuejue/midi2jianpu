@@ -4020,10 +4020,11 @@ if (existsSync(twoLyrics76)) {
     '关：不再说自带、不再诱导换轨', off);
   check(on !== off, '开关确实改变提示文案');
 
-  // 关态切到无词轨：必须是同一句「已忽略」，不能因轨道不同又说回旧话
+  // 关态切到无词轨：v1.292.0 起按当前轨数事件，0 条时与 CLI 一样不出这句；
+  // 绝不能报「已忽略 0 个事件」，也不能说回「把轨道选回自动才会用上」。
   const offOther = hint(false, 2);
-  check(/已忽略/.test(offOther) && !offOther.includes('才会用上'),
-    '关+无词轨：仍提示已忽略，不诱导换轨', offOther);
+  check(offOther === '',
+    '关+无词轨：本轨 0 条时不报 0、不诱导换轨', offOther);
 
   check(/自带/.test(hint(true, -1)), '复位开态');
 }
@@ -6430,6 +6431,60 @@ check(!t142.includes('3(7 )'),
   const ext150 = hint150(fmt150, -1, 1);
   check(ext150.includes('已让位') && !ext150.includes('这些词在另一段'),
     '外部歌词在场时多轨样本也不给假建议', ext150);
+}
+
+// ---- 151. v1.292.0 关内置歌词时的事件数要看当前段，不看全曲 ----
+// midiLyricHint() 的「已忽略 MIDI 内置歌词: N 个事件」过去直接数全曲解析
+// 出来的 data.midiLyrics：选中轨 1 的 twolyrics.mid 会说 20，而 CLI
+// --track 1 --no-midi-lyrics 只说 10；format 2 默认只转第一段 SongA（无词），
+// 网页却把第二段 SongB 的 4 个事件说成「已忽略」，CLI 根本不印这句。
+// 「忽略了几条」必须和 CLI 的 builtinLyricEvents 同一把尺子：当前选轨 /
+// 当前 format 2 序列里、渲染开关清空前的原始 0x05 事件数。
+{
+  const two151 = readFixture('twolyrics.mid');
+  const f2_151 = readFixture('track_fmt2.mid');
+  const kara151 = readFixture('karaoke.mid');
+  const hint151 = (bytes, track, useMidi, external) => {
+    mod._midi2jianpu_set_track(track);
+    mod._midi2jianpu_set_use_midi_lyrics(useMidi);
+    mod._midi2jianpu_set_transpose(0);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_pickup(-1);
+    mod._midi2jianpu_set_gong(-1, 99);
+    mod._midi2jianpu_set_key_spelling(99);
+    mod._midi2jianpu_set_lyrics('');
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const ptr = mod._midi2jianpu_midi_lyric_info(p, bytes.length, external || 0);
+    const s = ptr ? mod.UTF8ToString(ptr) : '';
+    mod._free(p);
+    mod._midi2jianpu_set_use_midi_lyrics(1);
+    mod._midi2jianpu_set_track(-1);
+    return s;
+  };
+  const two1151 = hint151(two151, 1, 0);
+  check(two1151 === '已忽略 MIDI 内置歌词: 10 个事件',
+    '选中轨 1 时只数该轨的 10 个事件（旧版数全曲 20）', two1151);
+  const twoAuto151 = hint151(two151, -1, 0);
+  check(twoAuto151 === '已忽略 MIDI 内置歌词: 20 个事件',
+    '默认全曲仍数 20 个事件，旧口径未被误改', twoAuto151);
+  const kara151h = hint151(kara151, -1, 0);
+  check(kara151h === '已忽略 MIDI 内置歌词: 9 个事件',
+    '普通单歌词轨素材的 9 个事件照旧', kara151h);
+  const f2Auto151 = hint151(f2_151, -1, 0);
+  check(f2Auto151 === '',
+    'format 2 默认段没词时不出这句，不说全曲没词/不数另一段的 4 条', f2Auto151);
+  const f2One151 = hint151(f2_151, 1, 0);
+  check(f2One151 === '已忽略 MIDI 内置歌词: 4 个事件',
+    '选到有词的第二段才报 4 个事件（与 CLI --track 1 同源）', f2One151);
+  const f2On151 = hint151(f2_151, -1, 1);
+  check(f2On151.includes('此文件自带 8 个歌词音节') &&
+        f2On151.includes('这些词在另一段'),
+    '开回内置歌词时全曲定位提示保持原样，不受事件数口径改动影响', f2On151);
+  const twoExt151 = hint151(two151, 1, 0, 1);
+  check(twoExt151 === '已忽略 MIDI 内置歌词: 10 个事件' &&
+        !twoExt151.includes('已让位'),
+    '外部歌词在场且关内置歌词时，事件数同样按当前段算', twoExt151);
 }
 
 if (failures.length) {

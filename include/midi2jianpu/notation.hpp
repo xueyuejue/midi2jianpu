@@ -503,10 +503,16 @@ std::string droppedLyricNote(const MidiData& data);
 // 歌词无论在哪条轨都不会参与，提示必须说「已让位」，绝不能再说「把轨道
 // 选回自动才会用上」——照做只会改掉旋律轨，内置歌词仍然不会生效（v1.192）。
 // 默认值让旧调用点行为不变。
+// ignoredLyricEvents（v1.292.0）：关掉内置歌词时那句「已忽略 N 个事件」的 N
+// 必须由调用方按**当前渲染口径**给出（当前选轨 / format 2 当前段，且未经
+// 渲染开关清空）。data 是全曲解析，只用来回答「词在哪条轨」，直接拿
+// data.midiLyrics.size() 会把别的轨、别的独立序列里的事件也数进去。默认
+// -1 表示沿用 data 自身的事件数，旧调用点行为逐字节不变。
 std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics = true,
                           bool externalLyricsActive = false,
-                          const LyricAssignment* placement = nullptr);
+                          const LyricAssignment* placement = nullptr,
+                          int ignoredLyricEvents = -1);
 
 // 内置歌词在当前渲染口径下挂上几个字（v1.285.0）：页眉与网页提示栏共用。
 // selectedTrack < 0 时按 pickMelodyTrack 定旋律轨，否则只看所选轨。

@@ -1790,6 +1790,21 @@ int main() {
         check(midiLyricHint(df2drop, -1, true, true).find("这些词在另一段") ==
                   std::string::npos,
               "外部歌词已让位时不再给选段建议（多轨样本）");
+        // v1.292.0：关掉内置歌词那一句的事件数必须按渲染口径给。d4 全曲
+        // 5 条事件分散两轨，选轨 1 时 CLI 只丢掉这一轨的 1 条；format 2
+        // 默认段本身没词时，全曲那 4 条属于别的独立序列，一句都不该说丢。
+        const std::string offOne = midiLyricHint(d4, 1, false, false, nullptr, 1);
+        check(offOne == "已忽略 MIDI 内置歌词: 1 个事件" &&
+                  d4.midiLyrics.size() > 1,
+              "关内置歌词按渲染口径数事件，不数全曲其余轨，实际: " + offOne);
+        const std::string offF2 = midiLyricHint(df2, -1, false, false, nullptr, 0);
+        check(offF2.empty() && !df2.midiLyrics.empty(),
+              "format 2 默认段没词时不报 0 条、不说全曲没词，实际: " + offF2);
+        const std::string offLegacy =
+            midiLyricHint(d4, -1, false);
+        check(offLegacy == "已忽略 MIDI 内置歌词: " +
+                  std::to_string(d4.midiLyrics.size()) + " 个事件",
+              "不传渲染口径时沿用旧计数，旧调用点逐字节不变");
         // v1.192.0：外部歌词已在用时，内置歌词整体让位。此时再说「选回自动
         // 才会用上」是假建议——自动模式仍优先外部歌词，照做只会换掉旋律轨。
         const std::string extHint = midiLyricHint(d, 2, true, true);

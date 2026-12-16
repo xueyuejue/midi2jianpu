@@ -751,7 +751,8 @@ int midi2jianpu_midi_lyric_count(const uint8_t* midiData, int size) {
 // 错话——文件明明有词，只是不在这一轨上。format 2 同理，默认解析会把
 // 第 1 段之后的歌词一并丢掉，连「词在轨 1」都说不出来。
 //
-// externalLyricsActive 由网页按歌词框是否非空传入（0/1）。选中一条没有内置
+// externalLyricsActive 由网页按 external_lyric_active 的判定传入（0/1，
+// v1.289.0 起不再看歌词框非空）。选中一条没有内置
 // 歌词的轨、同时又贴了外部歌词时，旧版会说「把轨道选回「自动」才会用上」——
 // 自动模式依然优先外部歌词，照做只会换掉旋律轨，内置歌词还是不会生效
 // （v1.192.0）。传 0 时行为与旧版逐字相同，别的调用方不传也不会变。
@@ -770,18 +771,30 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
     // 外部歌词体检已走过同一坑，内置歌词这边当时只报音节总数所以没暴露）。
     m2j::LyricAssignment placed;
     bool havePlaced = false;
-    if (!externalLyricsActive) {
+    int ignoredLyricEvents = -1;  // -1 = 让 hint 沿用 data 自身（旧口径）
+    // v1.292.0：关掉内置歌词时那句「已忽略 N 个事件」必须按 CLI 的
+    // builtinLyricEvents 同源——数当前渲染口径里原本会被丢掉的 0x05 事件，
+    // 而不是上面 data 里的全曲事件。选了轨 1、或 format 2 默认只转第一段时，
+    // 全曲数会把别的轨 / 别的独立序列也算进去：twolyrics.mid 轨 1 说 20
+    // 而 CLI 说 10，track_fmt2.mid 默认段根本没词却说忽略 4 个事件。
+    // 这里在 applyRenderPipelineQuiet() 清空 midiLyrics 之前先取原始数。
+    if (!externalLyricsActive || !g_useMidiLyrics) {
         m2j::MidiData renderData;
         if (loadJ(midiData, size, renderData, g_trackFilter >= 0, g_trackFilter)) {
-            applyRenderPipelineQuiet(renderData);
-            placed = m2j::midiLyricPlacement(renderData, g_trackFilter);
-            havePlaced = true;
+            if (!g_useMidiLyrics)
+                ignoredLyricEvents = (int)renderData.midiLyrics.size();
+            if (!externalLyricsActive) {
+                applyRenderPipelineQuiet(renderData);
+                placed = m2j::midiLyricPlacement(renderData, g_trackFilter);
+                havePlaced = true;
+            }
         }
     }
     // 带上内置歌词开关：关掉时提示改口「已忽略 … N 个事件」，与 CLI 同源。
     g_result = m2j::midiLyricHint(data, g_trackFilter, g_useMidiLyrics,
                                   externalLyricsActive != 0,
-                                  havePlaced ? &placed : nullptr);
+                                  havePlaced ? &placed : nullptr,
+                                  ignoredLyricEvents);
     return g_result.c_str();
 }
 

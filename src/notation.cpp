@@ -4605,15 +4605,26 @@ static std::string placedLyricNote(const LyricAssignment& la) {
 
 std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics, bool externalLyricsActive,
-                          const LyricAssignment* placement) {
+                          const LyricAssignment* placement,
+                          int ignoredLyricEvents) {
     // 关掉内置歌词后必须改口：这开关在解析层把 midiLyrics 清空了，谱面已经
     // 没词。若提示里还说「自带 N 个音节」「把轨道选回自动才会用上」，用户
     // 会按提示去翻轨道，却发现怎么选都没有词——CLI --no-midi-lyrics 早就
     // 改口「已忽略 … N 个事件」，网页提示栏必须同一口径。
     // 事件数取原始 0x05 事件总数，与 CLI 的 builtinLyricEvents 同源。
+    // v1.292.0：调用方给出渲染口径事件数时以它为准。传进来的 data 是全曲
+    // 解析，直接数会把别的轨、别的独立序列里的歌词也算成「这次被忽略」。
+    // 默认 -1 让旧调用点（CLI 侧自己构造 data 的单测）行为逐字节不变。
     if (!useMidiLyrics) {
-        if (data.midiLyrics.empty()) return "此文件没有内置歌词";
-        return "已忽略 MIDI 内置歌词: " + std::to_string(data.midiLyrics.size()) + " 个事件";
+        const size_t ignored = ignoredLyricEvents >= 0
+            ? (size_t)ignoredLyricEvents : data.midiLyrics.size();
+        // 当前段 0 条：全曲真没词时维持原句；词在别的轨 / 别的独立序列时
+        // 一句话都不说——CLI 的 builtinLyricEvents==0 就不印这一行，网页
+        // 也不该报「已忽略 0 个事件」或谎称「此文件没有内置歌词」，更不能
+        // 诱导用户「把轨道选回自动」（v1.192 / v1.290 / v1.292）。
+        if (ignored == 0)
+            return data.midiLyrics.empty() ? "此文件没有内置歌词" : std::string();
+        return "已忽略 MIDI 内置歌词: " + std::to_string(ignored) + " 个事件";
     }
     const std::vector<std::pair<int, int>> counts = lyricSyllablesByTrack(data);
     if (counts.empty()) return "此文件没有内置歌词";
