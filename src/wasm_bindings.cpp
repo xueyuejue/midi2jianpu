@@ -785,8 +785,11 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
     m2j::MidiData renderData;
     if (loadJ(midiData, size, renderData, g_trackFilter >= 0, g_trackFilter)) {
         builtinLyricsInScope = !renderData.midiLyrics.empty();
-        if (!g_useMidiLyrics)
-            ignoredLyricEvents = (int)renderData.midiLyrics.size();
+        // v1.295.0：这个数不再只在关歌词时取。「开着却一个可唱音节都没有」
+        // 那句「N 条事件里没有可唱音节」同样要按当前渲染口径数——多轨文件
+        // 选轨 0/1 时 CLI 报该轨的 2/3 条，网页过去一律报全曲 5 条。
+        // 必须在 applyRenderPipelineQuiet() 清空 midiLyrics 之前取。
+        ignoredLyricEvents = (int)renderData.midiLyrics.size();
         if (!externalLyricsActive) {
             applyRenderPipelineQuiet(renderData);
             placed = m2j::midiLyricPlacement(renderData, g_trackFilter);

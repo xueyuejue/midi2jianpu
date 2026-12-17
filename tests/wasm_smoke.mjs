@@ -6616,6 +6616,83 @@ check(!t142.includes('3(7 )'),
     '真的一条歌词事件都没有时保持原文案');
 }
 
+// ---- 154. 「无可唱音节」条数按当前渲染口径，不报全曲（v1.295.0）----
+// v1.294 的这条提示数的是全曲 0x05 事件；CLI 的 builtinLyricEvents 是
+// 按轨 / format 2 当前段过滤后的数。多轨文件选轨 0/1 时 CLI 报 2/3 条，
+// 网页若数全曲就一律报 5 条；format 2 默认只转第一段时报全曲更错。
+{
+  const vlq154 = (n) => {
+    const b = [n & 0x7f];
+    n >>= 7;
+    while (n) { b.unshift((n & 0x7f) | 0x80); n >>= 7; }
+    return b;
+  };
+  const meta154 = (kind, text) => {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    return [0xff, kind].concat(vlq154(bytes.length), bytes);
+  };
+  const track154 = (name, pitches, lyricTexts) => {
+    let body = [0x00].concat(meta154(0x03, name));
+    let t = 0;
+    for (const [tick, text] of lyricTexts)
+      body = body.concat(vlq154(tick - t), meta154(0x05, text)), t = tick;
+    t = 0;
+    for (const pitch of pitches) {
+      body = body.concat(vlq154(t), [0x90, pitch, 0x5a]);
+      body = body.concat(vlq154(480), [0x80, pitch, 0x00]);
+      t = 0;
+    }
+    body = body.concat(vlq154(0), [0xff, 0x2f, 0x00]);
+    const chunk = new Uint8Array(8 + body.length);
+    chunk.set([0x4d, 0x54, 0x72, 0x6b], 0);
+    new DataView(chunk.buffer).setUint32(4, body.length);
+    chunk.set(body, 8);
+    return chunk;
+  };
+  const smf154 = (format, tracks) => {
+    const chunks = tracks.reduce((a, t) => a.concat(Array.from(t)), []);
+    const all = new Uint8Array(14 + chunks.length);
+    all.set([0x4d, 0x54, 0x68, 0x64], 0);
+    const hv = new DataView(all.buffer, 4, 10);
+    hv.setUint32(0, 6); hv.setUint16(4, format);
+    hv.setUint16(6, tracks.length); hv.setUint16(8, 480);
+    all.set(chunks, 14);
+    return all;
+  };
+  const hint154 = (bytes, track) => {
+    mod._midi2jianpu_set_track(track);
+    mod._midi2jianpu_set_use_midi_lyrics(1);
+    mod._midi2jianpu_set_transpose(0);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_pickup(-1);
+    mod._midi2jianpu_set_lyrics('');
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const s = mod.UTF8ToString(mod._midi2jianpu_midi_lyric_info(p, bytes.length, 0));
+    mod._free(p);
+    return s;
+  };
+  const metaOnly = [[0, '@KMIDI KARAOKE FILE'], [480, '-']];
+  const metaMore = [[0, '@KMIDI KARAOKE FILE'], [480, '@TITLE=X'], [960, '+']];
+  // format 1 多轨：轨 0 两条、轨 1 三条不可唱事件，全曲 5 条
+  const f1 = smf154(1, [track154('V0', [60, 62, 64, 65], metaOnly),
+                        track154('V1', [67, 69, 71, 72], metaMore)]);
+  check(hint154(f1, 0).includes('MIDI 内置歌词: 2 条事件里没有可唱音节'),
+    'format 1 选轨 0 报该轨 2 条而非全曲 5 条', hint154(f1, 0));
+  check(hint154(f1, 1).includes('MIDI 内置歌词: 3 条事件里没有可唱音节'),
+    'format 1 选轨 1 报该轨 3 条而非全曲 5 条', hint154(f1, 1));
+  check(hint154(f1, -1).includes('MIDI 内置歌词: 5 条事件里没有可唱音节'),
+    'format 1 自动模式仍报全曲 5 条', hint154(f1, -1));
+  // format 2 两段：默认只转第一段 2 条，选第二段 3 条
+  const f2 = smf154(2, [track154('SongA', [60, 62, 64, 65], metaOnly),
+                        track154('SongB', [67, 69, 71, 72], metaMore)]);
+  check(hint154(f2, -1).includes('MIDI 内置歌词: 2 条事件里没有可唱音节'),
+    'format 2 默认只转第一段报 2 条而非全曲 5 条', hint154(f2, -1));
+  check(hint154(f2, 1).includes('MIDI 内置歌词: 3 条事件里没有可唱音节'),
+    'format 2 选第二段报 3 条', hint154(f2, 1));
+  mod._midi2jianpu_set_track(-1);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

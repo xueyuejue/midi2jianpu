@@ -503,11 +503,14 @@ std::string droppedLyricNote(const MidiData& data);
 // 歌词无论在哪条轨都不会参与，提示必须说「已让位」，绝不能再说「把轨道
 // 选回自动才会用上」——照做只会改掉旋律轨，内置歌词仍然不会生效（v1.192）。
 // 默认值让旧调用点行为不变。
-// ignoredLyricEvents（v1.292.0）：关掉内置歌词时那句「已忽略 N 个事件」的 N
-// 必须由调用方按**当前渲染口径**给出（当前选轨 / format 2 当前段，且未经
-// 渲染开关清空）。data 是全曲解析，只用来回答「词在哪条轨」，直接拿
-// data.midiLyrics.size() 会把别的轨、别的独立序列里的事件也数进去。默认
-// -1 表示沿用 data 自身的事件数，旧调用点行为逐字节不变。
+// renderedLyricEvents（v1.292.0 起，v1.295.0 扩到「无可唱音节」）：
+// 关掉内置歌词时「已忽略 N 个事件」的 N、以及开着却一个可唱音节都没有时
+// 「N 条事件里没有可唱音节」的 N，都必须由调用方按**当前渲染口径**给出
+// （当前选轨 / format 2 当前段，且未经渲染开关清空）。data 是全曲解析，
+// 只用来回答「词在哪条轨」，直接拿 data.midiLyrics.size() 会把别的轨、
+// 别的独立序列里的事件也数进去：多轨样本 CLI 选轨 0/1 报 2/3，网页若数
+// 全曲就会一律报 5。默认 -1 表示沿用 data 自身的事件数，旧调用点行为
+// 逐字节不变。
 // builtinLyricsInScope（v1.293.0）：「外部歌词优先，MIDI 内置歌词已让位」
 // 同样只问当前渲染口径：format 2 默认只转第一段、或选到没有歌词的轨时，
 // 全曲里别处的词根本没参与渲染，说「已让位」等于凭空造出一个被挤掉的词。
@@ -516,7 +519,7 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics = true,
                           bool externalLyricsActive = false,
                           const LyricAssignment* placement = nullptr,
-                          int ignoredLyricEvents = -1,
+                          int renderedLyricEvents = -1,
                           bool builtinLyricsInScope = true);
 
 // 内置歌词在当前渲染口径下挂上几个字（v1.285.0）：页眉与网页提示栏共用。

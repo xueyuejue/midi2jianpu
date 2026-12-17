@@ -4606,7 +4606,7 @@ static std::string placedLyricNote(const LyricAssignment& la) {
 std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics, bool externalLyricsActive,
                           const LyricAssignment* placement,
-                          int ignoredLyricEvents,
+                          int renderedLyricEvents,
                           bool builtinLyricsInScope) {
     // 关掉内置歌词后必须改口：这开关在解析层把 midiLyrics 清空了，谱面已经
     // 没词。若提示里还说「自带 N 个音节」「把轨道选回自动才会用上」，用户
@@ -4616,9 +4616,12 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
     // v1.292.0：调用方给出渲染口径事件数时以它为准。传进来的 data 是全曲
     // 解析，直接数会把别的轨、别的独立序列里的歌词也算成「这次被忽略」。
     // 默认 -1 让旧调用点（CLI 侧自己构造 data 的单测）行为逐字节不变。
+    // v1.295.0：同一个数也供下面「无可唱音节」分支用——那句过去直接数
+    // data.midiLyrics，选了轨或 format 2 只转第一段时就报成全曲条数。
+    const size_t scopeEvents = renderedLyricEvents >= 0
+        ? (size_t)renderedLyricEvents : data.midiLyrics.size();
     if (!useMidiLyrics) {
-        const size_t ignored = ignoredLyricEvents >= 0
-            ? (size_t)ignoredLyricEvents : data.midiLyrics.size();
+        const size_t ignored = scopeEvents;
         // 当前段 0 条：全曲真没词时维持原句；词在别的轨 / 别的独立序列时
         // 一句话都不说——CLI 的 builtinLyricEvents==0 就不印这一行，网页
         // 也不该报「已忽略 0 个事件」或谎称「此文件没有内置歌词」，更不能
@@ -4634,8 +4637,10 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         // main.cpp 里分得清（后者印「N 条事件里没有可唱音节」），网页提示
         // 过去却一律说「此文件没有内置歌词」，明明文件里埋着歌词事件，
         // 用户据此去翻一个根本不存在的 LRC（#35/36/37 三种没有分开）。
-        if (data.midiLyrics.empty()) return "此文件没有内置歌词";
-        return "MIDI 内置歌词: " + std::to_string(data.midiLyrics.size()) +
+        // 条数走与 CLI builtinLyricEvents 相同的渲染口径（当前轨 / format 2
+        // 当前段）；全曲别处即使埋着更多不可唱事件，这次渲染也没读到它们。
+        if (scopeEvents == 0) return "此文件没有内置歌词";
+        return "MIDI 内置歌词: " + std::to_string(scopeEvents) +
                " 条事件里没有可唱音节（@KMIDI 等元数据与延续符不计）";
     }
 
