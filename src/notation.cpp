@@ -4628,7 +4628,16 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         return "已忽略 MIDI 内置歌词: " + std::to_string(ignored) + " 个事件";
     }
     const std::vector<std::pair<int, int>> counts = lyricSyllablesByTrack(data);
-    if (counts.empty()) return "此文件没有内置歌词";
+    if (counts.empty()) {
+        // 「一条 0x05 都没有」和「有歌词事件、但全是 @KMIDI / @TITLE 之类
+        // 元数据和 - / _ / / / + 这些延续前缀」是两种「没有」：CLI 在
+        // main.cpp 里分得清（后者印「N 条事件里没有可唱音节」），网页提示
+        // 过去却一律说「此文件没有内置歌词」，明明文件里埋着歌词事件，
+        // 用户据此去翻一个根本不存在的 LRC（#35/36/37 三种没有分开）。
+        if (data.midiLyrics.empty()) return "此文件没有内置歌词";
+        return "MIDI 内置歌词: " + std::to_string(data.midiLyrics.size()) +
+               " 条事件里没有可唱音节（@KMIDI 等元数据与延续符不计）";
+    }
 
     // 外部歌词已经在用时，内置歌词一律不参与——不管它落在哪条轨。
     // 追加的这句话与 CLI「外部歌词优先，MIDI 内置歌词已让位」逐字相同，

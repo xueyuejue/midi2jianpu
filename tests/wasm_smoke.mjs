@@ -6543,6 +6543,79 @@ check(!t142.includes('3(7 )'),
     '默认全曲有词时让位说明保持原样', twoAuto152);
 }
 
+// ---- 153. 只有元数据歌词事件时不能说成「此文件没有内置歌词」（v1.294.0）----
+// CLI 在 main.cpp 里把「一条 0x05 都没有」与「有 0x05，但全是 @KMIDI /
+// @TITLE / - / + / / 这些不可唱的元数据与延续前缀」分开说；网页提示过去
+// 一律走 lyricSyllablesByTrack() 的空分支，把后者也报成「此文件没有内置
+// 歌词」，用户据此去找一份根本不存在的 LRC。这里现场拼两份单轨 SMF：
+// 一份塞 4 条不可唱事件，一份一条歌词都不写，验证两种「没有」分开。
+{
+  const vlq153 = (n) => {
+    const b = [n & 0x7f];
+    n >>= 7;
+    while (n) { b.unshift((n & 0x7f) | 0x80); n >>= 7; }
+    return b;
+  };
+  const meta153 = (kind, text) => {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    return [0xff, kind].concat(vlq153(bytes.length), bytes);
+  };
+  const smf153 = (withMetaLyrics) => {
+    let body = [0x00].concat(meta153(0x03, 'Conductor'),
+                              [0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20],
+                              [0x00, 0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08]);
+    for (const [tick, text] of (withMetaLyrics
+        ? [[0, '@KMIDI KARAOKE FILE'], [0, '@TITLE=DEMO'], [480, '-'], [960, '+']]
+        : [])) {
+      body = body.concat(vlq153(tick), meta153(0x05, text));
+    }
+    let tick = 0;
+    for (const pitch of [60, 62, 64, 65]) {
+      body = body.concat(vlq153(tick === 0 ? 0 : 0), [0x90, pitch, 0x5a]);
+      body = body.concat(vlq153(480), [0x80, pitch, 0x00]);
+      tick += 480;
+    }
+    body = body.concat(vlq153(0), [0xff, 0x2f, 0x00]);
+    const chunk = new Uint8Array(8 + body.length);
+    chunk.set([0x4d, 0x54, 0x72, 0x6b], 0);
+    new DataView(chunk.buffer).setUint32(4, body.length);
+    chunk.set(body, 8);
+    const all = new Uint8Array(14 + chunk.length);
+    all.set([0x4d, 0x54, 0x68, 0x64], 0);
+    const hv = new DataView(all.buffer, 4, 10);
+    hv.setUint32(0, 6); hv.setUint16(4, 1); hv.setUint16(6, 1); hv.setUint16(8, 480);
+    all.set(chunk, 14);
+    return all;
+  };
+  const hint153 = (bytes, ext) => {
+    mod._midi2jianpu_set_track(-1);
+    mod._midi2jianpu_set_use_midi_lyrics(1);
+    mod._midi2jianpu_set_transpose(0);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_pickup(-1);
+    mod._midi2jianpu_set_gong(-1, 99);
+    mod._midi2jianpu_set_key_spelling(99);
+    mod._midi2jianpu_set_lyrics('');
+    const p = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, p);
+    const s = mod.UTF8ToString(mod._midi2jianpu_midi_lyric_info(p, bytes.length, ext));
+    mod._free(p);
+    return s;
+  };
+  const metaOnly153 = smf153(true);
+  const bare153 = smf153(false);
+  const metaHint153 = hint153(metaOnly153, 0);
+  check(metaHint153.includes('MIDI 内置歌词: 4 条事件里没有可唱音节') &&
+        metaHint153.includes('元数据与延续符不计'),
+    '只有元数据歌词事件时点明事件数与成因', metaHint153);
+  check(!metaHint153.includes('此文件没有内置歌词'),
+    '有 0x05 事件时不再谎称文件没有内置歌词', metaHint153);
+  check(hint153(metaOnly153, 1) === metaHint153,
+    '外部歌词在场时仍如实报不可唱事件，不谎报让位');
+  check(hint153(bare153, 0) === '此文件没有内置歌词',
+    '真的一条歌词事件都没有时保持原文案');
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

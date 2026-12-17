@@ -1737,6 +1737,24 @@ int main() {
               "逐轨音节表只列能唱的轨、按轨号升序");
         check(midiLyricHint(MidiData(), -1) == "此文件没有内置歌词",
               "全曲无词时的提示");
+        // v1.294.0：0x05 事件全是不可唱的元数据 / 延续符时，不能和「文件里
+        // 连一条歌词事件都没有」混成同一句「此文件没有内置歌词」。CLI 会
+        // 如实说「N 条事件里没有可唱音节」，网页提示必须同口径。
+        MidiData dmeta = d;
+        dmeta.midiLyrics = {
+            {0,    "@KMIDI KARAOKE FILE", 1},
+            {0,    "@TITLE=DEMO", 1},
+            {480,  "-", 1},
+            {960,  "+", 1},
+            {1440, "/", 1},
+        };
+        const std::string metaOnly = midiLyricHint(dmeta, -1);
+        check(metaOnly.find("MIDI 内置歌词: 5 条事件里没有可唱音节") !=
+                      std::string::npos &&
+                  metaOnly.find("此文件没有内置歌词") == std::string::npos,
+              "只有元数据歌词事件时点明事件数与成因，实际: " + metaOnly);
+        check(midiLyricHint(dmeta, -1, true, true) == metaOnly,
+              "外部歌词在场时仍说真有 N 条事件但无可唱音节，不谎报让位");
         check(midiLyricHint(d, -1).find("此文件自带 5 个歌词音节（轨 1）") != std::string::npos &&
                   midiLyricHint(d, -1).find("另 ") == std::string::npos,
               "自动模式点明词在第几轨，且不谎报丢弃，实际: " + midiLyricHint(d, -1));
@@ -1948,8 +1966,9 @@ int main() {
         d5.notes.push_back(w);
         check(midiLyricTrack(d5) == -1, "只有元数据/延续符时不采信歌词轨号");
         check(lyricSyllablesByTrack(d5).empty(), "只有元数据/延续符时逐轨音节表为空");
-        check(midiLyricHint(d5, -1) == "此文件没有内置歌词",
-              "全是元数据时也说「没有内置歌词」而不是「0 个音节」");
+        check(midiLyricHint(d5, -1).find(
+                  "MIDI 内置歌词: 4 条事件里没有可唱音节") != std::string::npos,
+              "全是元数据时点明事件数与成因，不再和真没事件混成一句");
 
         // ---- 选中一条「没有旋律音符」的轨：说清这条轨里有什么、旋律在哪 ----
         // 旧行为只有一句「无音符」：twolyrics.mid 的轨 2 带着 10 个字、
