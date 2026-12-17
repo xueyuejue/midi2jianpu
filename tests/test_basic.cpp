@@ -1761,9 +1761,16 @@ int main() {
         check(midiLyricHint(dmeta, 0, true, false, nullptr, 2).find(
                   "MIDI 内置歌词: 2 条事件里没有可唱音节") != std::string::npos,
               "无可唱音节按渲染口径报当前轨的事件数，不报全曲");
-        check(midiLyricHint(dmeta, 0, true, false, nullptr, 0) ==
+        // v1.296.0：当前轨 0 条、而文件别处还有不可唱事件时，CLI 因本轨
+        // builtinLyricEvents==0 一声不吭；网页也不能把别的轨的事件算成
+        // 「此文件没有内置歌词」。真的一条事件都没有才保留原句。
+        check(midiLyricHint(dmeta, 2, true, false, nullptr, 0).empty(),
+              "当前范围无事件但文件别处有不可唱事件时不说「此文件没有歌词」");
+        check(midiLyricHint(dmeta, 2, true, true, nullptr, 0).empty(),
+              "外部歌词在场时同样不给假的「没有内置歌词」与让位建议");
+        check(midiLyricHint(MidiData(), 2, true, false, nullptr, 0) ==
                   "此文件没有内置歌词",
-              "当前轨 0 条不可唱事件时回到「没有内置歌词」而非「0 条事件」");
+              "文件真无歌词事件时维持原句");
         check(midiLyricHint(d, -1).find("此文件自带 5 个歌词音节（轨 1）") != std::string::npos &&
                   midiLyricHint(d, -1).find("另 ") == std::string::npos,
               "自动模式点明词在第几轨，且不谎报丢弃，实际: " + midiLyricHint(d, -1));

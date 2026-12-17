@@ -4639,7 +4639,12 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         // 用户据此去翻一个根本不存在的 LRC（#35/36/37 三种没有分开）。
         // 条数走与 CLI builtinLyricEvents 相同的渲染口径（当前轨 / format 2
         // 当前段）；全曲别处即使埋着更多不可唱事件，这次渲染也没读到它们。
-        if (scopeEvents == 0) return "此文件没有内置歌词";
+        // v1.296.0：0 条还要分「文件里真的一条 0x05 都没有」与「事件在别的
+        // 轨 / 别的段」——后者 CLI 的 builtinLyricEvents==0 一声不吭，网页
+        // 不能拿别处那些不可唱事件反过来断言整个文件没歌词（#35/36/37、
+        // #104/#106 同族）。与上面关歌词分支用同一把「文件事实」尺子。
+        if (scopeEvents == 0)
+            return data.midiLyrics.empty() ? "此文件没有内置歌词" : std::string();
         return "MIDI 内置歌词: " + std::to_string(scopeEvents) +
                " 条事件里没有可唱音节（@KMIDI 等元数据与延续符不计）";
     }
