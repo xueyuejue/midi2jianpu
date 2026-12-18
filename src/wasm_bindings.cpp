@@ -778,6 +778,7 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
     m2j::LyricAssignment placed;
     bool havePlaced = false;
     int ignoredLyricEvents = -1;  // -1 = 让 hint 沿用 data 自身（旧口径）
+    int renderedLyricSyllables = -1;  // -1 = 让 hint 沿用全曲音节表（旧口径）
     // v1.292.0：关掉内置歌词时那句「已忽略 N 个事件」必须按 CLI 的
     // builtinLyricEvents 同源——数当前渲染口径里原本会被丢掉的 0x05 事件，
     // 而不是上面 data 里的全曲事件。选了轨 1、或 format 2 默认只转第一段时，
@@ -796,6 +797,12 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
         // 选轨 0/1 时 CLI 报该轨的 2/3 条，网页过去一律报全曲 5 条。
         // 必须在 applyRenderPipelineQuiet() 清空 midiLyrics 之前取。
         ignoredLyricEvents = (int)renderData.midiLyrics.size();
+        // v1.298.0：同一份渲染范围还要回答「有没有可唱音节」。全曲 counts
+        // 只回答「词在哪条轨」，轨 0 有真词、轨 1 只有 @KMIDI 与延续符时
+        // 它非空，hint 就会把「轨 1 没有歌词，选回自动才会用上」说成事实，
+        // 而 CLI 对同一份文件报的是「N 条事件里没有可唱音节」。必须与事件
+        // 数一起在 applyRenderPipelineQuiet() 清空 midiLyrics 之前取。
+        renderedLyricSyllables = (int)m2j::normalizeMidiLyrics(renderData).size();
         if (!externalLyricsActive) {
             applyRenderPipelineQuiet(renderData);
             placed = m2j::midiLyricPlacement(renderData, g_trackFilter);
@@ -806,7 +813,8 @@ const char* midi2jianpu_midi_lyric_info(const uint8_t* midiData, int size,
     g_result = m2j::midiLyricHint(data, g_trackFilter, g_useMidiLyrics,
                                   externalLyricsActive != 0,
                                   havePlaced ? &placed : nullptr,
-                                  ignoredLyricEvents, builtinLyricsInScope);
+                                  ignoredLyricEvents, builtinLyricsInScope,
+                                  renderedLyricSyllables);
     return g_result.c_str();
 }
 

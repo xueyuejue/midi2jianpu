@@ -4607,7 +4607,8 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics, bool externalLyricsActive,
                           const LyricAssignment* placement,
                           int renderedLyricEvents,
-                          bool builtinLyricsInScope) {
+                          bool builtinLyricsInScope,
+                          int renderedLyricSyllables) {
     // 关掉内置歌词后必须改口：这开关在解析层把 midiLyrics 清空了，谱面已经
     // 没词。若提示里还说「自带 N 个音节」「把轨道选回自动才会用上」，用户
     // 会按提示去翻轨道，却发现怎么选都没有词——CLI --no-midi-lyrics 早就
@@ -4631,6 +4632,19 @@ std::string midiLyricHint(const MidiData& data, int selectedTrack,
         return "已忽略 MIDI 内置歌词: " + std::to_string(ignored) + " 个事件";
     }
     const std::vector<std::pair<int, int>> counts = lyricSyllablesByTrack(data);
+    // v1.298.0：「当前渲染范围有没有可唱音节」不能用全曲 counts 判断。
+    // counts 是为「词在哪条轨」服务的，轨 0 有真词、轨 1 只有 @KMIDI 与
+    // 延续符时 counts 非空，选轨 1 就永远走不到下面这一支，反而落到末尾
+    // 「轨 1 没有歌词；文件的 5 个音节在轨 0，选回自动才会用上」——CLI 对
+    // 同一个文件说的是「3 条事件里没有可唱音节」，照网页的建议选回自动
+    // 也印不出那三条事件。
+    //
+    // 只补这一种形状：本范围**有事件**且渲染口径可唱音节数为 0，而全曲
+    // 别处有真词。本范围连事件都没有（scopeEvents==0）时必须落到下面的
+    // 「轨 N 没有歌词；词在轨 X」给路，不能吞掉已有提示（#106/#108 同族）。
+    if (renderedLyricSyllables == 0 && scopeEvents > 0 && !counts.empty())
+        return "MIDI 内置歌词: " + std::to_string(scopeEvents) +
+               " 条事件里没有可唱音节（@KMIDI 等元数据与延续符不计）";
     if (counts.empty()) {
         // 「一条 0x05 都没有」和「有歌词事件、但全是 @KMIDI / @TITLE 之类
         // 元数据和 - / _ / / / + 这些延续前缀」是两种「没有」：CLI 在

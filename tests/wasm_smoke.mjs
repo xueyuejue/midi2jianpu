@@ -6837,6 +6837,76 @@ check(!t142.includes('3(7 )'),
   mod._midi2jianpu_set_track(-1);
 }
 
+// ---- 157. 当前轨只有不可唱歌词事件时不能谎称「没有歌词」（v1.298.0）----
+// 轨 0 有 5 个可唱音节、轨 1 只有 @KMIDI / - / _ 三条不可唱事件。CLI 选轨 1
+// 报「3 条事件里没有可唱音节」；旧网页拿全曲音节表判断，轨 1 的 mine==0
+// 就说「轨 1 没有歌词；文件的 5 个音节在轨 0，把轨道选回自动才会用上」——
+// 照做也印不出那三条事件。这组把「当前渲染范围有没有可唱音节」钉在渲染口径上。
+{
+  const vlq157 = (n) => {
+    const b = [n & 0x7f];
+    n >>= 7;
+    while (n) { b.unshift((n & 0x7f) | 0x80); n >>= 7; }
+    return b;
+  };
+  const meta157 = (type, text) => {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    return [0xff, type].concat(vlq157(bytes.length), bytes);
+  };
+  const track157 = (name, lyrics) => {
+    const evs = [[0, 0, meta157(0x03, name)]];
+    for (const [pitch, start, dur] of [[60, 0, 200], [62, 480, 200], [64, 960, 200]]) {
+      evs.push([start, 1, [0x90, pitch, 100]]);
+      evs.push([start + dur, 0, [0x80, pitch, 0]]);
+    }
+    for (const [tick, text] of lyrics) evs.push([tick, 2, meta157(0x05, text)]);
+    evs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let body = [], prev = 0;
+    for (const [tick, , raw] of evs) { body = body.concat(vlq157(tick - prev), raw); prev = tick; }
+    body = body.concat(vlq157(0), [0xff, 0x2f, 0x00]);
+    const chunk = new Uint8Array(8 + body.length);
+    chunk.set([0x4d, 0x54, 0x72, 0x6b], 0);
+    new DataView(chunk.buffer).setUint32(4, body.length);
+    chunk.set(body, 8);
+    return chunk;
+  };
+  const smf157 = (tracks) => {
+    const chunks = tracks.reduce((a, t) => a.concat(Array.from(t)), []);
+    const all = new Uint8Array(14 + chunks.length);
+    all.set([0x4d, 0x54, 0x68, 0x64], 0);
+    const hv = new DataView(all.buffer, 4, 10);
+    hv.setUint32(0, 6); hv.setUint16(4, 1);
+    hv.setUint16(6, tracks.length); hv.setUint16(8, 480);
+    all.set(chunks, 14);
+    return all;
+  };
+  const f1 = smf157([
+    track157('Vocal', [[0, '春江花月夜']]),
+    track157('Meta', [[0, '@KMIDI'], [480, '-'], [960, '_']]),
+  ]);
+  const hint157 = (track) => {
+    mod._midi2jianpu_set_track(track);
+    mod._midi2jianpu_set_use_midi_lyrics(1);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_pickup(-1);
+    const p = mod._malloc(f1.length);
+    mod.HEAPU8.set(f1, p);
+    const s = mod.UTF8ToString(mod._midi2jianpu_midi_lyric_info(p, f1.length, 0));
+    mod._free(p);
+    return s;
+  };
+  check(hint157(-1).includes('此文件自带 5 个歌词音节（轨 0）'),
+    '自动模式仍按全曲点明词所在的轨 0', hint157(-1));
+  check(hint157(0).includes('轨 0 自带 5 个歌词音节'),
+    '选到真有词的轨 0 仍如实报音节数', hint157(0));
+  const hMeta = hint157(1);
+  check(hMeta.includes('3 条事件里没有可唱音节'),
+    '选到只有不可唱事件的轨 1 按 CLI 报事件数与成因', hMeta);
+  check(!hMeta.includes('轨 1 没有歌词'),
+    '不再把「只有不可唱事件」谎报成「没有歌词」', hMeta);
+  mod._midi2jianpu_set_track(-1);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

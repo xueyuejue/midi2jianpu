@@ -1771,6 +1771,23 @@ int main() {
         check(midiLyricHint(MidiData(), 2, true, false, nullptr, 0) ==
                   "此文件没有内置歌词",
               "文件真无歌词事件时维持原句");
+        // v1.298.0：轨 1/2 有真词、轨 0 只有 @KMIDI 与延续符时，全曲 counts
+        // 非空，不能因此把「轨 0 没有歌词、选回自动才会用上」说成事实——CLI
+        // 对这份文件报的是「3 条事件里没有可唱音节」。显式给出渲染口径的
+        // 可唱音节数 0 才走这一支；不给（默认 -1）时旧口径逐字节不变。
+        MidiData dmix = d4;
+        dmix.midiLyrics.push_back({0, "@KMIDI KARAOKE FILE", 0});
+        dmix.midiLyrics.push_back({480, "-", 0});
+        dmix.midiLyrics.push_back({960, "_", 0});
+        const std::string mixHint =
+            midiLyricHint(dmix, 0, true, false, nullptr, 3, true, 0);
+        check(mixHint.find("MIDI 内置歌词: 3 条事件里没有可唱音节") !=
+                      std::string::npos &&
+                  mixHint.find("轨 0 没有歌词") == std::string::npos,
+              "当前轨只有不可唱事件时按 CLI 报事件数，不谎称没有歌词，实际: " + mixHint);
+        check(midiLyricHint(dmix, 0, true, false, nullptr, 3).find(
+                  "轨 0 没有歌词") != std::string::npos,
+              "不给渲染音节数时维持旧口径，钉住因果");
         check(midiLyricHint(d, -1).find("此文件自带 5 个歌词音节（轨 1）") != std::string::npos &&
                   midiLyricHint(d, -1).find("另 ") == std::string::npos,
               "自动模式点明词在第几轨，且不谎报丢弃，实际: " + midiLyricHint(d, -1));

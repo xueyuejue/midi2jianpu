@@ -515,12 +515,19 @@ std::string droppedLyricNote(const MidiData& data);
 // 同样只问当前渲染口径：format 2 默认只转第一段、或选到没有歌词的轨时，
 // 全曲里别处的词根本没参与渲染，说「已让位」等于凭空造出一个被挤掉的词。
 // 默认 true 让旧调用点行为逐字节不变。
+// renderedLyricSyllables（v1.298.0）：当前渲染范围里**可唱音节**数，同样在
+// 渲染管线清空 midiLyrics 之前取。上面的 counts 来自全曲 data，只用来回答
+// 「词在哪条轨」；若所选轨 / 当前段只有 @KMIDI 与延续符这类不可唱事件、
+// 而别的轨有真词，counts 非空会让「N 条事件里没有可唱音节」这一支永远走不到，
+// 网页于是说「此轨没有歌词」并劝用户选回自动（照做也印不出那些事件）。
+// 默认 -1 表示沿用 counts 的空/非空，旧调用点行为逐字节不变。
 std::string midiLyricHint(const MidiData& data, int selectedTrack,
                           bool useMidiLyrics = true,
                           bool externalLyricsActive = false,
                           const LyricAssignment* placement = nullptr,
                           int renderedLyricEvents = -1,
-                          bool builtinLyricsInScope = true);
+                          bool builtinLyricsInScope = true,
+                          int renderedLyricSyllables = -1);
 
 // 内置歌词在当前渲染口径下挂上几个字（v1.285.0）：页眉与网页提示栏共用。
 // selectedTrack < 0 时按 pickMelodyTrack 定旋律轨，否则只看所选轨。
