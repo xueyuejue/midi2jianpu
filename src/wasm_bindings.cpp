@@ -333,9 +333,15 @@ const char* midi2jianpu_track_list(const uint8_t* midiData, int size) {
 // 解析层按轨过滤后 data 里只剩所选的那条轨，别的轨的音符早丢了，说不出
 // 「旋律在轨 1」——所以这里重新按全曲解析一次。只走这条出错路径，正常转换
 // 不会付这个代价。
+// v1.297.0：keepAllFormat2 必须是 true，与 CLI 的出错路径（main.cpp 里
+// loadMidiFile(input, full, true, -1)）同一把尺子。format 2 的各 MTrk 是
+// 独立序列：keepAllFormat2=false 时 normalizeFormat2 只保留第一条含音符的
+// 轨，其余段的音符全丢。选到一条空轨（比如轨 0 只有轨名）时，旋律可能在
+// 后面的段——旧代码却只看第一段，把「旋律在轨 2（8 音）」说成「轨 1（3 音）」，
+// 与 --list-tracks 和 CLI 的同一句提示当场分叉。true 让所有段都参与统计。
 static std::string emptyTrackNote(const uint8_t* midiData, int size, int track) {
     m2j::MidiData full;
-    if (!loadJ(midiData, size, full, false, -1)) return std::string();
+    if (!loadJ(midiData, size, full, true, -1)) return std::string();
     return m2j::emptyTrackHint(full, track);
 }
 

@@ -4060,6 +4060,32 @@ int main() {
               "keepAllFormat2 时保留全部 24 个音符，实际: " +
                   std::to_string(all.notes.size()));
 
+        // v1.297.0：选到空轨时的「旋律在哪条轨」提示必须按全曲口径算。
+        // 三段 format 2：轨 0 全空、轨 1 三音、轨 2 八音。WASM 的空轨提示
+        // 曾用 keepAllFormat2=false 重读全曲，normalizeFormat2 只留第一段
+        // （轨 1），把「旋律在轨 2（8 音）」说成「轨 1（3 音）」；CLI 走
+        // true，与 --list-tracks 一致。这里把两种口径的差别钉住。
+        SmfTrack empty0, seg1, seg2;
+        for (int i = 0; i < 3; i++) {
+            seg1.at(i * 480, ev({0x90, 60 + i, 90}));
+            seg1.at(i * 480 + 240, ev({0x80, 60 + i, 0}));
+        }
+        for (int i = 0; i < 8; i++) {
+            seg2.at(i * 480, ev({0x90, 60 + i, 90}));
+            seg2.at(i * 480 + 240, ev({0x80, 60 + i, 0}));
+        }
+        auto f2e = buildSmfFmt(2, 3, 480, {empty0, seg1, seg2});
+        MidiData f2All, f2First;
+        loadMidiFromMemory(f2e.data(), f2e.size(), f2All, true);
+        loadMidiFromMemory(f2e.data(), f2e.size(), f2First, false);
+        const std::string ehAll = emptyTrackHint(f2All, 0);
+        const std::string ehFirst = emptyTrackHint(f2First, 0);
+        check(ehAll.find("旋律在轨 2（8 音）") != std::string::npos,
+              "全曲口径的空轨提示指出音符最多的轨 2，实际: " + ehAll);
+        check(ehFirst.find("旋律在轨 1（3 音）") != std::string::npos &&
+                  ehFirst.find("轨 2") == std::string::npos,
+              "只留首段的口径把旋律错指到轨 1（修复前 WASM 的行为），实际: " + ehFirst);
+
         // format 1 的多轨是同一首的各声部，一条都不能丢
         SmfTrack v, p;
         v.at(0, ev({0x90, 60, 90}));

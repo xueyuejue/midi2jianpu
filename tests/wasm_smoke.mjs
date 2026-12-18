@@ -6772,6 +6772,71 @@ check(!t142.includes('3(7 )'),
   mod._midi2jianpu_set_track(-1);
 }
 
+// ---- 156. 空轨提示的「旋律在哪条轨」必须按整份 format 2 算（v1.297.0）----
+// 选到没有旋律音符的轨时，WASM 的 emptyTrackNote 重新解析全曲。format 2 的
+// 各 MTrk 是独立序列：keepAllFormat2=false 只留第一段（轨 1，3 音），把
+// 真正音符最多的轨 2（8 音）丢掉，提示错指到轨 1；CLI 走 true 与
+// --list-tracks 一致。这组把三端同一句提示钉在同一把尺子上。
+{
+  const vlq156 = (n) => {
+    const b = [n & 0x7f];
+    n >>= 7;
+    while (n) { b.unshift((n & 0x7f) | 0x80); n >>= 7; }
+    return b;
+  };
+  const name156 = (text) => {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    return [0x00, 0xff, 0x03].concat(vlq156(bytes.length), bytes);
+  };
+  // 一条轨：n 个音，每音 240 tick 间隔；n=0 时只有轨名 + end
+  const track156 = (name, n) => {
+    let body = name156(name);
+    let t = 0;
+    for (let i = 0; i < n; i++) {
+      body = body.concat(vlq156(t), [0x90, 60 + i, 0x5a]);
+      body = body.concat(vlq156(240), [0x80, 60 + i, 0x00]);
+      t = 240;
+    }
+    body = body.concat(vlq156(0), [0xff, 0x2f, 0x00]);
+    const chunk = new Uint8Array(8 + body.length);
+    chunk.set([0x4d, 0x54, 0x72, 0x6b], 0);
+    new DataView(chunk.buffer).setUint32(4, body.length);
+    chunk.set(body, 8);
+    return chunk;
+  };
+  const smf156 = (tracks) => {
+    const chunks = tracks.reduce((a, t) => a.concat(Array.from(t)), []);
+    const all = new Uint8Array(14 + chunks.length);
+    all.set([0x4d, 0x54, 0x68, 0x64], 0);
+    const hv = new DataView(all.buffer, 4, 10);
+    hv.setUint32(0, 6); hv.setUint16(4, 2);
+    hv.setUint16(6, tracks.length); hv.setUint16(8, 480);
+    all.set(chunks, 14);
+    return all;
+  };
+  // 三段 format 2：轨 0 空、轨 1 三音、轨 2 八音
+  const f2 = smf156([track156('Empty', 0), track156('Seg1', 3), track156('Seg2', 8)]);
+  const parse156 = (track) => {
+    mod._midi2jianpu_set_track(track);
+    mod._midi2jianpu_set_quantize(1);
+    mod._midi2jianpu_set_pickup(-1);
+    const p = mod._malloc(f2.length);
+    mod.HEAPU8.set(f2, p);
+    const s = mod.UTF8ToString(mod._midi2jianpu_parse(p, f2.length, -1, 1));
+    mod._free(p);
+    return s;
+  };
+  const hint0 = parse156(0);
+  check(hint0.includes('旋律在轨 2（8 音）'),
+    '空轨提示按整份 format 2 指出音符最多的轨 2', hint0);
+  check(!hint0.includes('旋律在轨 1（3 音）'),
+    '不再把只留首段得到的轨 1 当成旋律所在', hint0);
+  const hint1 = parse156(1);
+  check(hint1.includes('(3 音符)') || hint1.includes('3 音符'),
+    '选到真有 3 音的段仍正常出谱，空轨提示不误伤', hint1.slice(0, 80));
+  mod._midi2jianpu_set_track(-1);
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

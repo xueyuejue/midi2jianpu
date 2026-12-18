@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2470 项）
+      - name: 单元测试（2472 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -412,7 +412,7 @@ jobs:
         # navigator / document / 定时器跑真实函数，纯 Node、无第三方依赖。
         run: node tests/check_html_copy.mjs
 
-      - name: WASM 产物冒烟（155 组，含版本号守护）
+      - name: WASM 产物冒烟（156 组，含版本号守护）
         run: node tests/wasm_smoke.mjs
 
       - name: 编译 Linux CLI（跨端比对要同一份源码的另一套工具链）
