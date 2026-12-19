@@ -15,6 +15,12 @@
 另外核三件容易「各自正确、合起来说谎」的事：加 --svg 不改 MusicXML 一个
 字节；同一输入两次导出逐字节同；SVG 能严格解析且不含 <script>。
 
+v1.301.0 起增加「符干方向」关系判据（#112：数对了不等于画对了）：
+每颗符头相对本谱表中线（staffY+20）的位置决定符干朝向——中线以上朝下、
+以下朝上。判据从 XML 的 (part, measure, sys) 精确算出 sy，不用「最近谱线」
+猜系统（极低音的 cy 会掉到别的 part 区域）。大谱表 staff 归属是独立问题，
+本判据只覆盖单谱表素材。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -41,6 +47,68 @@ MIN_PIECES = 130
 
 
 BARS_PER_SYSTEM = 4
+# 与 staff_svg.cpp 的布局常量保持一致（符干判据据此还原 sy）
+_STAFF_TOP, _PART_H, _SYS_GAP = 40, 150, 40
+
+
+def stem_direction_errors(xml_root, svg_root):
+    """返回 [(说明, 期望, 实际)]：单谱表素材里符干方向与音高位置是否矛盾。
+
+    stem 与紧邻其前的 notehead 配对（whole 音符只有符头没有符干）。
+    每颗符头的 sy 由它在 XML 的 (part, measure, sys) 位置精确还原，
+    而不是拿 cy 去猜最近谱线——后者会把极低音错判成下一系统的音。
+    """
+    parts = xml_root.findall("part")
+    # 大谱表（staves>1）的 staff 归属另案处理，跳过
+    for part in parts:
+        for meas in part.findall("measure"):
+            for at in meas.findall("attributes"):
+                sv = at.find("staves")
+                if sv is not None and sv.text and int(sv.text) > 1:
+                    return []
+    pairs = []
+    pending = None
+    for el in svg_root.iter():
+        cls = el.get("class")
+        if cls == "notehead":
+            cy = el.get("cy")
+            pending = float(cy) if cy is not None else None
+        elif cls == "stem" and pending is not None:
+            pairs.append((pending, float(el.get("y1")), float(el.get("y2"))))
+            pending = None
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    sy_list = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            for mi in range(sys * BARS_PER_SYSTEM,
+                            min((sys + 1) * BARS_PER_SYSTEM, len(measures))):
+                y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+                for note in measures[mi].findall("note"):
+                    if note.find("rest") is not None:
+                        continue
+                    ty = note.find("type")
+                    if ty is not None and ty.text == "whole":
+                        continue
+                    sy_list.append(y_top)
+    if not pairs:
+        return []       # 合成 SVG 无符头：本判据只管真实产物的符干
+    if len(sy_list) != len(pairs):
+        return [("符干/符头配对数", len(sy_list), len(pairs))]
+    errs = []
+    for (cy, y1, y2), sy in zip(pairs, sy_list):
+        mid = sy + 20
+        if abs(cy - mid) <= 5:      # 中线音，方向由惯例决定，不强制
+            continue
+        want_down = cy < mid
+        actual_down = y2 > y1
+        if want_down != actual_down:
+            errs.append(("符干方向 cy=%d sy=%d" % (round(cy), sy),
+                         "down" if want_down else "up",
+                         "down" if actual_down else "up"))
+    return errs
 
 
 def expected_staff_lines(xml_root):
@@ -126,6 +194,7 @@ def compare_counts(xml_root, svg_root):
         got = len(svg_root.findall('.//*[@class="%s"]' % cls))
         if want != got:
             errs.append((label, want, got))
+    errs.extend(stem_direction_errors(xml_root, svg_root))
     return errs
 
 
@@ -170,6 +239,31 @@ def self_test():
     blank = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')
     check(len(compare_counts(xml, blank)) == len(PAIRS) + 4,
           "空 SVG 的每一类符号都报缺失（不空转）")
+    # 符干方向关系判据：单 part 单小节时 sy = TOP+0+0+20 = 60，
+    # 中线 = sy+20 = 80。cy=70（中线上方）应朝下 y2>y1；
+    # cy=90（下方）应朝上 y2<y1。
+    def make_svg(cy, y1, y2):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+            '<ellipse class="notehead" cy="%d"/><line class="stem" y1="%s" y2="%s"/>'
+            '</g></svg>' % (cy, y1, y2))
+    one = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<type>quarter</type></note></measure></part></score-partwise>')
+    check(stem_direction_errors(one, make_svg(70, 70, 104)) == [],
+          "中线以上符干朝下（y 增大）算对")
+    check(len(stem_direction_errors(one, make_svg(70, 70, 36))) == 1,
+          "中线以上却朝上被点名（不放过反向）")
+    check(stem_direction_errors(one, make_svg(90, 90, 56)) == [],
+          "中线以下符干朝上（y 减小）算对")
+    low = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><staves>2</staves></attributes>'
+        '<note><pitch><step>C</step><octave>4</octave></pitch>'
+        '<type>quarter</type></note></measure></part></score-partwise>')
+    check(stem_direction_errors(low, make_svg(90, 90, 56)) == [],
+          "大谱表跳过符干判据（staff 归属另案）")
     two = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>2</staves></attributes></measure>'

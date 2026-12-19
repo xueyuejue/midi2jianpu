@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 # sys.path[0] 已是 tests/，这里补一条是为了 `python -m tests.smoke` 也能跑。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ci_report
+from check_staff_svg import stem_direction_errors  # v1.301 符干方向关系判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8432,6 +8433,11 @@ def main():
     check("春" in svg199 or not nx199("lyric"), "中文歌词原样进 SVG")
     check("<script" not in svg199 and "http://www.w3.org/2000/svg" in svg199,
           "SVG 自包含且无脚本")
+    # v1.301.0：符干方向按音高位置（中线以上朝下、以下朝上），
+    # 复用 SVG 守卫的关系判据，防止「数对了画反了」。
+    dirs199 = stem_direction_errors(rx199, rs199)
+    check(not dirs199, "符干方向按中线判定，无反向（%d 处异常）" % len(dirs199),
+          str(dirs199[:2]))
 
     if failures:
         print(f"失败 {len(failures)} 项")

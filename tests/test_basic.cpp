@@ -16622,6 +16622,33 @@ int main() {
         check(countOf(vary, "class=\"timesig\"") == 4,
               "变拍号小节补画拍号");
 
+        // v1.301.0：符干方向按五线谱惯例——中线以上朝下、以下朝上。
+        // 高音谱表 sy=40、中线=60：C5(cy≈35) 应朝下(y2>y1)，
+        // F4(cy≈75) 应朝上(y2<y1)。用已知音高钉住，不靠数符头个数。
+        const std::string stemXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><divisions>480</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+            "<note><pitch><step>C</step><octave>5</octave></pitch>"
+            "<duration>480</duration><type>quarter</type></note>"
+            "<note><pitch><step>F</step><octave>4</octave></pitch>"
+            "<duration>480</duration><type>quarter</type></note>"
+            "</measure></part></score-partwise>";
+        const std::string stems = renderStaffSvg(stemXml);
+        auto stemDir = [](const std::string& s, size_t from) {
+            size_t p = s.find("<line class=\"stem\"", from);
+            if (p == std::string::npos) return 0;
+            size_t a = s.find("y1=\"", p), b = s.find("y2=\"", p);
+            if (a == std::string::npos || b == std::string::npos) return 0;
+            int y1 = std::atoi(s.c_str() + a + 4), y2 = std::atoi(s.c_str() + b + 4);
+            return y2 > y1 ? 1 : (y2 < y1 ? -1 : 0);  // +1 下 / -1 上
+        };
+        check(stemDir(stems, 0) == 1,
+              "C5 在中线以上，符干朝下");
+        check(stemDir(stems, stems.find("<line class=\"stem\"") + 1) == -1,
+              "F4 在中线以下，符干朝上");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

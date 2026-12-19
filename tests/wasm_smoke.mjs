@@ -6932,6 +6932,15 @@ check(!t142.includes('3(7 )'),
   check(clef158 > 0 && bars158 > 0 && clef158 < bars158,
     '谱号数小于小节数（按行首画，不是每小节重复）',
     `clef=${clef158} bars=${bars158}`);
+  // v1.301.0：符干方向不能整体反向。早先 97% 符干画反，方向几乎全同向。
+  // 这里从 SVG 自身的 stem y1/y2 数上下方向，两种方向都存在才算对。
+  let down159 = 0, up159 = 0;
+  for (const mm of svg158.matchAll(/<line class="stem"[^>]*y1="(\d+)"[^>]*y2="(\d+)"/g)) {
+    const ya = +mm[1], yb = +mm[2];
+    if (yb > ya) down159++; else if (yb < ya) up159++;
+  }
+  check(down159 > 0 && up159 > 0,
+    '符干上下方向都有（非整体反向）', `down=${down159} up=${up159}`);
 }
 
 if (failures.length) {

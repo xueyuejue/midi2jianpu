@@ -413,6 +413,10 @@ int noteY(const SvgMeasure& m, const SvgNote& n, int staffY) {
     return staffY + 40 - (diatonic(n) - bottomDia) * (LINE_STEP / 2);
 }
 
+// 五线谱规范：符头在中线及以上符干朝下，中线以下朝上；中线音惯例朝下。
+// 中线 = staffY + 20（谱表顶线 + 两格）。
+bool stemDown(int y, int staffY) { return y <= staffY + 20; }
+
 void line(std::ostringstream& o, const char* cls, int x1, int y1, int x2, int y2,
           int width = 1) {
     o << "<line class=\"" << cls << "\" x1=\"" << x1 << "\" y1=\"" << y1
@@ -455,9 +459,9 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
         for (int ly = staffY + 50; ly <= y + 5; ly += LINE_STEP)
             line(o, "ledger", x - 10, ly, x + 10, ly);
     if (n.type != "whole") {
-        const bool down = y <= staffY + 20;
-        if (down) line(o, "stem", x - 6, y, x - 6, y - 34);
-        else line(o, "stem", x + 6, y, x + 6, y + 34);
+        // 符干朝下贴符头右侧，朝上贴左侧——与符头方向一致是五线谱基本要求。
+        if (stemDown(y, staffY)) line(o, "stem", x + 6, y, x + 6, y + 34);
+        else line(o, "stem", x - 6, y, x - 6, y - 34);
     }
     if (n.dot) o << "<circle class=\"dot\" cx=\"" << (x + 14) << "\" cy=\"" << (y - 3)
                  << "\" r=\"2\"/>\n";
@@ -594,7 +598,9 @@ std::string render(const std::vector<SvgPart>& parts) {
                     // 长度固定取 22px：判据数的是段数，不靠肉眼估长短。
                     for (const auto& b : n.beams) {
                         const int nextX = nx + 22;
-                        const int by = ny + (b.state == "end" ? -30 : -34);
+                        // 连梁落在符干末端一侧：符干朝下则在符头下方，朝上则在上方。
+                        const int by = ny + (stemDown(ny, sy) ? 1 : -1) *
+                                       (b.state == "end" ? 30 : 34);
                         line(o, "beam", std::min(nx, nextX), by, std::max(nx, nextX), by, 4);
                     }
                     // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
