@@ -163,6 +163,7 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
   <button id="playBtn" disabled>播放</button>
   <button id="copyText" disabled>复制简谱文本</button>
   <button id="downloadXml" disabled>下载 MusicXML</button>
+  <button id="downloadSvg" disabled>下载五线谱 SVG</button>
   <button id="downloadPng" disabled>下载 PNG 谱面</button>
 </div>
 
@@ -852,7 +853,7 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
       $('score').innerHTML = '';
       $('score').style.display = 'none';
       $('meta').textContent = '';
-      ['playBtn', 'copyText', 'downloadXml', 'downloadPng'].forEach(function (id) {
+      ['playBtn', 'copyText', 'downloadXml', 'downloadSvg', 'downloadPng'].forEach(function (id) {
         $(id).disabled = true;
       });
     };
@@ -998,6 +999,26 @@ h1{font-size:26px;border-bottom:3px solid #b03030;padding-bottom:10px;margin-bot
       downloadBlob(xml, 'jianpu.xml', 'application/xml');
     } catch (e) {
       showErr('导出 MusicXML 失败：' + e.message);
+    }
+  };
+
+  // ---- 下载 SVG 五线谱 ----
+  // 与 MusicXML 下载共用 WASM 里的同一条渲染链：SVG 只从那一份 MusicXML
+  // 再渲染一次，不会出现「XML 有词、SVG 没词」这种同页自相矛盾。
+  $('downloadSvg').onclick = function () {
+    if (!wasmReady || !midiBytes) return;
+    if (typeof wasmMod._midi2jianpu_staff_svg !== 'function') {
+      showErr('当前网页版的 wasm 尚未包含五线谱 SVG 导出。\n\n' +
+              '可以改用命令行版：\n  midi2jianpu 你的歌.mid --svg out.svg\n\n' +
+              '重新编译 wasm 的方法见 BUILD.md 的「WebAssembly」一节。');
+      return;
+    }
+    try {
+      var kp = keyPair();
+      var svg = callWasm('midi2jianpu_staff_svg', kp[0], kp[1]);
+      downloadBlob(svg, 'jianpu_staff.svg', 'image/svg+xml');
+    } catch (e) {
+      showErr('导出五线谱 SVG 失败：' + e.message);
     }
   };
 

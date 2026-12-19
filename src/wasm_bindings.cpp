@@ -3,6 +3,7 @@
 #include "midi2jianpu/notation.hpp"
 #include "midi2jianpu/html_writer.hpp"
 #include "midi2jianpu/musicxml_writer.hpp"
+#include "midi2jianpu/staff_svg.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -1117,13 +1118,14 @@ const char* midi2jianpu_get_notes_json(const uint8_t* midiData, int size) {
     return g_result.c_str();
 }
 
-// 生成MusicXML
-const char* midi2jianpu_musicxml(const uint8_t* midiData, int size, int keyPitch, int isMajor) {
+// 网页的 MusicXML / SVG 共用这一条渲染链：两个导出若各自 load + chooseKey，
+// 只要将来其中一处漏了 applyRenderPipeline 或歌词入口，就会出现「下载 XML
+// 有词、下载 SVG 没词」这种同页自相矛盾（#66 入口不对等）。
+static std::string renderMusicXmlWeb(const uint8_t* midiData, int size,
+                                     int keyPitch, int isMajor) {
     m2j::MidiData data;
-    if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter)) {
-        g_result = "<error>无法解析MIDI</error>";
-        return g_result.c_str();
-    }
+    if (!loadJ(midiData, size, data, g_trackFilter >= 0, g_trackFilter))
+        return std::string();
     applyRenderPipeline(data);
 
     // 与文本 / HTML 完全同一条决策链，宫音也一起走（CLI 三端同源）。
@@ -1137,7 +1139,33 @@ const char* midi2jianpu_musicxml(const uint8_t* midiData, int size, int keyPitch
         lyricLines = parseLyricsAuto(g_lyrics, data);
         if (!lyricLines.empty()) lyricPtr = &lyricLines;
     }
-    g_result = m2j::renderMusicXml(data, key, lyricPtr);
+    return m2j::renderMusicXml(data, key, lyricPtr);
+}
+
+// 生成MusicXML
+const char* midi2jianpu_musicxml(const uint8_t* midiData, int size, int keyPitch, int isMajor) {
+    const std::string xml = renderMusicXmlWeb(midiData, size, keyPitch, isMajor);
+    if (xml.empty()) {
+        g_result = "<error>无法解析MIDI</error>";
+        return g_result.c_str();
+    }
+    g_result = xml;
+    return g_result.c_str();
+}
+
+// 生成 SVG 五线谱：吃的是上面同一个 MusicXML，不另开判据。
+const char* midi2jianpu_staff_svg(const uint8_t* midiData, int size, int keyPitch, int isMajor) {
+    const std::string xml = renderMusicXmlWeb(midiData, size, keyPitch, isMajor);
+    if (xml.empty()) {
+        g_result = "<error>无法解析MIDI</error>";
+        return g_result.c_str();
+    }
+    const std::string svg = m2j::renderStaffSvg(xml);
+    if (svg.empty()) {
+        g_result = "<error>SVG 五线谱生成失败</error>";
+        return g_result.c_str();
+    }
+    g_result = svg;
     return g_result.c_str();
 }
 

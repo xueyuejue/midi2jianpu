@@ -122,6 +122,7 @@ const REQUIRED = [
   '_midi2jianpu_parse',
   '_midi2jianpu_html',
   '_midi2jianpu_musicxml', // 曾经缺失的那个
+  '_midi2jianpu_staff_svg', // 网页「下载五线谱」按钮背后
   '_midi2jianpu_set_lyrics',
   '_midi2jianpu_get_notes_json',
   '_midi2jianpu_result_len',
@@ -6905,6 +6906,25 @@ check(!t142.includes('3(7 )'),
   check(!hMeta.includes('轨 1 没有歌词'),
     '不再把「只有不可唱事件」谎报成「没有歌词」', hMeta);
   mod._midi2jianpu_set_track(-1);
+}
+
+// ---- 158. SVG 五线谱导出与 CLI 同源（v1.299.0）----
+// 网页按钮直接调这个导出；它必须吃与 MusicXML 同一条渲染链，不能出现
+// 「下载的 XML 有词 / SVG 没词」这种同页自相矛盾。
+{
+  c.setMidi(sampleMidi);
+  c.setLyrics('');
+  c.setUseMidiLyrics(1);
+  const svg158 = c.call('midi2jianpu_staff_svg', -1, 1);
+  check(typeof svg158 === 'string' && svg158.includes('<svg xmlns='),
+    'WASM 导出完整 SVG 五线谱', (svg158 || '').slice(0, 120));
+  check(svg158 && svg158.includes('class="notehead"') &&
+        svg158.includes('class="staff"'),
+    'SVG 含符头与五行谱线', (svg158 || '').slice(0, 120));
+  check(svg158 && !svg158.includes('<error>') && !svg158.includes('<script'),
+    'SVG 无错误节点、无脚本');
+  check(svg158 === c.call('midi2jianpu_staff_svg', -1, 1),
+    '两次导出逐字节同（无时间戳 / 无随机量）');
 }
 
 if (failures.length) {

@@ -3,6 +3,7 @@
 #include "midi2jianpu/notation.hpp"
 #include "midi2jianpu/html_writer.hpp"
 #include "midi2jianpu/musicxml_writer.hpp"
+#include "midi2jianpu/staff_svg.hpp"
 #include "midi2jianpu/xml_verify.hpp"
 #include "midi2jianpu/text_verify.hpp"
 #include "midi2jianpu/version.hpp"
@@ -64,6 +65,7 @@ static void printHelp() {
         "  midi2jianpu <input.mid>                 打印文本简谱\n"
         "  midi2jianpu <input.mid> --html out.html 导出 HTML 谱面\n"
         "  midi2jianpu <input.mid> --musicxml out.xml  导出 MusicXML(可用 MuseScore 打开)\n"
+        "  midi2jianpu <input.mid> --svg out.svg     导出 SVG 五线谱(基于同一份 MusicXML)\n"
         "  midi2jianpu <input.mid> --key Am         手动指定调性(如 Am=小调, C=大调)\n"
         "  midi2jianpu <input.mid> --output out.txt  文本简谱输出到文件\n"
         "  midi2jianpu <input.mid> --track 0         只输出指定轨道（轨号从 0 起）\n"
@@ -243,7 +245,7 @@ static void printTrackList(const m2j::MidiData& data, int selected = -1) {
 int main(int argc, char** argv) {
     if (argc < 2) { printHelp(); return 1; }
 
-    std::string input, htmlOut, keyArg, gongArg, txtOut, xmlOut, lyricsPath;
+    std::string input, htmlOut, keyArg, gongArg, txtOut, xmlOut, svgOut, lyricsPath;
     int trackFilter = -1;
     bool listTracks = false;
     int transpose = 0;
@@ -310,6 +312,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--output" && i + 1 < argc) { txtOut = argv[++i]; }
         else if (a == "--musicxml" && i + 1 < argc) { xmlOut = argv[++i]; }
+        else if (a == "--svg" && i + 1 < argc) { svgOut = argv[++i]; }
         else if (a == "--lyrics" && i + 1 < argc) { lyricsPath = argv[++i]; }
         else if (a == "--no-quantize") { quantize = false; }
         else if (a == "--no-midi-lyrics") { noMidiLyrics = true; }
@@ -433,7 +436,7 @@ int main(int argc, char** argv) {
     {
         const std::vector<m2j::cli::OutputPath> outs = {
             {"--output", txtOut}, {"--html", htmlOut},
-            {"--musicxml", xmlOut}
+            {"--musicxml", xmlOut}, {"--svg", svgOut}
         };
         // --lyrics 指定的外部歌词也是「读进来的源文件」：三端输出写在它上面
         // 会先读后写、把歌词盖掉（v1.82 只保护了输入 MIDI）。
@@ -754,13 +757,13 @@ int main(int argc, char** argv) {
         lyricRaw.assign((std::istreambuf_iterator<char>(probe)),
                         std::istreambuf_iterator<char>());
         probe.close();
-        if (htmlOut.empty() && xmlOut.empty()) {
+        if (htmlOut.empty() && xmlOut.empty() && svgOut.empty()) {
             // 文本谱没有挂词的位置，但 v1.183 起歌词会参与旋律轨判定，不能
             // 再说「文本谱会忽略它」——同一首歌只出文本和同时出 HTML 时
             // 和弦会挂在不同轨上。说清楚「词不印、轨会选」两件事。
             std::cerr << "警告: --lyrics 不会把歌词印进文本谱；它只作用于"
                          "旋律轨与和弦标记的归属判定，歌词本身只出现在 "
-                         "--html / --musicxml 输出\n";
+                         "--html / --musicxml / --svg 输出\n";
         }
     }
     if (!lyricsPath.empty()) {
@@ -878,7 +881,7 @@ int main(int argc, char** argv) {
     // 这里用与输出层完全相同的两个纯函数（pickMelodyTrack + resolveLyrics）
     // 算一遍，参数一致所以结果必然一致；只是多一次 O(n log n) 的铺排，相比
     // 整份谱面的格式化可以忽略。
-    if ((!htmlOut.empty() || !xmlOut.empty())) {
+    if ((!htmlOut.empty() || !xmlOut.empty() || !svgOut.empty())) {
         const int lyricTrack = m2j::pickMelodyTrack(data, lyricPtr);
         if (lyricTrack >= 0) {
             const m2j::LyricAssignment placed =
@@ -939,12 +942,23 @@ int main(int argc, char** argv) {
     // 没给 --musicxml 也要生成：--verify 的体检对象就是 MusicXML。
     int xmlOctaveFolded = 0;
     int xmlBendFolded = 0;
-    if (!xmlOut.empty() || verify)
+    if (!xmlOut.empty() || !svgOut.empty() || verify)
         xmlText = m2j::renderMusicXml(data, key, lyricPtr, &xmlOctaveFolded,
                                       &xmlBendFolded);
     if (!xmlOut.empty()) {
         if (!writeOutputFile(xmlOut, xmlText, "MusicXML")) return 1;
         std::cout << "MusicXML 已写入: " << xmlOut << "\n";
+    }
+    // 五线谱 SVG 只从上面这份 MusicXML 再渲染一次：不另开一条从 MidiData
+    // 出发的判据，免得音名/连音/歌词在两条路上各自说谎。
+    if (!svgOut.empty()) {
+        const std::string svgText = m2j::renderStaffSvg(xmlText);
+        if (svgText.empty()) {
+            std::cerr << "错误: SVG 五线谱生成失败（MusicXML 结构无法解析）\n";
+            return 6;
+        }
+        if (!writeOutputFile(svgOut, svgText, "SVG 五线谱")) return 1;
+        std::cout << "SVG 五线谱已写入: " << svgOut << "\n";
     }
     // <octave> 只允许 0~9（C0~C9），MIDI 音高 0~11 在格式里表示不了，writer
     // 按整八度折回记谱（音级不变）。与 --transpose 折回同样是「照实说」：

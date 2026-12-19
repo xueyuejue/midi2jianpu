@@ -8369,6 +8369,55 @@ def main():
           "MusicXML 的 <pitch> 等于源音数 9，实际 %d 个" % xml198.count("<pitch>"),
           xml198[:260])
 
+    group("[199] v1.299.0 SVG 五线谱：从同一份 MusicXML 渲染，符号数可独立数出")
+    # 参考项目 MidiSheetMusicC 是 GDI+/JPEG、Windows 专用；本项目选择
+    # 自包含 SVG：CLI / WASM / 网页下载共用 renderStaffSvg()，且它只吃
+    # renderMusicXml() 的产物，不另开一条音名/节奏判据。
+    mid199 = os.path.join(FIXTURES, "modulation.mid")
+    x199a = os.path.join(tmp, "staff_a.xml")
+    x199b = os.path.join(tmp, "staff_b.xml")
+    s199a = os.path.join(tmp, "staff_a.svg")
+    s199b = os.path.join(tmp, "staff_b.svg")
+    rc199a, so199a, se199a = run(exe, mid199, "--musicxml", x199a, "--svg", s199a)
+    rc199b, _, _ = run(exe, mid199, "--musicxml", x199b)
+    check(rc199a == 0, "--svg 与 --musicxml 同时给出时正常退出",
+          "%d %s" % (rc199a, (so199a + se199a)[-200:]))
+    check(rc199b == 0 and os.path.exists(s199a), "SVG 文件确实落盘",
+          "%d %s" % (rc199b, s199a))
+    xml199 = open(x199a, encoding="utf-8").read()
+    xml199b = open(x199b, encoding="utf-8").read()
+    check(xml199 == xml199b, "加 --svg 不改变 MusicXML 一个字节")
+    svg199 = open(s199a, encoding="utf-8").read()
+    run(exe, mid199, "--svg", s199b)
+    check(svg199 == open(s199b, encoding="utf-8").read(),
+          "同一输入的 SVG 逐字节同输出")
+    rx199 = ET.fromstring(xml199)
+    rs199 = ET.fromstring(svg199)
+    def nx199(tag): return len(rx199.findall(".//" + tag))
+    def ns199(cls): return len(rs199.findall('.//*[@class="%s"]' % cls))
+    pairs199 = [("pitch", "notehead"), ("rest", "rest"), ("lyric", "lyric"),
+                ("harmony", "harmony"), ("beam", "beam")]
+    mism199 = [(a, b, nx199(a), ns199(b)) for a, b in pairs199 if nx199(a) != ns199(b)]
+    check(not mism199, "符头/休止/歌词/和弦/连梁逐个与 MusicXML 对得上账",
+          str(mism199))
+    tie199 = len([t for t in rx199.findall(".//tie") if t.get("type") == "stop"])
+    check(tie199 == ns199("tie"), "延音线弧数等于 XML 的 tie stop 数",
+          "%d/%d" % (tie199, ns199("tie")))
+    staff199 = 0
+    for part199 in rx199.findall("part"):
+        st199 = 1
+        for m199 in part199.findall("measure"):
+            at199 = m199.find("attributes")
+            if at199 is not None and at199.find("staves") is not None:
+                st199 = int(at199.find("staves").text)
+            staff199 += 5 * st199
+    check(staff199 == ns199("staff") and ns199("clef") * 5 == staff199,
+          "每小节每谱表五行谱线、各配一把谱号",
+          "%d/%d/%d" % (staff199, ns199("staff"), ns199("clef")))
+    check("春" in svg199 or not nx199("lyric"), "中文歌词原样进 SVG")
+    check("<script" not in svg199 and "http://www.w3.org/2000/svg" in svg199,
+          "SVG 自包含且无脚本")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

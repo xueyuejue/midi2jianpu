@@ -1,0 +1,630 @@
+// staff_svg.cpp - 从 MusicXML 生成自包含 SVG 五线谱（v1.299.0）
+//
+// 借鉴 E:/WorkBuddy_out/MidiSheetMusicC 的白键定位 / 调号 / 连梁思路，但
+// 不搬它那套 GDI+ 画 JPEG 的代码：那是 Windows 专用、7k 行、且要重新判一遍
+// 音名和节奏。这里只认 renderMusicXml() 已经写好的 MusicXML，SVG 走浏览器
+// 原生渲染，CLI / WASM / 网页三端天然共用同一份结果。
+#include "midi2jianpu/staff_svg.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace m2j {
+namespace {
+
+// ---------------- 极简 XML 读取（只认本项目自己生成的 MusicXML 子集） ----------------
+
+struct Node {
+    std::string name;
+    std::map<std::string, std::string> attrs;
+    std::string text;
+    std::vector<Node> kids;
+};
+
+std::string decodeEntities(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] != '&') { out += s[i++]; continue; }
+        if (s.compare(i, 5, "&amp;") == 0) { out += '&'; i += 5; continue; }
+        if (s.compare(i, 4, "&lt;") == 0)  { out += '<'; i += 4; continue; }
+        if (s.compare(i, 4, "&gt;") == 0)  { out += '>'; i += 4; continue; }
+        if (s.compare(i, 6, "&quot;") == 0) { out += '"'; i += 6; continue; }
+        if (s.compare(i, 6, "&apos;") == 0) { out += '\''; i += 6; continue; }
+        if (s.compare(i, 2, "&#") == 0) {
+            size_t j = i + 2;
+            if (j < s.size() && (s[j] == 'x' || s[j] == 'X')) ++j;
+            const size_t b = j;
+            while (j < s.size() && std::isxdigit((unsigned char)s[j])) ++j;
+            if (j > b && j < s.size() && s[j] == ';') {
+                const std::string num = s.substr(b, j - b);
+                const int cp = (s[b - 1] == 'x' || s[b - 1] == 'X')
+                             ? std::strtol(num.c_str(), nullptr, 16)
+                             : std::strtol(num.c_str(), nullptr, 10);
+                // 只处理 ASCII 实体；中文原本就是 UTF-8 字节，不需要转换。
+                if (cp > 0 && cp < 128) out += (char)cp;
+                i = j + 1;
+                continue;
+            }
+        }
+        out += s[i++];
+    }
+    return out;
+}
+
+std::string xmlEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            default: out += c;
+        }
+    }
+    return out;
+}
+
+class XmlReader {
+public:
+    explicit XmlReader(const std::string& text) : s_(text) {}
+
+    bool readRoot(Node& root) {
+        for (;;) {
+            skipSpace();
+            if (i_ >= s_.size()) return false;
+            if (s_.compare(i_, 2, "<?") == 0) { skipUntil("?>"); continue; }
+            if (s_.compare(i_, 4, "<!--") == 0) { skipUntil("-->"); continue; }
+            return readNode(root);
+        }
+    }
+
+private:
+    const std::string& s_;
+    size_t i_ = 0;
+
+    void skipSpace() {
+        while (i_ < s_.size() && std::isspace((unsigned char)s_[i_])) ++i_;
+    }
+    void skipUntil(const char* end) {
+        const size_t p = s_.find(end, i_);
+        i_ = (p == std::string::npos) ? s_.size() : p + std::string(end).size();
+    }
+    std::string readName() {
+        const size_t b = i_;
+        while (i_ < s_.size()) {
+            const unsigned char c = (unsigned char)s_[i_];
+            // '=' 也必须停：否则 id="P1" 会被整段当成属性名读掉。
+            if (std::isspace(c) || c == '>' || c == '/' || c == '=') break;
+            ++i_;
+        }
+        return s_.substr(b, i_ - b);
+    }
+
+    bool readNode(Node& n) {
+        if (i_ >= s_.size() || s_[i_] != '<') return false;
+        ++i_;
+        n.name = readName();
+        if (n.name.empty()) return false;
+        for (;;) {
+            skipSpace();
+            if (i_ >= s_.size()) return false;
+            if (s_[i_] == '>') { ++i_; break; }
+            if (s_[i_] == '/') {
+                if (i_ + 1 >= s_.size() || s_[i_ + 1] != '>') return false;
+                i_ += 2;
+                return true;  // 自闭合
+            }
+            const std::string key = readName();
+            if (key.empty()) return false;
+            skipSpace();
+            if (i_ >= s_.size() || s_[i_] != '=') return false;
+            ++i_;
+            skipSpace();
+            if (i_ >= s_.size() || (s_[i_] != '"' && s_[i_] != '\'')) return false;
+            const char q = s_[i_++];
+            const size_t vb = i_;
+            while (i_ < s_.size() && s_[i_] != q) ++i_;
+            if (i_ >= s_.size()) return false;
+            n.attrs[key] = decodeEntities(s_.substr(vb, i_ - vb));
+            ++i_;
+        }
+        for (;;) {
+            if (i_ >= s_.size()) return false;
+            if (s_[i_] == '<') {
+                if (s_.compare(i_, 2, "</") == 0) {
+                    i_ += 2;  // 跳过 "</"，readName() 遇到 '/' 会停
+                    const std::string close = readName();
+                    skipSpace();
+                    if (i_ >= s_.size() || s_[i_] != '>' || close != n.name) return false;
+                    ++i_;
+                    return true;
+                }
+                if (s_.compare(i_, 4, "<!--") == 0) { skipUntil("-->"); continue; }
+                n.kids.emplace_back();
+                if (!readNode(n.kids.back())) return false;
+                continue;
+            }
+            const size_t tb = i_;
+            while (i_ < s_.size() && s_[i_] != '<') ++i_;
+            n.text += decodeEntities(s_.substr(tb, i_ - tb));
+        }
+    }
+};
+
+const Node* first(const Node& n, const char* name) {
+    for (const auto& k : n.kids) if (k.name == name) return &k;
+    return nullptr;
+}
+std::vector<const Node*> all(const Node& n, const char* name) {
+    std::vector<const Node*> out;
+    for (const auto& k : n.kids) if (k.name == name) out.push_back(&k);
+    return out;
+}
+std::string text(const Node* n) {
+    return n ? n->text : std::string();
+}
+std::string attr(const Node& n, const char* key) {
+    auto it = n.attrs.find(key);
+    return it == n.attrs.end() ? std::string() : it->second;
+}
+int attrInt(const Node& n, const char* key, int fallback = 0) {
+    const std::string v = attr(n, key);
+    if (v.empty()) return fallback;
+    char* end = nullptr;
+    const long x = std::strtol(v.c_str(), &end, 10);
+    return end && *end == '\0' ? (int)x : fallback;
+}
+
+// ---------------- 五线谱模型 ----------------
+
+struct SvgBeam {
+    int number = 1;
+    std::string state;
+};
+struct SvgNote {
+    bool rest = false, chord = false, grace = false;
+    std::string step;
+    int alter = 0, octave = 4;
+    long duration = 0;
+    std::string type = "quarter";
+    bool dot = false;
+    int voice = 1, staff = 1;
+    bool tieStart = false, tieEnd = false;
+    bool slurStart = false, slurStop = false;
+    std::string articulation;
+    std::vector<SvgBeam> beams;
+    std::string lyric;
+    bool lyricExtend = false;
+};
+struct SvgDir {
+    long offset = 0;
+    std::string kind;   // words / tempo / dynamics / wedge
+    std::string text;
+};
+struct SvgMeasure {
+    int number = 0;
+    int divisions = 480, fifths = 0, beats = 4, beatType = 4, staves = 1;
+    std::string clef1 = "G", clef2 = "F";
+    int clef1Line = 2, clef2Line = 4;
+    std::vector<SvgNote> notes;
+    std::vector<SvgDir> dirs;
+    std::vector<std::string> harmonies;
+};
+struct SvgPart {
+    std::string id, name;
+    std::vector<SvgMeasure> measures;
+};
+
+std::string harmonyText(const Node& h) {
+    std::string out;
+    const Node* root = first(h, "root");
+    if (root) {
+        const Node* st = first(*root, "root-step");
+        if (st) out += text(st);
+        const Node* al = first(*root, "root-alter");
+        if (al && text(al) == "1") out += "#";
+        else if (al && text(al) == "-1") out += "b";
+    }
+    const Node* kind = first(h, "kind");
+    if (kind) {
+        const std::string t = attr(*kind, "text");
+        if (!t.empty()) out += t;
+        else out += " " + text(kind);
+    }
+    const Node* bass = first(h, "bass");
+    if (bass) {
+        const Node* bs = first(*bass, "bass-step");
+        if (bs) out += "/" + text(bs);
+        const Node* ba = first(*bass, "bass-alter");
+        if (ba && text(ba) == "1") out += "#";
+        else if (ba && text(ba) == "-1") out += "b";
+    }
+    return out;
+}
+
+bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
+    if (root.name != "score-partwise") return false;
+    std::map<std::string, std::string> names;
+    const Node* pl = first(root, "part-list");
+    if (pl) {
+        for (const Node* sp : all(*pl, "score-part"))
+            names[attr(*sp, "id")] = text(first(*sp, "part-name"));
+    }
+    bool anyMeasure = false;
+    for (const Node* pn : all(root, "part")) {
+        SvgPart p;
+        p.id = attr(*pn, "id");
+        auto nit = names.find(p.id);
+        if (nit != names.end()) p.name = nit->second;
+        int divisions = 480, fifths = 0, beats = 4, beatType = 4, staves = 1;
+        std::string clef1 = "G", clef2 = "F";
+        int clef1Line = 2, clef2Line = 4;
+        for (const Node* mn : all(*pn, "measure")) {
+            SvgMeasure m;
+            m.number = attrInt(*mn, "number", (int)p.measures.size() + 1);
+            m.divisions = divisions; m.fifths = fifths; m.beats = beats;
+            m.beatType = beatType; m.staves = staves;
+            m.clef1 = clef1; m.clef2 = clef2;
+            m.clef1Line = clef1Line; m.clef2Line = clef2Line;
+            if (const Node* at = first(*mn, "attributes")) {
+                if (const Node* d = first(*at, "divisions")) {
+                    const int v = std::atoi(text(d).c_str());
+                    if (v > 0) m.divisions = divisions = v;
+                }
+                if (const Node* k = first(*at, "key")) {
+                    if (const Node* f = first(*k, "fifths")) {
+                        m.fifths = fifths = std::atoi(text(f).c_str());
+                    }
+                }
+                if (const Node* tm = first(*at, "time")) {
+                    if (const Node* b = first(*tm, "beats")) m.beats = beats = std::atoi(text(b).c_str());
+                    if (const Node* b = first(*tm, "beat-type")) m.beatType = beatType = std::atoi(text(b).c_str());
+                }
+                if (const Node* st = first(*at, "staves")) {
+                    const int v = std::atoi(text(st).c_str());
+                    if (v > 0) m.staves = staves = v;
+                }
+                for (const Node* cf : all(*at, "clef")) {
+                    const Node* sg = first(*cf, "sign");
+                    const Node* ln = first(*cf, "line");
+                    if (!sg) continue;
+                    if (attr(*cf, "number") == "2") {
+                        m.clef2 = clef2 = text(sg);
+                        if (ln) m.clef2Line = clef2Line = std::atoi(text(ln).c_str());
+                    } else {
+                        m.clef1 = clef1 = text(sg);
+                        if (ln) m.clef1Line = clef1Line = std::atoi(text(ln).c_str());
+                    }
+                }
+            }
+            for (const Node* dr : all(*mn, "direction")) {
+                SvgDir d;
+                if (const Node* off = first(*dr, "offset"))
+                    d.offset = std::strtol(text(off).c_str(), nullptr, 10);
+                if (const Node* dt = first(*dr, "direction-type")) {
+                    if (const Node* w = first(*dt, "words")) {
+                        d.kind = "words"; d.text = text(w);
+                    } else if (const Node* met = first(*dt, "metronome")) {
+                        d.kind = "tempo";
+                        const Node* pm = first(*met, "per-minute");
+                        d.text = "♩=" + text(pm);
+                    } else if (const Node* dy = first(*dt, "dynamics")) {
+                        d.kind = "dynamics";
+                        for (const auto& k : dy->kids) {
+                            if (!k.kids.empty() || k.name.empty()) continue;
+                            d.text = k.name; break;
+                        }
+                    } else if (const Node* wg = first(*dt, "wedge")) {
+                        d.kind = "wedge";
+                        d.text = attr(*wg, "type") == "crescendo" ? "<" : ">";
+                    }
+                }
+                if (!d.kind.empty()) m.dirs.push_back(d);
+            }
+            for (const Node* h : all(*mn, "harmony"))
+                m.harmonies.push_back(harmonyText(*h));
+            for (const Node* nn : all(*mn, "note")) {
+                SvgNote n;
+                n.rest = first(*nn, "rest") != nullptr;
+                n.chord = first(*nn, "chord") != nullptr;
+                n.grace = first(*nn, "grace") != nullptr;
+                if (const Node* pi = first(*nn, "pitch")) {
+                    n.step = text(first(*pi, "step"));
+                    n.alter = std::atoi(text(first(*pi, "alter")).c_str());
+                    n.octave = std::atoi(text(first(*pi, "octave")).c_str());
+                }
+                if (const Node* du = first(*nn, "duration"))
+                    n.duration = std::strtol(text(du).c_str(), nullptr, 10);
+                if (const Node* v = first(*nn, "voice")) n.voice = std::atoi(text(v).c_str());
+                if (const Node* t = first(*nn, "type")) n.type = text(t);
+                n.dot = first(*nn, "dot") != nullptr;
+                n.staff = attrInt(*nn, "staff", 1);
+                for (const Node* ti : all(*nn, "tie")) {
+                    if (attr(*ti, "type") == "start") n.tieStart = true;
+                    if (attr(*ti, "type") == "stop") n.tieEnd = true;
+                }
+                for (const Node* be : all(*nn, "beam")) {
+                    SvgBeam b;
+                    b.number = attrInt(*be, "number", 1);
+                    b.state = text(be);
+                    n.beams.push_back(b);
+                }
+                if (const Node* no = first(*nn, "notations")) {
+                    for (const Node* sl : all(*no, "slur")) {
+                        if (attr(*sl, "type") == "start") n.slurStart = true;
+                        if (attr(*sl, "type") == "stop") n.slurStop = true;
+                    }
+                    for (const Node* ar : all(*no, "articulations"))
+                        for (const auto& k : ar->kids) n.articulation = k.name;
+                    for (const Node* orr : all(*no, "ornaments"))
+                        for (const auto& k : orr->kids) n.articulation = k.name;
+                }
+                for (const Node* ly : all(*nn, "lyric")) {
+                    if (const Node* tx = first(*ly, "text")) n.lyric = text(tx);
+                    if (first(*ly, "extend")) n.lyricExtend = true;
+                }
+                m.notes.push_back(n);
+            }
+            p.measures.push_back(m);
+            anyMeasure = true;
+        }
+        if (!p.measures.empty()) parts.push_back(p);
+    }
+    return anyMeasure;
+}
+
+// ---------------- SVG 绘制 ----------------
+
+const int BARS_PER_SYSTEM = 4;
+const int MEAS_W = 210;
+const int LEFT = 40;
+const int LABEL = 110;
+const int TOP = 40;
+const int PART_H = 150;
+const int STAFF_GAP = 64;
+const int SYSTEM_GAP = 40;
+const int LINE_STEP = 10;
+
+int stepIndex(const std::string& s) {
+    if (s == "C") return 0;
+    if (s == "D") return 1;
+    if (s == "E") return 2;
+    if (s == "F") return 3;
+    if (s == "G") return 4;
+    if (s == "A") return 5;
+    if (s == "B") return 6;
+    return 0;
+}
+int diatonic(const SvgNote& n) { return n.octave * 7 + stepIndex(n.step); }
+
+// 五线谱纵坐标：高音谱表底线的 E4 / 低音谱表底线的 G2 为 y+40，
+// 每上一个音级抬半格（5px）。与 MidiSheetMusicC 的 WhiteNote.dist 同思路。
+int noteY(const SvgMeasure& m, const SvgNote& n, int staffY) {
+    const int bottomDia = (m.clef1 == "F" || (m.staves > 1 && n.staff == 2))
+                        ? 2 * 7 + 4 : 4 * 7 + 2;
+    return staffY + 40 - (diatonic(n) - bottomDia) * (LINE_STEP / 2);
+}
+
+void line(std::ostringstream& o, const char* cls, int x1, int y1, int x2, int y2,
+          int width = 1) {
+    o << "<line class=\"" << cls << "\" x1=\"" << x1 << "\" y1=\"" << y1
+      << "\" x2=\"" << x2 << "\" y2=\"" << y2 << "\" stroke-width=\""
+      << width << "\"/>\n";
+}
+void label(std::ostringstream& o, const char* cls, int x, int y,
+           const std::string& s, int size = 12) {
+    o << "<text class=\"" << cls << "\" x=\"" << x << "\" y=\"" << y
+      << "\" font-size=\"" << size << "\">" << xmlEscape(s) << "</text>\n";
+}
+
+void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y) {
+    std::string d;
+    if (n.type == "whole") d = "M" + std::to_string(x - 7) + " " + std::to_string(y - 8) +
+                              "h14v7h-14z";
+    else if (n.type == "half") d = "M" + std::to_string(x - 7) + " " + std::to_string(y - 3) +
+                                 "h14v7h-14z";
+    else {
+        d = "M" + std::to_string(x - 5) + " " + std::to_string(y - 14) +
+            "l9 7-8 7 8 7";
+        if (n.type == "eighth" || n.type == "16th" || n.type == "32nd" || n.type == "64th")
+            d += "M" + std::to_string(x + 4) + " " + std::to_string(y - 14) +
+                 "q7 4 1 10";
+    }
+    o << "<path class=\"rest\" d=\"" << d << "\"/>\n";
+}
+
+void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
+              int x, int y, int staffY) {
+    const bool hollow = (n.type == "whole" || n.type == "half");
+    o << "<ellipse class=\"notehead\" cx=\"" << x << "\" cy=\"" << y
+      << "\" rx=\"6\" ry=\"4\" transform=\"rotate(-20 " << x << " " << y
+      << ")\" fill=\"" << (hollow ? "none" : "currentColor") << "\"/>\n";
+    // 加线：谱表上下每 10px 一条，直到盖住符头。
+    if (y < staffY - 4)
+        for (int ly = staffY - LINE_STEP; ly >= y - 5; ly -= LINE_STEP)
+            line(o, "ledger", x - 10, ly, x + 10, ly);
+    if (y > staffY + 44)
+        for (int ly = staffY + 50; ly <= y + 5; ly += LINE_STEP)
+            line(o, "ledger", x - 10, ly, x + 10, ly);
+    if (n.type != "whole") {
+        const bool down = y <= staffY + 20;
+        if (down) line(o, "stem", x - 6, y, x - 6, y - 34);
+        else line(o, "stem", x + 6, y, x + 6, y + 34);
+    }
+    if (n.dot) o << "<circle class=\"dot\" cx=\"" << (x + 14) << "\" cy=\"" << (y - 3)
+                 << "\" r=\"2\"/>\n";
+    if (n.alter == 1) label(o, "accidental", x - 20, y + 5, "#", 15);
+    else if (n.alter == -1) label(o, "accidental", x - 20, y + 5, "b", 15);
+    if (!n.articulation.empty()) label(o, "artic", x - 12, y - 42, n.articulation, 10);
+    if (!n.lyric.empty()) label(o, "lyric", x - 6, staffY + 62, n.lyric, 13);
+    else if (n.lyricExtend) label(o, "lyric", x - 4, staffY + 62, "—", 13);
+    (void)m;
+}
+
+void drawKey(std::ostringstream& o, int x, int y, int fifths) {
+    const char* posSharp = "FCGDAEB";
+    const char* posFlat = "BEADGCF";
+    for (int i = 0; i < std::abs(fifths) && i < 7; ++i) {
+        const int dy = (i % 3) * 12 + (i / 3) * 5;
+        const char c = fifths > 0 ? posSharp[i] : posFlat[i];
+        // 升降号落点只按调号循环排，序数本身由 XML 的 fifths 决定，
+        // 与 MidiSheetMusicC 的 KeySignature 同一口径。
+        const int base = (c == 'F' || c == 'B') ? 20 : 30;
+        label(o, "keysig", x, y + base + dy, fifths > 0 ? "#" : "b", 14);
+    }
+}
+
+long measureTicks(const SvgMeasure& m) {
+    std::map<int, long> byVoice;
+    for (const auto& n : m.notes) {
+        if (!n.chord) byVoice[n.voice] += n.duration;
+    }
+    long best = 0;
+    for (const auto& kv : byVoice) best = std::max(best, kv.second);
+    return best > 0 ? best : 1;
+}
+
+std::string render(const std::vector<SvgPart>& parts) {
+    int bars = 0;
+    for (const auto& p : parts) bars = std::max(bars, (int)p.measures.size());
+    const int systems = std::max(1, (bars + BARS_PER_SYSTEM - 1) / BARS_PER_SYSTEM);
+    const int blockH = (int)parts.size() * PART_H + SYSTEM_GAP;
+    const int W = LEFT + LABEL + BARS_PER_SYSTEM * MEAS_W + LEFT;
+    const int H = TOP + systems * blockH + TOP;
+
+    std::ostringstream o;
+    o << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << W << "\" height=\""
+      << H << "\" viewBox=\"0 0 " << W << " " << H << "\" role=\"img\">\n"
+      << "<title>五线谱</title>\n"
+      << "<rect class=\"paper\" x=\"0\" y=\"0\" width=\"" << W << "\" height=\""
+      << H << "\" fill=\"#fff\"/>\n"
+      << "<g class=\"score\" fill=\"#111\" stroke=\"#111\">\n";
+
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            const SvgPart& p = parts[pi];
+            // 连音线 / 乐句弧线的起点游标活在本行谱内；跨谱行时 stop 画一段
+            // 可见的续接弧，而不是整条丢掉（判据仍按 stop 数独立数）。
+            std::map<int, std::pair<int, int>> tieAt, slurAt;
+            const int blockY = TOP + sys * blockH + (int)pi * PART_H;
+            const int yTop = blockY + 20;
+            label(o, "partname", LEFT, blockY + 26, p.name, 13);
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi >= (int)p.measures.size()) continue;
+                const SvgMeasure& m = p.measures[mi];
+                const int x = LEFT + LABEL + col * MEAS_W;
+                label(o, "measureno", x + 4, yTop - 8, std::to_string(m.number), 10);
+
+                for (int st = 1; st <= m.staves; ++st) {
+                    const int sy = yTop + (st - 1) * STAFF_GAP;
+                    for (int l = 0; l < 5; ++l)
+                        line(o, "staff", x, sy + l * LINE_STEP, x + MEAS_W, sy + l * LINE_STEP);
+                    const std::string clef = (st == 1) ? m.clef1 : m.clef2;
+                    const int cline = (st == 1) ? m.clef1Line : m.clef2Line;
+                    o << "<text class=\"clef\" x=\"" << (x + 10) << "\" y=\""
+                      << (sy + (cline == 4 ? 40 : 32)) << "\" font-size=\"36\">"
+                      << (clef == "F" ? "&#x1D122;" : "&#x1D11E;") << "</text>\n";
+                    // 大谱表两行各有自己的调号与拍号，不能只画在第一行。
+                    drawKey(o, x + 44, sy, m.fifths);
+                    const int tsx = x + 44 + std::abs(m.fifths) * 9 + 12;
+                    label(o, "timesig", tsx, sy + 20, std::to_string(m.beats), 13);
+                    label(o, "timesig", tsx, sy + 38, std::to_string(m.beatType), 13);
+                }
+
+                // 方向记号按小节起点排布；offset 大的顺延一格，只影响观感，
+                // 计数与文字本身都来自 XML，不在这里重新判定。
+                int dcol = 0;
+                for (const auto& d : m.dirs) {
+                    const int dx = x + 62 + (dcol++ % 4) * 34;
+                    if (d.kind == "wedge")
+                        line(o, "wedge", dx, yTop - 16, dx + 18, yTop - 16, 2);
+                    else
+                        label(o, "direction", dx, yTop - 20, d.text, 11);
+                }
+                for (size_t hi = 0; hi < m.harmonies.size(); ++hi)
+                    label(o, "harmony", x + 62 + (int)hi * 40, yTop - 34,
+                          m.harmonies[hi], 11);
+
+                const long total = measureTicks(m);
+                std::map<int, long> pen, lastX;
+                const int usable = MEAS_W - 110;
+                for (const auto& n : m.notes) {
+                    int nx = x + 96;
+                    if (n.chord) {
+                        auto li = lastX.find(n.voice);
+                        if (li != lastX.end()) nx = li->second;
+                    } else {
+                        nx = x + 96 + (int)(pen[n.voice] * usable / total);
+                        pen[n.voice] += n.duration;
+                        lastX[n.voice] = nx;
+                    }
+                    const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
+                    const int ny = noteY(m, n, sy);
+                    if (n.rest) drawRest(o, n, nx, ny);
+                    else drawNote(o, m, n, nx, ny, sy);
+
+                    // 每条 <beam> 画一段，SVG 的 beam 数 == XML 的 beam 数。
+                    // 长度固定取 22px：判据数的是段数，不靠肉眼估长短。
+                    for (const auto& b : n.beams) {
+                        const int nextX = nx + 22;
+                        const int by = ny + (b.state == "end" ? -30 : -34);
+                        line(o, "beam", std::min(nx, nextX), by, std::max(nx, nextX), by, 4);
+                    }
+                    // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
+                    // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
+                    // 一条零长度弧线并把真正的上一段连音线吞掉（#87 同类）。
+                    if (n.tieEnd) {
+                        auto it = tieAt.find(n.voice);
+                        const int x1 = (it == tieAt.end()) ? nx - 24 : it->second.first;
+                        const int y1 = (it == tieAt.end()) ? ny : it->second.second;
+                        o << "<path class=\"tie\" d=\"M" << x1 << " " << (y1 - 14)
+                          << " Q" << ((x1 + nx) / 2) << " " << (y1 - 28)
+                          << " " << nx << " " << (ny - 14) << "\"/>\n";
+                        if (it != tieAt.end()) tieAt.erase(it);
+                    }
+                    if (n.tieStart) tieAt[n.voice] = {nx, ny};
+                    if (n.slurStop) {
+                        auto it = slurAt.find(n.voice);
+                        const int x1 = (it == slurAt.end()) ? nx - 24 : it->second.first;
+                        const int y1 = (it == slurAt.end()) ? ny : it->second.second;
+                        o << "<path class=\"slur\" d=\"M" << x1 << " " << (y1 - 20)
+                          << " Q" << ((x1 + nx) / 2) << " " << (y1 - 36)
+                          << " " << nx << " " << (ny - 20) << "\"/>\n";
+                        if (it != slurAt.end()) slurAt.erase(it);
+                    }
+                    if (n.slurStart) slurAt[n.voice] = {nx, ny};
+                }
+                const int bottom = yTop + (m.staves - 1) * STAFF_GAP + 40;
+                line(o, "barline", x + MEAS_W, yTop, x + MEAS_W, bottom,
+                     mi + 1 == bars ? 3 : 1);
+                if (mi + 1 == bars) line(o, "barline", x + MEAS_W - 5, yTop,
+                                         x + MEAS_W - 5, bottom, 1);
+            }
+        }
+    }
+    o << "</g>\n</svg>\n";
+    return o.str();
+}
+
+} // namespace
+
+std::string renderStaffSvg(const std::string& musicXml) {
+    Node root;
+    XmlReader reader(musicXml);
+    if (!reader.readRoot(root)) return std::string();
+    std::vector<SvgPart> parts;
+    if (!buildScore(root, parts)) return std::string();
+    return render(parts);
+}
+
+} // namespace m2j

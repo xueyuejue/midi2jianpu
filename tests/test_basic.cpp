@@ -9,6 +9,7 @@
 //       MusicXML 休止符时值与 <type>/<dot/> 的严格一致。
 #include "midi2jianpu/notation.hpp"
 #include "midi2jianpu/musicxml_writer.hpp"
+#include "midi2jianpu/staff_svg.hpp"
 #include "midi2jianpu/html_writer.hpp"
 #include "midi2jianpu/xml_verify.hpp"
 #include "midi2jianpu/text_verify.hpp"
@@ -16520,6 +16521,78 @@ int main() {
             up.tempoChanges.push_back({480 + k * 120, 125.0 + k * 5.0});
         check(tempoRampCount(up) == 1,
               "小节内真渐快仍计 1 处: " + std::to_string(tempoRampCount(up)));
+    }
+
+    // ---- v1.299.0：SVG 五线谱从 MusicXML 同一份产物渲染 ----
+    // 只从 renderMusicXml() 的文本出发，不另开一条 MidiData 判据；否则音名
+    // 拼写 / 连音 / 歌词在两条路上各自正确也会彼此说谎（#66/#70）。
+    {
+        check(renderStaffSvg("").empty(), "空输入不交出半张谱");
+        check(renderStaffSvg("<score-partwise><part/></score-partwise>").empty(),
+              "没有 measure 的 XML 不交出空谱");
+
+        const KeyEstimate ck{0, true};
+        MidiData dm;
+        dm.division = 480;
+        dm.timeSig.valid = true;
+        dm.timeSig = TimeSignature{4, 2, true};
+        dm.keySig = KeySignature{0, false, true};
+        dm.trackNames[0] = "Vocal";
+        NoteEvent cn;
+        cn.track = 0; cn.channel = 0; cn.velocity = 96; cn.durationTicks = 480;
+        for (int i = 0; i < 4; ++i) {
+            cn.pitch = 60 + i; cn.startTicks = i * 480;
+            cn.startSeconds = i * 0.5; cn.durationSeconds = 0.5;
+            dm.notes.push_back(cn);
+        }
+        const std::string cx = renderMusicXml(dm, ck);
+        const std::string cs = renderStaffSvg(cx);
+        check(cs.find("<svg xmlns=") != std::string::npos &&
+              cs.find("</svg>\n") != std::string::npos,
+              "生成的 SVG 是完整文档");
+        check(cs == renderStaffSvg(cx), "同一份 MusicXML 逐字节同输出（无时间戳）");
+        auto countOf = [](const std::string& s, const std::string& needle) {
+            size_t n = 0, p = 0;
+            while ((p = s.find(needle, p)) != std::string::npos) { ++n; p += needle.size(); }
+            return n;
+        };
+        check(countOf(cs, "class=\"notehead\"") == 4,
+              "四颗音画出四个符头，实际 " + std::to_string(countOf(cs, "class=\"notehead\"")));
+        check(countOf(cs, "class=\"staff\"") == 5,
+              "一小节五行谱线，实际 " + std::to_string(countOf(cs, "class=\"staff\"")));
+        check(countOf(cs, "class=\"clef\"") == 1, "高音谱号画在谱首");
+        check(countOf(cs, "class=\"timesig\"") == 2, "拍号上下两个数字");
+
+        // 手写 XML 把「连梁 / 歌词 / 延音线 / 和弦名 / 休止符」五种符号
+        // 各放一份，钉住 SVG 元素数 == XML 标记数，而不是只数符头。
+        const std::string hand =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<score-partwise version=\"3.1\"><part-list><score-part id=\"P1\">"
+            "<part-name>V</part-name></score-part></part-list>"
+            "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+            "<key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+            "<harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>"
+            "<note><pitch><step>C</step><octave>4</octave></pitch><duration>240</duration>"
+            "<voice>1</voice><type>eighth</type><beam number=\"1\">begin</beam>"
+            "<tie type=\"start\"/><lyric number=\"1\"><syllabic>single</syllabic>"
+            "<text>春</text></lyric></note>"
+            "<note><pitch><step>D</step><octave>4</octave></pitch><duration>240</duration>"
+            "<voice>1</voice><type>eighth</type><beam number=\"1\">end</beam>"
+            "<tie type=\"stop\"/></note>"
+            "<note><rest/><duration>480</duration><voice>1</voice><type>quarter</type></note>"
+            "</measure></part></score-partwise>";
+        const std::string hs = renderStaffSvg(hand);
+        check(!hs.empty(), "手写 MusicXML 子集能出谱");
+        check(countOf(hs, "class=\"notehead\"") == 2, "两个符头");
+        check(countOf(hs, "class=\"beam\"") == 2, "两条 <beam> 各画一段");
+        check(countOf(hs, "class=\"tie\"") == 1, "一对 tie 画出一条弧线");
+        check(countOf(hs, "class=\"lyric\"") == 1, "歌词挂到对应音符下");
+        check(countOf(hs, "class=\"harmony\"") == 1 && countOf(hs, "class=\"rest\"") == 1,
+              "和弦名与休止符都不丢");
+        check(hs.find("春") != std::string::npos, "中文歌词原样写进 SVG");
+        check(renderStaffSvg("<score-partwise>broken") .empty(),
+              "未闭合的 XML 不交出半张谱");
     }
 
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "

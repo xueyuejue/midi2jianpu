@@ -57,12 +57,13 @@ RC_MEANING = {
     3: "未提取到音符（空谱，或整份文件只有打击乐）",
     4: "选定的轨没有旋律音符",
     5: "输出自检未通过（只在 --verify 时出现，见 check_verify_buckets.py）",
+    6: "SVG 五线谱生成失败（只在 --svg 时出现，MusicXML 结构无法解析）",
 }
 PRODUCT_RC = set(RC_MEANING)
 
 # 本矩阵看不见、但产品合法会返回的码。差集判据要求「PRODUCT_RC - VALID_RC」
 # **正好**等于这一组：多一个说明有新出口没人量，少一个说明登记的码已作废。
-VERIFY_ONLY_RC = {5}
+VERIFY_ONLY_RC = {5, 6}
 
 MAIN_CPP = os.path.join(ROOT, "src", "main.cpp")
 
@@ -678,13 +679,13 @@ def self_test():
     ck(7 in return_codes_in("int main(int argc, char** argv) {"
                             " if (x) return 7; return 0; }"),
        "扫描器认得出没登记的野码 7（否则这条判据只是恒真）")
-    ck(rc_table_errors({0, 1, 2, 3, 4, 5, 6}) != [],
-       "产品多出码 6 时必须报「新出口没人量」: %r"
-       % (rc_table_errors({0, 1, 2, 3, 4, 5, 6}),))
-    ck(any("已经" in e and "不返回" in e for e in rc_table_errors({0, 1, 2, 3, 4})),
-       "产品不再返回 5 时必须报「登记项作废」: %r"
-       % (rc_table_errors({0, 1, 2, 3, 4}),))
-    ck(rc_table_errors({0, 1, 2, 3, 4, 5}) == [], "齐全时零错误")
+    ck(rc_table_errors({0, 1, 2, 3, 4, 5, 6, 7}) != [],
+       "产品多出码 7 时必须报「新出口没人量」: %r"
+       % (rc_table_errors({0, 1, 2, 3, 4, 5, 6, 7}),))
+    ck(any("已经" in e and "不返回" in e for e in rc_table_errors({0, 1, 2, 3, 4, 5})),
+       "产品不再返回 6 时必须报「登记项作废」: %r"
+       % (rc_table_errors({0, 1, 2, 3, 4, 5}),))
+    ck(rc_table_errors({0, 1, 2, 3, 4, 5, 6}) == [], "齐全时零错误")
     ck(rc_table_errors(None) != [], "源码读不到时不许当成通过")
 
     print("check_cli_matrix self-test: %d 项，%d 失败" % (n, len(failed)))
