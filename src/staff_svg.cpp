@@ -518,17 +518,30 @@ std::string render(const std::vector<SvgPart>& parts) {
             const int blockY = TOP + sys * blockH + (int)pi * PART_H;
             const int yTop = blockY + 20;
             label(o, "partname", LEFT, blockY + 26, p.name, 13);
+            // 谱号 / 调号 / 拍号按乐谱惯例只在「本行首小节」以及「记号发生
+            // 变化的小节」画，不能每小节重复贴一遍。游标活在本行本声部内：
+            // 换行后无任何记号也要重画首小节，中途变拍号 / 变调号 / 换谱表
+            // 则就地补画，缺一都会让后面小节的读谱口径失真（#87 同族）。
+            bool atLineStart = true;
+            int lastFifths = 0, lastBeats = 0, lastBeatType = 0;
+            std::string lastClef1, lastClef2;
+            bool haveHeader = false;
             for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
                 const int mi = sys * BARS_PER_SYSTEM + col;
                 if (mi >= (int)p.measures.size()) continue;
                 const SvgMeasure& m = p.measures[mi];
                 const int x = LEFT + LABEL + col * MEAS_W;
                 label(o, "measureno", x + 4, yTop - 8, std::to_string(m.number), 10);
+                const bool header = atLineStart || !haveHeader ||
+                    m.fifths != lastFifths || m.beats != lastBeats ||
+                    m.beatType != lastBeatType || m.clef1 != lastClef1 ||
+                    (m.staves > 1 && m.clef2 != lastClef2);
 
                 for (int st = 1; st <= m.staves; ++st) {
                     const int sy = yTop + (st - 1) * STAFF_GAP;
                     for (int l = 0; l < 5; ++l)
                         line(o, "staff", x, sy + l * LINE_STEP, x + MEAS_W, sy + l * LINE_STEP);
+                    if (!header) continue;
                     const std::string clef = (st == 1) ? m.clef1 : m.clef2;
                     const int cline = (st == 1) ? m.clef1Line : m.clef2Line;
                     o << "<text class=\"clef\" x=\"" << (x + 10) << "\" y=\""
@@ -540,6 +553,10 @@ std::string render(const std::vector<SvgPart>& parts) {
                     label(o, "timesig", tsx, sy + 20, std::to_string(m.beats), 13);
                     label(o, "timesig", tsx, sy + 38, std::to_string(m.beatType), 13);
                 }
+                atLineStart = false;
+                haveHeader = true;
+                lastFifths = m.fifths; lastBeats = m.beats; lastBeatType = m.beatType;
+                lastClef1 = m.clef1; lastClef2 = m.clef2;
 
                 // 方向记号按小节起点排布；offset 大的顺延一格，只影响观感，
                 // 计数与文字本身都来自 XML，不在这里重新判定。

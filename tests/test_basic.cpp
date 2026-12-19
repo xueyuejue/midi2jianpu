@@ -16591,6 +16591,37 @@ int main() {
         check(countOf(hs, "class=\"harmony\"") == 1 && countOf(hs, "class=\"rest\"") == 1,
               "和弦名与休止符都不丢");
         check(hs.find("春") != std::string::npos, "中文歌词原样写进 SVG");
+
+        // v1.300.0：谱号 / 调号 / 拍号只在「每行首小节」与「记号变化的
+        // 小节」画。早先每小节重复画一遍，16 小节会贴 16 把谱号、32 个
+        // 拍号数字——数得对，谱面却不是给人读的五线谱（#70 同数≠同义）。
+        auto mkMeasures = [](int n, bool vary) {
+            std::string s = "<score-partwise version=\"3.1\"><part id=\"P1\">";
+            for (int i = 1; i <= n; ++i) {
+                s += "<measure number=\"" + std::to_string(i) + "\">";
+                if (i == 1)
+                    s += "<attributes><divisions>480</divisions><key><fifths>0</fifths>"
+                         "</key><time><beats>4</beats><beat-type>4</beat-type></time>"
+                         "<clef><sign>G</sign><line>2</line></clef></attributes>";
+                if (vary && i == 2)
+                    s += "<attributes><time><beats>3</beats>"
+                         "<beat-type>4</beat-type></time></attributes>";
+                s += "<note><pitch><step>C</step><octave>4</octave></pitch>"
+                     "<duration>480</duration><type>quarter</type></note></measure>";
+            }
+            return s + "</part></score-partwise>";
+        };
+        const std::string five = renderStaffSvg(mkMeasures(5, false));
+        check(countOf(five, "class=\"clef\"") == 2,
+              "五小节跨两行谱，谱号只在每行首画一次");
+        check(countOf(five, "class=\"timesig\"") == 4,
+              "五小节跨两行谱，拍号只在每行首画一次");
+        const std::string vary = renderStaffSvg(mkMeasures(2, true));
+        check(countOf(vary, "class=\"clef\"") == 2,
+              "变拍号小节补画谱号");
+        check(countOf(vary, "class=\"timesig\"") == 4,
+              "变拍号小节补画拍号");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

@@ -6925,6 +6925,13 @@ check(!t142.includes('3(7 )'),
     'SVG 无错误节点、无脚本');
   check(svg158 === c.call('midi2jianpu_staff_svg', -1, 1),
     '两次导出逐字节同（无时间戳 / 无随机量）');
+  // v1.300.0：谱号只在每行首小节画；早先每小节重复画，谱号数会等于
+  // 小节数。这里数 measureno（每小节一个）作独立尺子，不依赖行数假设。
+  const clef158 = (svg158.match(/class="clef"/g) || []).length;
+  const bars158 = (svg158.match(/class="measureno"/g) || []).length;
+  check(clef158 > 0 && bars158 > 0 && clef158 < bars158,
+    '谱号数小于小节数（按行首画，不是每小节重复）',
+    `clef=${clef158} bars=${bars158}`);
 }
 
 if (failures.length) {

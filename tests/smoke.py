@@ -8411,9 +8411,24 @@ def main():
             if at199 is not None and at199.find("staves") is not None:
                 st199 = int(at199.find("staves").text)
             staff199 += 5 * st199
-    check(staff199 == ns199("staff") and ns199("clef") * 5 == staff199,
-          "每小节每谱表五行谱线、各配一把谱号",
-          "%d/%d/%d" % (staff199, ns199("staff"), ns199("clef")))
+    check(staff199 == ns199("staff"),
+          "每小节每谱表五行谱线",
+          "%d/%d" % (staff199, ns199("staff")))
+    # v1.300.0：谱号 / 拍号只在每行首小节与记号变化处画，不再每小节重复。
+    # modulation 12 小节/轨 × 2 轨 = 3 行 × 2 把 = 6 把谱号、12 个拍号数字。
+    check(ns199("clef") == 6 and ns199("timesig") == 12,
+          "谱号拍号按行首绘制，不是每小节重复一次",
+          "clef=%d timesig=%d" % (ns199("clef"), ns199("timesig")))
+    mid200 = os.path.join(FIXTURES, "meter.mid")
+    s200 = os.path.join(tmp, "staff_meter.svg")
+    rc200, so200, se200 = run(exe, mid200, "--svg", s200)
+    check(rc200 == 0 and os.path.exists(s200), "变拍号素材也能出 SVG",
+          "%d %s" % (rc200, (so200 + se200)[-200:]))
+    rx200 = ET.fromstring(open(s200, encoding="utf-8").read())
+    n200 = lambda cls: len(rx200.findall('.//*[@class="%s"]' % cls))
+    check(n200("clef") == 6 and n200("timesig") == 12,
+          "中途变拍号就地补画，谱号数仍小于小节数",
+          "clef=%d timesig=%d" % (n200("clef"), n200("timesig")))
     check("春" in svg199 or not nx199("lyric"), "中文歌词原样进 SVG")
     check("<script" not in svg199 and "http://www.w3.org/2000/svg" in svg199,
           "SVG 自包含且无脚本")

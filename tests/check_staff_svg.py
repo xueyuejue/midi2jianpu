@@ -40,21 +40,72 @@ PAIRS = [
 MIN_PIECES = 130
 
 
+BARS_PER_SYSTEM = 4
+
+
 def expected_staff_lines(xml_root):
-    """XML 里每 part 逐小节的有效 staves（缺省 1），乘 5 行。"""
-    total = 0
+    """(谱线数, 谱号数, 拍号数字数)。
+
+    谱线按每小节有效 staves（缺省 1）× 5 算；谱号 / 调号 / 拍号按乐谱
+    惯例只在「本行首小节」与「记号变化的小节」画，不能按小节数一刀切。
+    XML 的 attributes 只在变化时写，这里先累积出每小节的实际签名再数。
+    """
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    lines = 0
     clefs = 0
-    for part in xml_root.findall("part"):
+    timesigs = 0
+    for part in parts:
+        measures = part.findall("measure")
         staves = 1
-        for measure in part.findall("measure"):
+        fifths = 0
+        beats = 0
+        beat_type = 0
+        clef1 = "G"
+        clef2 = "G"
+        eff = []
+        for measure in measures:
             attrs = measure.find("attributes")
             if attrs is not None:
                 node = attrs.find("staves")
                 if node is not None and node.text and int(node.text) > 0:
                     staves = int(node.text)
-            total += 5 * staves
-            clefs += staves
-    return total, clefs
+                key = attrs.find("key")
+                if key is not None and key.find("fifths") is not None:
+                    fifths = int(key.find("fifths").text)
+                tm = attrs.find("time")
+                if tm is not None:
+                    if tm.find("beats") is not None:
+                        beats = int(tm.find("beats").text)
+                    if tm.find("beat-type") is not None:
+                        beat_type = int(tm.find("beat-type").text)
+                for cf in attrs.findall("clef"):
+                    sg = cf.find("sign")
+                    if sg is None:
+                        continue
+                    if cf.get("number") == "2":
+                        clef2 = sg.text
+                    else:
+                        clef1 = sg.text
+            eff.append((staves, fifths, beats, beat_type, clef1, clef2))
+            lines += 5 * staves
+        for sys in range(systems):
+            at_line_start = True
+            last = None
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(eff):
+                    continue
+                st, fi, be, bt, c1, c2 = eff[mi]
+                changed = last is None or fi != last[0] or be != last[1] or \
+                    bt != last[2] or c1 != last[3] or (st > 1 and c2 != last[4])
+                if at_line_start or changed:
+                    clefs += st
+                    timesigs += 2 * st  # 分子 / 分母各一条 <text>
+                at_line_start = False
+                last = (fi, be, bt, c1, c2)
+    return lines, clefs, timesigs
 
 
 def compare_counts(xml_root, svg_root):
@@ -69,8 +120,9 @@ def compare_counts(xml_root, svg_root):
     got = len(svg_root.findall('.//*[@class="tie"]'))
     if tie != got:
         errs.append(("tie", tie, got))
-    lines, clefs = expected_staff_lines(xml_root)
-    for label, want, cls in (("staff", lines, "staff"), ("clef", clefs, "clef")):
+    lines, clefs, timesigs = expected_staff_lines(xml_root)
+    for label, want, cls in (("staff", lines, "staff"), ("clef", clefs, "clef"),
+                             ("timesig", timesigs, "timesig")):
         got = len(svg_root.findall('.//*[@class="%s"]' % cls))
         if want != got:
             errs.append((label, want, got))
@@ -102,7 +154,8 @@ def self_test():
         '<text class="harmony"/><line class="beam"/><path class="tie"/>'
         '<text class="lyric"/><line class="staff"/><line class="staff"/>'
         '<line class="staff"/><line class="staff"/><line class="staff"/>'
-        '<text class="clef"/></g></svg>')
+        '<text class="clef"/><text class="timesig"/><text class="timesig"/>'
+        '</g></svg>')
     check(compare_counts(xml, good) == [], "符号齐全时对账通过")
     missing = ET.fromstring(
         '<svg xmlns="http://www.w3.org/2000/svg"><g>'
@@ -110,17 +163,33 @@ def self_test():
         '<text class="harmony"/><line class="beam"/>'
         '<text class="lyric"/><line class="staff"/><line class="staff"/>'
         '<line class="staff"/><line class="staff"/><line class="staff"/>'
-        '<text class="clef"/></g></svg>')
+        '<text class="clef"/><text class="timesig"/><text class="timesig"/>'
+        '</g></svg>')
     check(any(x[0] == "tie" for x in compare_counts(xml, missing)),
           "少一条延音线被点名，不放过")
     blank = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')
-    check(len(compare_counts(xml, blank)) == len(PAIRS) + 3,
+    check(len(compare_counts(xml, blank)) == len(PAIRS) + 4,
           "空 SVG 的每一类符号都报缺失（不空转）")
     two = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>2</staves></attributes></measure>'
         "</part></score-partwise>")
-    check(expected_staff_lines(two) == (10, 2), "大谱表两行各算 5 行谱线")
+    check(expected_staff_lines(two) == (10, 2, 4), "大谱表两行各算 5 行谱线")
+    varying = ET.fromstring(
+        '<score-partwise><part id="P1">'
+        '<measure number="1"><attributes><time><beats>4</beats>'
+        '<beat-type>4</beat-type></time></attributes></measure>'
+        '<measure number="2"><attributes><time><beats>3</beats>'
+        '<beat-type>4</beat-type></time></attributes></measure>'
+        "</part></score-partwise>")
+    check(expected_staff_lines(varying) == (10, 2, 4),
+          "变拍号小节补画谱号与拍号，不是每小节重复画")
+    five = ET.fromstring(
+        '<score-partwise><part id="P1">'
+        + "".join('<measure number="%d"/>' % i for i in range(1, 6))
+        + "</part></score-partwise>")
+    check(expected_staff_lines(five)[1] == 2,
+          "五行跨两行谱，每行首小节各画一次谱号")
     try:
         ET.fromstring("<svg><g>")
         bad_parse = False
