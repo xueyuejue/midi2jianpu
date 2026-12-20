@@ -16680,7 +16680,7 @@ int main() {
 
         // v1.303.0：休止符没有音高，不能再按默认 step=""/octave=4 走音高
         // 映射（旧版高音谱表算到 staffY+50、低音谱表算到 staffY-10，随谱号
-        // 翻转）。现在一律画在本谱表中线 sy+20：quarter path 起点 y=66。
+        // 翻转）。非全休止符画在本谱表中线 sy+20：quarter path 起点 y=66。
         const std::string restXml =
             "<score-partwise><part id=\"P1\"><measure number=\"1\">"
             "<note><rest/><duration>480</duration><type>quarter</type></note>"
@@ -16703,6 +16703,21 @@ int main() {
               "高音谱表休止符落在谱表中线（quarter path y=66）");
         check(restPathY(renderStaffSvg(bassRestXml)) == 66,
               "低音谱表休止符同样落在谱表中线（不随谱号翻转）");
+
+        // v1.304.0：全休止符按规范挂第四线下方，不是一刀切压到第三线。
+        // sy=60，第四线 y=90，whole 矩形起点 y=90-8=82；旧版画成 72。
+        const std::string wholeRestXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<note><rest/><duration>1920</duration><type>whole</type></note>"
+            "</measure></part></score-partwise>";
+        check(restPathY(renderStaffSvg(wholeRestXml)) == 82,
+              "全休止符挂在第四线下方（whole path y=82）");
+        const std::string halfRestXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<note><rest/><duration>960</duration><type>half</type></note>"
+            "</measure></part></score-partwise>";
+        check(restPathY(renderStaffSvg(halfRestXml)) == 77,
+              "二分休止符仍坐第三线（half path y=77）");
 
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");

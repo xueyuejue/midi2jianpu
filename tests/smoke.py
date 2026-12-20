@@ -8462,6 +8462,7 @@ def main():
 
     # v1.303.0：休止符没有音高，必须画在本谱表中线，不随谱号翻转。
     # bend_octave.mid 有高音 + 低音两个谱表，各自带休止符，一材两验。
+    # v1.304.0：全休止符例外，按规范挂第四线下方，见 longbar.mid。
     mid199r = os.path.join(FIXTURES, "bend_octave.mid")
     x199r = os.path.join(tmp, "rest_a.xml")
     s199r = os.path.join(tmp, "rest_a.svg")
@@ -8473,6 +8474,24 @@ def main():
         rp199r = rest_position_errors(rx199r, rs199r)
         check(not rp199r, "休止符画在本谱表中线，不随谱号翻转（%d 处异常）"
               % len(rp199r), str(rp199r[:2]))
+
+    # v1.304.0：全休止符必须挂第四线下方。longbar.mid 有 2 个 whole rest，
+    # 旧版一刀切画到第三线，数量/谱号判据全绿，只有按类型还原落位才抓得到。
+    mid199w = os.path.join(FIXTURES, "longbar.mid")
+    x199w = os.path.join(tmp, "whole_a.xml")
+    s199w = os.path.join(tmp, "whole_a.svg")
+    rc199w, _, se199w = run(exe, mid199w, "--musicxml", x199w, "--svg", s199w)
+    check(rc199w == 0, "全休止符素材 SVG 导出成功", se199w[-200:])
+    if rc199w == 0:
+        rx199w = ET.fromstring(open(x199w, encoding="utf-8").read())
+        rs199w = ET.fromstring(open(s199w, encoding="utf-8").read())
+        wh199w = [n for n in rx199w.findall(".//note")
+                  if n.find("rest") is not None and n.findtext("type") == "whole"]
+        check(len(wh199w) > 0, "全休止符素材确实含 whole rest（不做零样本空转）",
+              "%d 个" % len(wh199w))
+        rp199w = rest_position_errors(rx199w, rs199w)
+        check(not rp199w, "全休止符挂第四线下方，其余休止符仍在中线（%d 处异常）"
+              % len(rp199w), str(rp199w[:2]))
 
     if failures:
         print(f"失败 {len(failures)} 项")

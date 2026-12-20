@@ -419,9 +419,11 @@ int noteY(const SvgMeasure& m, const SvgNote& n, int staffY) {
     // 休止符没有音高：不能再按音高映射。此前休止符带着默认 step=""/octave=4
     // （diatonic=28）走这条路，高音谱表算出 staffY+50（谱表下方一加线），
     // 低音谱表算出 staffY-10（谱表上方一加线）——同一个休止符随谱号上下翻转，
-    // 数量对账全绿却没一个画在谱表内。休止符一律按谱表中线绘制，与音高、
-    // 谱号无关，且形状整体落在谱表内（#115）。
-    if (n.rest) return staffY + 20;
+    // 数量对账全绿却没一个画在谱表内（#115）。
+    // v1.304 再收紧：全休止符的矩形要挂在第四线下方（中心 staffY+30），
+    // 二分及以下才以第三线为中心。v1.303 的一刀切把 50 个 whole rest 悬在
+    // 第二间，仍不随谱号翻转、数量也对，只有按类型还原谱面位置才抓得到（#116）。
+    if (n.rest) return staffY + (n.type == "whole" ? 30 : 20);
     const int bottomDia = (m.clef1 == "F" || (m.staves > 1 && n.staff == 2))
                         ? 2 * 7 + 4 : 4 * 7 + 2;
     return staffY + 40 - (diatonic(n) - bottomDia) * (LINE_STEP / 2);

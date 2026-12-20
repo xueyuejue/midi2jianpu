@@ -6974,6 +6974,22 @@ check(!t142.includes('3(7 )'),
       '休止符落在本谱表内，不在两谱表空档（随谱号翻转已修）',
       `restY=${ry.join(',')}`);
   }
+  // v1.304.0：全休止符按规范挂第四线下方。longbar.mid 的休止符依次是
+  // whole / whole / half；sy=60 时 path y 应为 82 / 82 / 77，旧版一刀切
+  // 画成 72 / 72 / 77，数量与谱号判据都发现不了。
+  const wholePath = path.join(FIXTURES, 'longbar.mid');
+  if (existsSync(wholePath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(wholePath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgW = g.call('midi2jianpu_staff_svg', -1, 1);
+    const wy = [...svgW.matchAll(/<path class="rest" d="M\d+ (\d+)/g)]
+      .map(m => +m[1]);
+    check(wy.length >= 2 && wy[0] === 82 && wy[1] === 82 && !wy.includes(72),
+      '全休止符挂第四线下方（82/82），不是压到第三线（72）',
+      `restY=${wy.join(',')}`);
+  }
 }
 
 if (failures.length) {

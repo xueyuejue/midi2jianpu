@@ -31,10 +31,14 @@ bug：SVG 读取器把 <staff> 当属性读，恒取缺省 1，大谱表下行�
 v1.303.0 起增加「休止符落位」关系判据（#115）：休止符没有 pitch，SVG
 早先却让它按默认 step=""/octave=4 走音高映射，高音谱表算到 staffY+50
 （谱表下方）、低音谱表算到 staffY-10（谱表上方）——同一个符号随谱号上下
-翻转，没有一个画在谱表内。现在休止符一律画在本谱表中线（staffY+20）。
-判据从 XML 的 (part, measure, sys, staff) 精确还原 sy，按 SVG path 的
-起点 y 加类型偏移回推中心，逐颗对账；#114 的符头判据跳过休止符，所以
-漏掉了它。
+翻转，没有一个画在谱表内。判据从 XML 的 (part, measure, sys, staff) 精确
+还原 sy，按 SVG path 的起点 y 加类型偏移回推中心，逐颗对账；#114 的符头
+判据跳过休止符，所以漏掉了它。
+
+v1.304.0 修正判据本身的一刀切：五线谱规范里全休止符挂在第四线下方
+（中心 staffY+30），二分休止符坐在第三线上（staffY+20），四分及以下
+也以第三线为中心。v1.303 把所有休止符都压到中线，50 个 whole rest 的
+矩形悬在第二间，数量对账和「随谱号不翻转」都发现不了这种谱面错误。
 
 用法：
     python3 tests/check_staff_svg.py [exe]
@@ -146,12 +150,16 @@ def notehead_position_errors(xml_root, svg_root):
 
 
 def rest_position_errors(xml_root, svg_root):
-    """返回 [(说明, 期望ny, 实际ny)]：休止符是否画在本谱表中线（staffY+20）。
+    """返回 [(说明, 期望ny, 实际ny)]：休止符是否按自己的规范落位。
 
     休止符没有 pitch，渲染器早先让它按默认 step=""/octave=4 走音高映射，
     高音谱表算到 staffY+50、低音谱表算到 staffY-10，随谱号上下翻转（#115）。
     期望 sy 从 XML 的 (part, measure, sys, staff) 精确还原；实际 ny 从 SVG
     rest path 的起点 y 加类型偏移回推。按渲染顺序逐颗对账。
+
+    v1.304：全休止符的矩形挂在第四线下方（中心 staffY+30），二分及以下
+    仍以第三线为中心。只查「在谱表内」或统一查 staffY+20 都会放跑全休止符
+    悬在第二间的错误（#116）。
     """
     parts = xml_root.findall("part")
     if not parts:
@@ -175,7 +183,10 @@ def rest_position_errors(xml_root, svg_root):
                     stel = note.find("staff")
                     staff = int(stel.text) if stel is not None and stel.text else 1
                     sy = y_top + (staff - 1) * _STAFF_GAP
-                    expected.append((sy + 20, note.findtext("type", "quarter")))
+                    ty = note.findtext("type", "quarter")
+                    # whole 挂第四线下方，half 坐第三线，其余以第三线为中心。
+                    center = sy + (30 if ty == "whole" else 20)
+                    expected.append((center, ty))
 
     import re
     rests = []
@@ -463,6 +474,16 @@ def self_test():
         '</measure></part></score-partwise>')
     check(rest_position_errors(half_rest, rest_svg(77)) == [],
           "二分休止符按 half 偏移回推落位算对")
+    # 全休止符（#116）：sy=60，第四线在 sy+30=90，矩形起点 y=90-8=82。
+    # v1.303 的「一律中线」会画成 y=72，数量对账看不出矩形悬在第二间。
+    whole_rest = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><rest/><type>whole</type></note>'
+        '</measure></part></score-partwise>')
+    check(rest_position_errors(whole_rest, rest_svg(82)) == [],
+          "全休止符挂在第四线下方（path y=82 → center=90）算对")
+    check(len(rest_position_errors(whole_rest, rest_svg(72))) == 1,
+          "全休止符被压到第三线（旧版一刀切）被点名")
     # 低音谱表同一个休止符也必须落在中线（不随谱号翻转）
     bass_rest = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
