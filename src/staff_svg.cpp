@@ -416,6 +416,12 @@ int diatonic(const SvgNote& n) { return n.octave * 7 + stepIndex(n.step); }
 // 五线谱纵坐标：高音谱表底线的 E4 / 低音谱表底线的 G2 为 y+40，
 // 每上一个音级抬半格（5px）。与 MidiSheetMusicC 的 WhiteNote.dist 同思路。
 int noteY(const SvgMeasure& m, const SvgNote& n, int staffY) {
+    // 休止符没有音高：不能再按音高映射。此前休止符带着默认 step=""/octave=4
+    // （diatonic=28）走这条路，高音谱表算出 staffY+50（谱表下方一加线），
+    // 低音谱表算出 staffY-10（谱表上方一加线）——同一个休止符随谱号上下翻转，
+    // 数量对账全绿却没一个画在谱表内。休止符一律按谱表中线绘制，与音高、
+    // 谱号无关，且形状整体落在谱表内（#115）。
+    if (n.rest) return staffY + 20;
     const int bottomDia = (m.clef1 == "F" || (m.staves > 1 && n.staff == 2))
                         ? 2 * 7 + 4 : 4 * 7 + 2;
     return staffY + 40 - (diatonic(n) - bottomDia) * (LINE_STEP / 2);

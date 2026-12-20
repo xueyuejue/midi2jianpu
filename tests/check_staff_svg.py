@@ -28,6 +28,14 @@ bug：SVG 读取器把 <staff> 当属性读，恒取缺省 1，大谱表下行�
 当上行谱画在 treble 映射位置，低音越低的音偏得越远。#112 的符干判据
 只查朝向、不查绝对落位，所以漏掉了它；本判据按渲染顺序逐颗核对 cy。
 
+v1.303.0 起增加「休止符落位」关系判据（#115）：休止符没有 pitch，SVG
+早先却让它按默认 step=""/octave=4 走音高映射，高音谱表算到 staffY+50
+（谱表下方）、低音谱表算到 staffY-10（谱表上方）——同一个符号随谱号上下
+翻转，没有一个画在谱表内。现在休止符一律画在本谱表中线（staffY+20）。
+判据从 XML 的 (part, measure, sys, staff) 精确还原 sy，按 SVG path 的
+起点 y 加类型偏移回推中心，逐颗对账；#114 的符头判据跳过休止符，所以
+漏掉了它。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -57,6 +65,9 @@ BARS_PER_SYSTEM = 4
 # 与 staff_svg.cpp 的布局常量保持一致（符干/落位判据据此还原 sy）
 _STAFF_TOP, _PART_H, _SYS_GAP, _STAFF_GAP, _LINE_STEP = 40, 150, 40, 64, 10
 _STEP_INDEX = {c: i for i, c in enumerate("CDEFGAB")}
+# drawRest() 各类休止符 path 起点 y 相对中心 ny 的偏移（见 staff_svg.cpp）
+_REST_PATH_OFFSET = {"whole": 8, "half": 3, "quarter": 14, "eighth": 14,
+                     "16th": 14, "32nd": 14, "64th": 14}
 
 
 def _clef_state_by_part(xml_root):
@@ -131,6 +142,57 @@ def notehead_position_errors(xml_root, svg_root):
     for want, got in zip(expected, heads):
         if abs(want - got) > 0.01:
             errs.append(("符头落位 cy=%d" % round(got), round(want), round(got)))
+    return errs
+
+
+def rest_position_errors(xml_root, svg_root):
+    """返回 [(说明, 期望ny, 实际ny)]：休止符是否画在本谱表中线（staffY+20）。
+
+    休止符没有 pitch，渲染器早先让它按默认 step=""/octave=4 走音高映射，
+    高音谱表算到 staffY+50、低音谱表算到 staffY-10，随谱号上下翻转（#115）。
+    期望 sy 从 XML 的 (part, measure, sys, staff) 精确还原；实际 ny 从 SVG
+    rest path 的起点 y 加类型偏移回推。按渲染顺序逐颗对账。
+    """
+    parts = xml_root.findall("part")
+    if not parts:
+        return []
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+
+    expected = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            measures = part.findall("measure")
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                for note in measures[mi].findall("note"):
+                    if note.find("rest") is None:
+                        continue
+                    stel = note.find("staff")
+                    staff = int(stel.text) if stel is not None and stel.text else 1
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    expected.append((sy + 20, note.findtext("type", "quarter")))
+
+    import re
+    rests = []
+    for e in svg_root.iter():
+        if e.get("class") == "rest":
+            m = re.search(r"M-?\d+\s+(-?\d+)", e.get("d", ""))
+            if m:
+                rests.append((int(m.group(1)), e.get("type", "quarter")))
+    if not rests:
+        return []       # 合成 SVG 无休止符：本判据只管真实产物的落位
+    if len(expected) != len(rests):
+        return [("休止符配对数", len(expected), len(rests))]
+    errs = []
+    for (want, ty), (y0, _rty) in zip(expected, rests):
+        got = y0 + _REST_PATH_OFFSET.get(ty, 14)
+        if abs(want - got) > 1:
+            errs.append(("休止符中心 ny=%d" % got, want, got))
     return errs
 
 
@@ -279,6 +341,7 @@ def compare_counts(xml_root, svg_root):
             errs.append((label, want, got))
     errs.extend(stem_direction_errors(xml_root, svg_root))
     errs.extend(notehead_position_errors(xml_root, svg_root))
+    errs.extend(rest_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -379,6 +442,35 @@ def self_test():
           "大谱表 staff=2 落在 bass 映射位置算对")
     check(len(notehead_position_errors(grand, head_svg(180))) == 1,
           "大谱表下行谱被画到 treble 位置（<staff>误读）被点名")
+    # 休止符落位关系判据（#115）：单 part 单小节 sy=60，中线 ny=80。
+    # quarter rest 的 path 起点 y = ny-14 = 66；half 是 ny-3 = 77。
+    def rest_svg(y0):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+            '<path class="rest" d="M246 %d l9 7-8 7 8 7"/>'
+            '</g></svg>' % y0)
+    one_rest = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><rest/><type>quarter</type></note>'
+        '</measure></part></score-partwise>')
+    check(rest_position_errors(one_rest, rest_svg(66)) == [],
+          "休止符画在本谱表中线（quarter path y=66 → ny=80）算对")
+    check(len(rest_position_errors(one_rest, rest_svg(96)) ) == 1,
+          "休止符画到谱表下方（旧高音谱表 bug，y=96 → ny=110）被点名")
+    half_rest = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><rest/><type>half</type></note>'
+        '</measure></part></score-partwise>')
+    check(rest_position_errors(half_rest, rest_svg(77)) == [],
+          "二分休止符按 half 偏移回推落位算对")
+    # 低音谱表同一个休止符也必须落在中线（不随谱号翻转）
+    bass_rest = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><clef><sign>F</sign><line>4</line></clef></attributes>'
+        '<note><rest/><type>quarter</type></note>'
+        '</measure></part></score-partwise>')
+    check(rest_position_errors(bass_rest, rest_svg(66)) == [],
+          "低音谱表休止符同样落在谱表中线（不随谱号翻转）")
     two = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>2</staves></attributes></measure>'

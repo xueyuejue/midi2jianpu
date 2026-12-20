@@ -6957,6 +6957,23 @@ check(!t142.includes('3(7 )'),
       '大谱表下行谱 C2 落在 bass 位置 cy=184（<staff>子元素被正确读取）',
       `has184=${cyG.includes(184)} has180=${cyG.includes(180)}`);
   }
+  // v1.303.0：休止符没有音高，早先按默认 step=""/octave=4 走音高映射，
+  // 高低音谱表的休止符全落到两谱表之间的空档（旧值 107/197/186）。
+  // bend_octave.mid 有 treble(60~100) + bass(210~250) 两谱表，修后休止符
+  // 各自落在本谱表内（77 / 227 / 216），空档 100~210 里一个都不许有。
+  const restPath = path.join(FIXTURES, 'bend_octave.mid');
+  if (existsSync(restPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(restPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgR = g.call('midi2jianpu_staff_svg', -1, 1);
+    const ry = [...svgR.matchAll(/<path class="rest" d="M\d+ (\d+)/g)]
+      .map(m => +m[1]);
+    check(ry.length > 0 && ry.every(y => y < 100 || y > 210),
+      '休止符落在本谱表内，不在两谱表空档（随谱号翻转已修）',
+      `restY=${ry.join(',')}`);
+  }
 }
 
 if (failures.length) {

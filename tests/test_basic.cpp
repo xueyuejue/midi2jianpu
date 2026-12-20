@@ -16678,6 +16678,32 @@ int main() {
         check(headCy(grand, second) == 184,
               "大谱表下行谱 C2 落在 bass 位置 cy=184（不是误读的 180）");
 
+        // v1.303.0：休止符没有音高，不能再按默认 step=""/octave=4 走音高
+        // 映射（旧版高音谱表算到 staffY+50、低音谱表算到 staffY-10，随谱号
+        // 翻转）。现在一律画在本谱表中线 sy+20：quarter path 起点 y=66。
+        const std::string restXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<note><rest/><duration>480</duration><type>quarter</type></note>"
+            "</measure></part></score-partwise>";
+        const std::string bassRestXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>"
+            "<note><rest/><duration>480</duration><type>quarter</type></note>"
+            "</measure></part></score-partwise>";
+        auto restPathY = [](const std::string& s) {
+            size_t p = s.find("<path class=\"rest\"");
+            if (p == std::string::npos) return -1;
+            size_t d = s.find(" d=\"M", p);
+            if (d == std::string::npos) return -1;
+            // d="M266 66l..."：跳过 x，取空格后的 y
+            size_t sp = s.find(' ', d + 5);
+            return sp == std::string::npos ? -1 : std::atoi(s.c_str() + sp + 1);
+        };
+        check(restPathY(renderStaffSvg(restXml)) == 66,
+              "高音谱表休止符落在谱表中线（quarter path y=66）");
+        check(restPathY(renderStaffSvg(bassRestXml)) == 66,
+              "低音谱表休止符同样落在谱表中线（不随谱号翻转）");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

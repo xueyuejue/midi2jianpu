@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ci_report
 from check_staff_svg import stem_direction_errors  # v1.301 符干方向关系判据
 from check_staff_svg import notehead_position_errors  # v1.302 符头落位判据
+from check_staff_svg import rest_position_errors  # v1.303 休止符落位判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8458,6 +8459,20 @@ def main():
                   if e.get("class") == "notehead"]
         check(184 in cy199g and 180 not in cy199g,
               "大谱表下行谱 C2 落位 184 而非误读的 180")
+
+    # v1.303.0：休止符没有音高，必须画在本谱表中线，不随谱号翻转。
+    # bend_octave.mid 有高音 + 低音两个谱表，各自带休止符，一材两验。
+    mid199r = os.path.join(FIXTURES, "bend_octave.mid")
+    x199r = os.path.join(tmp, "rest_a.xml")
+    s199r = os.path.join(tmp, "rest_a.svg")
+    rc199r, _, se199r = run(exe, mid199r, "--musicxml", x199r, "--svg", s199r)
+    check(rc199r == 0, "高低音双谱表素材 SVG 导出成功", se199r[-200:])
+    if rc199r == 0:
+        rx199r = ET.fromstring(open(x199r, encoding="utf-8").read())
+        rs199r = ET.fromstring(open(s199r, encoding="utf-8").read())
+        rp199r = rest_position_errors(rx199r, rs199r)
+        check(not rp199r, "休止符画在本谱表中线，不随谱号翻转（%d 处异常）"
+              % len(rp199r), str(rp199r[:2]))
 
     if failures:
         print(f"失败 {len(failures)} 项")
