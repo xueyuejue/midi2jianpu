@@ -6941,6 +6941,22 @@ check(!t142.includes('3(7 )'),
   }
   check(down159 > 0 && up159 > 0,
     '符干上下方向都有（非整体反向）', `down=${down159} up=${up159}`);
+  // v1.302.0：<staff> 是 XML 子元素不是属性，早先按属性读恒取 1，
+  // 把大谱表下行谱画到 treble 位置。用键盘大谱表素材钉住：下行谱
+  // C2 的符头必须落在 bass 映射的 cy=184，而不是误读的 180。
+  const grandPath = path.join(FIXTURES, 'grand_staff.mid');
+  if (existsSync(grandPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(grandPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgG = g.call('midi2jianpu_staff_svg', -1, 1);
+    const cyG = [...svgG.matchAll(/<ellipse class="notehead"[^>]*cy="(\d+)"/g)]
+      .map(m => +m[1]);
+    check(cyG.includes(184) && !cyG.includes(180),
+      '大谱表下行谱 C2 落在 bass 位置 cy=184（<staff>子元素被正确读取）',
+      `has184=${cyG.includes(184)} has180=${cyG.includes(180)}`);
+  }
 }
 
 if (failures.length) {

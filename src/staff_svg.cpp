@@ -346,7 +346,15 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
                 if (const Node* v = first(*nn, "voice")) n.voice = std::atoi(text(v).c_str());
                 if (const Node* t = first(*nn, "type")) n.type = text(t);
                 n.dot = first(*nn, "dot") != nullptr;
-                n.staff = attrInt(*nn, "staff", 1);
+                // MusicXML 的 <staff> 是 <note> 的子元素（<staff>2</staff>），
+                // 不是属性。此前误用 attrInt 读属性，恒取缺省 1，导致大谱表
+                // 下行谱的音符被当成上行谱：音高按高音谱表映射、落位贴到
+                // 上行谱，低音越低的音偏得越远。改读子元素，单谱表素材不含
+                // 该元素时仍取 1，输出逐字节不变（#114）。
+                if (const Node* st = first(*nn, "staff")) {
+                    const int v = std::atoi(text(st).c_str());
+                    if (v > 0) n.staff = v;
+                }
                 for (const Node* ti : all(*nn, "tie")) {
                     if (attr(*ti, "type") == "start") n.tieStart = true;
                     if (attr(*ti, "type") == "stop") n.tieEnd = true;

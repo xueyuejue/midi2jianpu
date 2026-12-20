@@ -23,6 +23,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ci_report
 from check_staff_svg import stem_direction_errors  # v1.301 符干方向关系判据
+from check_staff_svg import notehead_position_errors  # v1.302 符头落位判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8438,6 +8439,25 @@ def main():
     dirs199 = stem_direction_errors(rx199, rs199)
     check(not dirs199, "符干方向按中线判定，无反向（%d 处异常）" % len(dirs199),
           str(dirs199[:2]))
+
+    # v1.302.0：<staff> 是子元素不是属性，大谱表下行谱必须落到 bass 位置。
+    # 早先按属性读恒取 1，把下行谱画到 treble 位置（低音越偏低得越远）。
+    mid199g = os.path.join(FIXTURES, "grand_staff.mid")
+    x199g = os.path.join(tmp, "grand_a.xml")
+    s199g = os.path.join(tmp, "grand_a.svg")
+    rc199g, _, se199g = run(exe, mid199g, "--musicxml", x199g, "--svg", s199g)
+    check(rc199g == 0, "大谱表素材 SVG 导出成功", se199g[-200:])
+    if rc199g == 0:
+        rx199g = ET.fromstring(open(x199g, encoding="utf-8").read())
+        rs199g = ET.fromstring(open(s199g, encoding="utf-8").read())
+        pos199g = notehead_position_errors(rx199g, rs199g)
+        check(not pos199g, "大谱表每颗符头落在 XML 音高+staff 指定位置（%d 处异常）"
+              % len(pos199g), str(pos199g[:2]))
+        # 下行谱 C2 的 cy 必须是 bass 映射的 184，不是误读的 180。
+        cy199g = [float(e.get("cy")) for e in rs199g.iter()
+                  if e.get("class") == "notehead"]
+        check(184 in cy199g and 180 not in cy199g,
+              "大谱表下行谱 C2 落位 184 而非误读的 180")
 
     if failures:
         print(f"失败 {len(failures)} 项")

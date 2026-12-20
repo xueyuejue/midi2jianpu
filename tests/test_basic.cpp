@@ -16649,6 +16649,35 @@ int main() {
         check(stemDir(stems, stems.find("<line class=\"stem\"") + 1) == -1,
               "F4 在中线以下，符干朝上");
 
+        // v1.302.0：<staff> 是 MusicXML 的子元素，不是 <note> 的属性。
+        // 此前按属性读恒取 1，大谱表下行谱音符被当上行谱画到 treble 位置。
+        // 大谱表 staff=2 的 C2：sy=yTop+64=124，bass 底线 G2=18，
+        // 音级 14 → cy=124+40-(14-18)*5=184；若误读成 staff=1 则是 180。
+        const std::string grandXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><divisions>480</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<staves>2</staves>"
+            "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+            "<clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>"
+            "<note><pitch><step>C</step><octave>5</octave></pitch>"
+            "<duration>480</duration><type>quarter</type><staff>1</staff></note>"
+            "<note><pitch><step>C</step><octave>2</octave></pitch>"
+            "<duration>480</duration><type>quarter</type><staff>2</staff></note>"
+            "</measure></part></score-partwise>";
+        const std::string grand = renderStaffSvg(grandXml);
+        auto headCy = [](const std::string& s, size_t from) {
+            size_t p = s.find("<ellipse class=\"notehead\"", from);
+            if (p == std::string::npos) return -1;
+            size_t a = s.find("cy=\"", p);
+            return a == std::string::npos ? -1 : std::atoi(s.c_str() + a + 4);
+        };
+        const size_t second = grand.find("<ellipse class=\"notehead\"") + 1;
+        check(headCy(grand, 0) == 75,
+              "大谱表上行谱 C5 落在 treble 位置 cy=75");
+        check(headCy(grand, second) == 184,
+              "大谱表下行谱 C2 落在 bass 位置 cy=184（不是误读的 180）");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

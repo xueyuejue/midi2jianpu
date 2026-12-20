@@ -21,6 +21,13 @@ v1.301.0 起增加「符干方向」关系判据（#112：数对了不等于画�
 猜系统（极低音的 cy 会掉到别的 part 区域）。大谱表 staff 归属是独立问题，
 本判据只覆盖单谱表素材。
 
+v1.302.0 起增加「符头落位」关系判据（#114）：每颗符头的 cy 必须等于
+「本谱表 staffY + 40 - (音级 - 该谱表底线音级) × 半格」，其中 staffY 由
+XML 的 <staff> 元素决定（不是 <note> 属性！）。这条直接抓住 v1.301 的
+bug：SVG 读取器把 <staff> 当属性读，恒取缺省 1，大谱表下行谱所有音被
+当上行谱画在 treble 映射位置，低音越低的音偏得越远。#112 的符干判据
+只查朝向、不查绝对落位，所以漏掉了它；本判据按渲染顺序逐颗核对 cy。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -47,8 +54,84 @@ MIN_PIECES = 130
 
 
 BARS_PER_SYSTEM = 4
-# 与 staff_svg.cpp 的布局常量保持一致（符干判据据此还原 sy）
-_STAFF_TOP, _PART_H, _SYS_GAP = 40, 150, 40
+# 与 staff_svg.cpp 的布局常量保持一致（符干/落位判据据此还原 sy）
+_STAFF_TOP, _PART_H, _SYS_GAP, _STAFF_GAP, _LINE_STEP = 40, 150, 40, 64, 10
+_STEP_INDEX = {c: i for i, c in enumerate("CDEFGAB")}
+
+
+def _clef_state_by_part(xml_root):
+    """每 part 每 measure 的 (staves, clef1) 累积状态（attributes 只在变化时写）。"""
+    state = []
+    for part in xml_root.findall("part"):
+        staves, clef1 = 1, "G"
+        arr = []
+        for meas in part.findall("measure"):
+            at = meas.find("attributes")
+            if at is not None:
+                s = at.find("staves")
+                if s is not None and s.text and int(s.text) > 0:
+                    staves = int(s.text)
+                for cf in at.findall("clef"):
+                    sg = cf.find("sign")
+                    if sg is None or cf.get("number") == "2":
+                        continue
+                    clef1 = sg.text
+            arr.append((staves, clef1))
+        state.append(arr)
+    return state
+
+
+def notehead_position_errors(xml_root, svg_root):
+    """返回 [(说明, 期望cy, 实际cy)]：每颗符头是否落在 XML 音高+staff 指定的位置。
+
+    渲染顺序是 sys → part → measure(col) → note，与 staff_svg.cpp 的 render()
+    一致。符头 cy 由谱表底线和音级差算出：staffY+40-(dia-bottom)*5。
+    大谱表下行谱（staff==2）与低音谱表单谱表（clef1=='F'）底线都是 G2。
+    SVG 的 <staff> 一旦被当成属性误读，下行谱音会算成 staff=1、落在
+    treble 位置，本判据逐颗比对 cy 即可抓出（#114）。
+    """
+    parts = xml_root.findall("part")
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+
+    expected = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                staves, clef1 = state[pi][mi]
+                for note in measures[mi].findall("note"):
+                    if note.find("rest") is not None:
+                        continue
+                    pit = note.find("pitch")
+                    if pit is None:
+                        continue
+                    step = pit.findtext("step", "C")
+                    octave = int(pit.findtext("octave", "4"))
+                    stel = note.find("staff")
+                    staff = int(stel.text) if stel is not None and stel.text else 1
+                    dia = octave * 7 + _STEP_INDEX.get(step, 0)
+                    bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    expected.append(sy + 40 - (dia - bottom) * (_LINE_STEP // 2))
+
+    heads = [float(e.get("cy")) for e in svg_root.iter()
+             if e.get("class") == "notehead" and e.get("cy") is not None]
+    if not heads:
+        return []       # 合成 SVG 无符头：本判据只管真实产物的落位
+    if len(expected) != len(heads):
+        return [("符头/音高配对数", len(expected), len(heads))]
+    errs = []
+    for want, got in zip(expected, heads):
+        if abs(want - got) > 0.01:
+            errs.append(("符头落位 cy=%d" % round(got), round(want), round(got)))
+    return errs
 
 
 def stem_direction_errors(xml_root, svg_root):
@@ -195,6 +278,7 @@ def compare_counts(xml_root, svg_root):
         if want != got:
             errs.append((label, want, got))
     errs.extend(stem_direction_errors(xml_root, svg_root))
+    errs.extend(notehead_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -264,6 +348,37 @@ def self_test():
         '<type>quarter</type></note></measure></part></score-partwise>')
     check(stem_direction_errors(low, make_svg(90, 90, 56)) == [],
           "大谱表跳过符干判据（staff 归属另案）")
+    # 符头落位关系判据（#114）：单 part 单小节 sy=60，treble 底线音级 E4=30。
+    # C5 音级 35 → cy=60+40-(35-30)*5=75；C4 音级 28 → cy=110。
+    def head_svg(cy):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+            '<ellipse class="notehead" cx="246" cy="%d"/>'
+            '</g></svg>' % cy)
+    mono = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<type>quarter</type></note></measure></part></score-partwise>')
+    check(notehead_position_errors(mono, head_svg(75)) == [],
+          "单谱表符头落在 treble 映射位置算对")
+    check(len(notehead_position_errors(mono, head_svg(76))) == 1,
+          "单谱表符头错一格被点名（不放过偏位）")
+    # 大谱表下行谱 C2：staff=2 → sy=60+64=124，bass 底线音级 G2=18，
+    # 音级 14 → cy=124+40-(14-18)*5=184。若 <staff> 被误读成 1，则按
+    # treble 映射算成 cy=180——这正是 v1.301 的 bug，必须被点名。
+    grand = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><staves>2</staves>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        '<clef number="2"><sign>F</sign><line>4</line></clef>'
+        '</attributes>'
+        '<note><pitch><step>C</step><octave>2</octave></pitch>'
+        '<type>quarter</type><staff>2</staff></note>'
+        '</measure></part></score-partwise>')
+    check(notehead_position_errors(grand, head_svg(184)) == [],
+          "大谱表 staff=2 落在 bass 映射位置算对")
+    check(len(notehead_position_errors(grand, head_svg(180))) == 1,
+          "大谱表下行谱被画到 treble 位置（<staff>误读）被点名")
     two = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>2</staves></attributes></measure>'
