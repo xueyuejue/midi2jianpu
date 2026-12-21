@@ -205,7 +205,7 @@ struct SvgNote {
     std::string type = "quarter";
     bool dot = false;
     int voice = 1, staff = 1;
-    bool tieStart = false, tieEnd = false;
+    std::vector<SvgSlur> ties;
     std::vector<SvgSlur> slurs;
     std::vector<std::string> articulations;
     std::vector<SvgBeam> beams;
@@ -363,9 +363,26 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
                     const int v = std::atoi(text(st).c_str());
                     if (v > 0) n.staff = v;
                 }
-                for (const Node* ti : all(*nn, "tie")) {
-                    if (attr(*ti, "type") == "start") n.tieStart = true;
-                    if (attr(*ti, "type") == "stop") n.tieEnd = true;
+                // 延音线（#123）：<tie> 是发声层面的连延，<tied> 是记谱层面
+                // 的弧线（可带 number/placement）。本文产物两者成对写出，优先
+                // 取 <tied>（信息更全），没有 notations 才退回 <tie>。
+                if (const Node* no = first(*nn, "notations")) {
+                    for (const Node* td : all(*no, "tied")) {
+                        SvgSlur ev;
+                        ev.type = attr(*td, "type");
+                        ev.number = attrInt(*td, "number", 1);
+                        ev.placement = attr(*td, "placement");
+                        if (!ev.type.empty()) n.ties.push_back(ev);
+                    }
+                }
+                if (n.ties.empty()) {
+                    for (const Node* ti : all(*nn, "tie")) {
+                        SvgSlur ev;
+                        ev.type = attr(*ti, "type");
+                        ev.number = attrInt(*ti, "number", 1);
+                        ev.placement = attr(*ti, "placement");
+                        if (!ev.type.empty()) n.ties.push_back(ev);
+                    }
                 }
                 for (const Node* be : all(*nn, "beam")) {
                     SvgBeam b;
@@ -419,6 +436,9 @@ const int PART_H = 150;
 const int STAFF_GAP = 64;
 const int SYSTEM_GAP = 40;
 const int LINE_STEP = 10;
+const int TIE_GAP = 14;     // 延音线端点离符头 14px
+const int TIE_ARCH = 14;    // 延音线控制点在两端更外一侧再外移 14px
+const int TIE_EDGE = 12;    // 跨谱行续接段离小节边界 12px
 const int SLUR_GAP = 20;    // 弧线端点离符头 20px
 const int SLUR_ARCH = 16;   // 控制点在两端更外一侧再外移 16px
 const int SLUR_EDGE = 12;   // 跨谱行续接弧离小节边界 12px
@@ -623,6 +643,28 @@ void drawSlurSeg(std::ostringstream& o, int x1, int y1, int x2, int y2, int side
       << qy << " " << x2 << " " << by << "\"/>\n";
 }
 
+// 延音线（#123）。旧版固定画在符头 y-14 上方（符干朝上时弧线压住符干）、
+// 起止只存两个 bool、已开列表按 voice 单键且每换一行就清空：跨谱行延音线
+// 只剩一段 nx-24 的幽灵短线（130 份素材 68 段），和弦同声部多颗音共用
+// voice 时后一颗把前一颗的起音顶掉（16 对）。
+void drawTieSeg(std::ostringstream& o, int x1, int y1, int x2, int y2, int side) {
+    const int ay = y1 + side * TIE_GAP;
+    const int by = y2 + side * TIE_GAP;
+    const int qx = (x1 + x2) / 2;
+    const int qy = (side < 0) ? (std::min(ay, by) - TIE_ARCH)
+                              : (std::max(ay, by) + TIE_ARCH);
+    o << "<path class=\"tie\" d=\"M" << x1 << " " << ay << " Q" << qx << " "
+      << qy << " " << x2 << " " << by << "\"/>\n";
+}
+
+// 延音线配对键：同一颗音可同时挂多条（和弦各音、number 不同），必须带
+// number / 谱表 / 音高，否则和弦里后一颗会把前一颗顶掉、配对张冠李戴。
+std::string tieKey(const SvgNote& n, int number) {
+    return std::to_string(n.voice) + "|" + std::to_string(number) + "|" +
+           std::to_string(std::max(1, n.staff)) + "|" + n.step + "|" +
+           std::to_string(n.alter) + "|" + std::to_string(n.octave);
+}
+
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
               int x, int y, int staffY) {
     const bool hollow = (n.type == "whole" || n.type == "half");
@@ -701,21 +743,26 @@ std::string render(const std::vector<SvgPart>& parts) {
       << H << "\" fill=\"#fff\"/>\n"
       << "<g class=\"score\" fill=\"#111\" stroke=\"#111\">\n";
 
-    // 跨谱行未闭合的连音线（按 part 记，键为 (voice, slur number)）。
+    // 跨谱行未闭合的连音线 / 延音线（按 part 记；slur 键为 (voice, number)，
+    // 延音线键还带谱表与音高，见 tieKey）。
     std::vector<std::map<std::pair<int, int>, SvgSlurOpen>> slurOpen(parts.size());
+    std::vector<std::map<std::string, SvgSlurOpen>> tieOpen(parts.size());
 
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
-            // 连音线 / 乐句弧线的起点游标活在本行谱内；跨谱行时 stop 画一段
-            // 可见的续接弧，而不是整条丢掉（判据仍按 stop 数独立数）。
-            std::map<int, std::pair<int, int>> tieAt;
             const int blockY = TOP + sys * blockH + (int)pi * PART_H;
             const int yTop = blockY + 20;
             auto& slurs = slurOpen[pi];
+            auto& ties = tieOpen[pi];
             for (auto& kv : slurs) {
                 const int syNew = yTop + (kv.second.staff - 1) * STAFF_GAP;
                 kv.second.lx = LEFT + LABEL + 96 - SLUR_EDGE;
+                kv.second.ly = syNew + kv.second.relY;
+            }
+            for (auto& kv : ties) {
+                const int syNew = yTop + (kv.second.staff - 1) * STAFF_GAP;
+                kv.second.lx = LEFT + LABEL + 96 - TIE_EDGE;
                 kv.second.ly = syNew + kv.second.relY;
             }
             label(o, "partname", LEFT, blockY + 26, p.name, 13);
@@ -804,16 +851,26 @@ std::string render(const std::vector<SvgPart>& parts) {
                     // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
                     // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
                     // 一条零长度弧线并把真正的上一段连音线吞掉（#87 同类）。
-                    if (n.tieEnd) {
-                        auto it = tieAt.find(n.voice);
-                        const int x1 = (it == tieAt.end()) ? nx - 24 : it->second.first;
-                        const int y1 = (it == tieAt.end()) ? ny : it->second.second;
-                        o << "<path class=\"tie\" d=\"M" << x1 << " " << (y1 - 14)
-                          << " Q" << ((x1 + nx) / 2) << " " << (y1 - 28)
-                          << " " << nx << " " << (ny - 14) << "\"/>\n";
-                        if (it != tieAt.end()) tieAt.erase(it);
+                    // 延音线按 (voice, number, staff, 音高) 配对：先消费 stop
+                    // 再登记 start（中段音同时带两者）；孤立 stop 不画幽灵弧。
+                    for (const auto& tv : n.ties) {
+                        if (tv.type != "stop") continue;
+                        auto it = ties.find(tieKey(n, tv.number));
+                        if (it == ties.end()) continue;
+                        drawTieSeg(o, it->second.lx, it->second.ly, nx, ny,
+                                   it->second.side);
+                        ties.erase(it);
                     }
-                    if (n.tieStart) tieAt[n.voice] = {nx, ny};
+                    for (const auto& tv : n.ties) {
+                        if (tv.type != "start") continue;
+                        SvgSlurOpen st;
+                        st.side = slurSide(n, tv.placement, ny, sy);
+                        st.staff = std::max(1, n.staff);
+                        st.lx = nx;
+                        st.ly = ny;
+                        st.relY = ny - sy;
+                        ties[tieKey(n, tv.number)] = st;
+                    }
                     // 连音线按 (voice, number) 配对：先消费 stop 再登记 start；
                     // 无起音的孤立 stop 不画幽灵弧（旧版会补一段 nx-24 短弧）。
                     for (const auto& sv : n.slurs) {
@@ -849,6 +906,13 @@ std::string render(const std::vector<SvgPart>& parts) {
                 for (auto& kv : slurs) {
                     drawSlurSeg(o, kv.second.lx, kv.second.ly, edgeX,
                                 kv.second.ly, kv.second.side);
+                    kv.second.lx = edgeX;
+                    kv.second.relY = kv.second.ly -
+                        (yTop + (kv.second.staff - 1) * STAFF_GAP);
+                }
+                for (auto& kv : ties) {
+                    drawTieSeg(o, kv.second.lx, kv.second.ly, edgeX,
+                               kv.second.ly, kv.second.side);
                     kv.second.lx = edgeX;
                     kv.second.relY = kv.second.ly -
                         (yTop + (kv.second.staff - 1) * STAFF_GAP);

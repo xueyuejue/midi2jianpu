@@ -17031,6 +17031,56 @@ int main() {
               slCrossS.find(xsOut) < slCrossS.find(xsIn),
               "跨谱行连音线在行末画到右边界内 12px、下一行从记谱区左端续接成第二段");
 
+        // v1.311.0：延音线（#123）。旧版固定画在符头上方 y-14、按 voice 单键
+        // 且每换谱行清空：符干朝上的音弧线压符干、跨谱行只剩 nx-24 幽灵弧、
+        // 和弦同声部各音互相顶掉。坐标同 v1.310 连音线用例（C4=110、E4=100、
+        // 跨小节 x=246/456），端点外移 14px、弧顶再外移 14px，落符干对侧。
+        const std::string tnS =
+            "<tie type=\"start\"/><notations><tied type=\"start\"/></notations>";
+        const std::string tnE =
+            "<tie type=\"stop\"/><notations><tied type=\"stop\"/></notations>";
+        auto tn = [](const char* step, const char* octv, bool chord,
+                     const std::string& ties) {
+            return std::string("<note>") + (chord ? "<chord/>" : "") +
+                   "<pitch><step>" + step + "</step><octave>" + octv +
+                   "</octave></pitch><duration>480</duration><voice>1</voice>"
+                   "<type>quarter</type>" + ties + "</note>";
+        };
+        const std::string tieUp = renderStaffSvg(
+            slHead + tn("C", "4", false, tnS) + "</measure>"
+            "<measure number=\"2\">" + tn("C", "4", false, tnE) + slTail);
+        check(countOf(tieUp, "class=\"tie\"") == 1 &&
+              tieUp.find("d=\"M246 124 Q351 138 456 124\"") != std::string::npos,
+              "符干朝上的延音线落在符头下方 14px、弧顶按两端更外一侧再外移 14px");
+        const std::string tieLyr = renderStaffSvg(
+            slHead + tn("C", "4", false,
+                        "<lyric><syllabic>begin</syllabic><text>a</text></lyric>" + tnS) +
+            "</measure><measure number=\"2\">" +
+            tn("C", "4", false, tnE) + slTail);
+        check(tieLyr.find("d=\"M246 96 Q351 82 456 96\"") != std::string::npos,
+              "起音带歌词时延音线一律上方（不被下方歌词占位顶下去）");
+        const std::string tieChord = renderStaffSvg(
+            slHead + tn("C", "4", false, tnS) + tn("E", "4", true, tnS) +
+            "</measure><measure number=\"2\">" +
+            tn("C", "4", false, tnE) + tn("E", "4", true, tnE) + slTail);
+        check(countOf(tieChord, "class=\"tie\"") == 2 &&
+              tieChord.find("d=\"M246 124 Q351 138 456 124\"") != std::string::npos &&
+              tieChord.find("d=\"M246 114 Q351 128 456 114\"") != std::string::npos,
+              "和弦同声部两颗音各按 (音高, number) 配对成弧，不互相顶掉起音");
+        const std::string tieCross = renderStaffSvg(
+            slHead +
+            "<note><rest/><duration>1920</duration><voice>1</voice><type>whole</type>"
+            "</note></measure><measure number=\"2\">"
+            "<note><rest/><duration>1920</duration><voice>1</voice><type>whole</type>"
+            "</note></measure><measure number=\"3\">"
+            "<note><rest/><duration>1920</duration><voice>1</voice><type>whole</type>"
+            "</note></measure><measure number=\"4\">" + tn("C", "4", false, tnS) +
+            "</measure><measure number=\"5\">" + tn("C", "4", false, tnE) +
+            "</measure></part></score-partwise>");
+        check(countOf(tieCross, "class=\"tie\"") == 2 &&
+              tieCross.find("d=\"M876 124 Q927 138 978 124\"") != std::string::npos &&
+              tieCross.find("d=\"M234 314 Q240 328 246 314\"") != std::string::npos,
+              "跨谱行延音线在行末画到右边界内 12px、下一行从记谱区左端续接成第二段");
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

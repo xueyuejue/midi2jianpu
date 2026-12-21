@@ -9,7 +9,7 @@
   * 歌词 == XML <lyric>（含 extend 的破折号也算一格）
   * 和弦名 == XML <harmony>
   * 连梁段 == XML <beam>
-  * 延音线 == XML <tie type="stop">
+  * 延音线 == XML <tie type="stop">（跨谱行的行末续接段另计，见 #123）
   * 谱线 == 每小节 × 每谱表 5 行；谱号 == 每小节 × 每谱表 1 把
 
 另外核三件容易「各自正确、合起来说谎」的事：加 --svg 不改 MusicXML 一个
@@ -85,6 +85,15 @@ y-20、控制点只按起音 y1 往上 36，不看符干方向也不认 placemen
 落侧为符干对侧（起音带歌词一律上方、placement 显式指定优先）；跨行续接按
 12px 离边分段，孤立 stop 不画幽灵弧。
 
+v1.311.0 起增加「延音线 tie」关系判据（#123）：旧版 tie 固定画在符头上方
+y-14、控制点只按起音 y1-28（130 份素材里 37 对延音线符干朝上，弧线从符干
+中间穿过）；起止只存两个 bool，已开列表按 voice 单键且每换谱行就清空，跨行
+延音线（68 段）在下一行只剩 nx-24 的幽灵短线；和弦同声部多颗音共用 voice，
+后一颗把前一颗的起音顶掉（16 对）。判据镜像布局口径（谱行 → part → 小节 →
+音）按 (voice, number, staff, 音高) 配对还原每段弧，逐段核对端点外移 14px、
+控制点按两端更外一侧再外移 14px、落侧为符干对侧（带歌词一律上方、placement
+显式指定优先）；跨行按 12px 离边续接，孤立 stop 不画幽灵弧。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -148,6 +157,9 @@ _FLAG_STEP = 8
 # 端点离符头 20px，控制点在两端更外一侧再外移 16px，跨行续接离小节边 12px。
 _LEFT, _LABEL, _MEAS_W = 40, 110, 210
 _SLUR_GAP, _SLUR_ARCH, _SLUR_EDGE = 20, 16, 12
+# 延音线几何（#123，见 staff_svg.cpp 的 TIE_GAP / TIE_ARCH / TIE_EDGE）：
+# 端点离符头 14px，控制点在两端更外一侧再外移 14px，跨行续接离小节边 12px。
+_TIE_GAP, _TIE_ARCH, _TIE_EDGE = 14, 14, 12
 
 
 def _clef_state_by_part(xml_root):
@@ -860,6 +872,203 @@ def slur_position_errors(xml_root, svg_root):
     return errs
 
 
+def _tie_events(note):
+    """该音符的延音线事件（文档顺序）：[(type, number, placement)]。
+
+    <notations>/<tied> 是记谱层面的弧线（可带 number/placement），优先取；
+    本文产物两者成对写出，没有 <tied> 时才退回音符直属的 <tie>。
+    """
+    ev = []
+    no = note.find("notations")
+    if no is not None:
+        for td in no.findall("tied"):
+            typ = td.get("type") or ""
+            if not typ:
+                continue
+            try:
+                num = int(td.get("number") or 1)
+            except ValueError:
+                num = 1
+            ev.append((typ, num, td.get("placement") or ""))
+    if ev:
+        return ev
+    for ti in note.findall("tie"):
+        typ = ti.get("type") or ""
+        if not typ:
+            continue
+        try:
+            num = int(ti.get("number") or 1)
+        except ValueError:
+            num = 1
+        ev.append((typ, num, ti.get("placement") or ""))
+    return ev
+
+
+def _tie_key(note, voice, num, staff):
+    """配对键 (voice, number, staff, step, alter, octave)：和弦同声部多颗音
+    共用 voice，只按 voice 配会把前一颗的起音顶掉、张冠李戴；缺 pitch 的
+    按空音名（休止符不参与延音线）。"""
+    step, alter, octv = "", 0, 4
+    pit = note.find("pitch")
+    if pit is not None:
+        step = pit.findtext("step", "") or ""
+        try:
+            alter = int(pit.findtext("alter", "0") or 0)
+        except ValueError:
+            alter = 0
+        try:
+            octv = int(pit.findtext("octave", "0") or 0)
+        except ValueError:
+            octv = 0
+    return (voice, num, staff, step, alter, octv)
+
+
+def _tie_geom(x1, y1, x2, y2, side):
+    """一段延音线的六个输出值 (x1, y1, qx, qy, x2, y2)：两端各离符头 14px，
+    控制点按两端外移后更外的一侧再外移 14px，横向取两端中点。"""
+    ay = y1 + side * _TIE_GAP
+    by = y2 + side * _TIE_GAP
+    qx = int((x1 + x2) / 2)
+    qy = (min(ay, by) - _TIE_ARCH) if side < 0 else (max(ay, by) + _TIE_ARCH)
+    return (x1, ay, qx, qy, x2, by)
+
+
+def _expected_ties(xml_root):
+    """按渲染顺序（谱行 → part → 行内小节 → 音）还原每段延音线：
+    (kind, x1, y1, x2, y2, side)，kind ∈ pair/out。
+
+    布局与 _expected_slurs 同口径：每行 4 小节；音符 x 按声部已走时值占
+    (MEAS_W-110) 的比例（和弦沿用同声部上一颗的 x）；按
+    (voice, number, staff, 音高) 配对，同一颗音先消费 stop 再登记 start；
+    行末未闭合的延音线画到本行右边界（离边 12px），下一行从记谱区左端
+    （x+96-12）续上、高度按相对本谱表顶线的偏移还原；落侧与 slur 同规则
+    （placement 显式指定优先、起音带歌词一律上方、否则符干对侧）；无起音
+    的孤立 stop 不画幽灵弧。
+    """
+    parts = xml_root.findall("part")
+    if not parts:
+        return []
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+    out = []
+    open_t = [dict() for _ in parts]
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            tt = open_t[pi]
+            for st in tt.values():
+                st["lx"] = _LEFT + _LABEL + 96 - _TIE_EDGE
+                st["ly"] = (y_top + (st["staff"] - 1) * _STAFF_GAP + st["rel"])
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                for note in meas.findall("note"):
+                    voice = _note_voice(note)
+                    is_chord = note.find("chord") is not None
+                    try:
+                        dur = int(note.findtext("duration", "0") or 0)
+                    except ValueError:
+                        dur = 0
+                    if is_chord:
+                        nx = last_x.get(voice, x0 + 96)
+                    else:
+                        nx = x0 + 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    stel = note.find("staff")
+                    staff = int(stel.text) if stel is not None and stel.text else 1
+                    if staff < 1:
+                        staff = 1
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    if note.find("rest") is not None:
+                        ty = note.findtext("type", "quarter") or "quarter"
+                        ny = sy + {"whole": 18, "half": 16}.get(ty, 20)
+                    else:
+                        pit = note.find("pitch")
+                        step = pit.findtext("step", "C") if pit is not None else "C"
+                        try:
+                            octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
+                        except ValueError:
+                            octv = 4
+                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                        ny = sy + 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    events = _tie_events(note)
+                    for typ, num, place in events:
+                        if typ != "stop":
+                            continue
+                        st = tt.pop(_tie_key(note, voice, num, staff), None)
+                        if st is None:
+                            continue        # 孤立 stop 不画幽灵弧
+                        out.append(("pair", st["lx"], st["ly"], nx, ny, st["side"]))
+                    for typ, num, place in events:
+                        if typ != "start":
+                            continue
+                        tt[_tie_key(note, voice, num, staff)] = {
+                            "side": _slur_side(note, ny, sy, place),
+                            "staff": staff,
+                            "lx": nx, "ly": ny, "rel": ny - sy,
+                        }
+            cols_here = min(BARS_PER_SYSTEM, max(0, len(measures) - sys * BARS_PER_SYSTEM))
+            if cols_here > 0:
+                edge_x = _LEFT + _LABEL + cols_here * _MEAS_W - _TIE_EDGE
+                for key in sorted(tt):
+                    st = tt[key]
+                    out.append(("out", st["lx"], st["ly"], edge_x, st["ly"], st["side"]))
+                    st["lx"] = edge_x
+                    st["rel"] = st["ly"] - (y_top + (st["staff"] - 1) * _STAFF_GAP)
+    return out
+
+
+def tie_position_errors(xml_root, svg_root):
+    """延音线（#123）：段数、每段端点、控制点弧顶与落侧。
+
+    A 段数与按 XML 语义推出的段数相同（按音高配对、跨小节、跨谱行续接全算；
+      孤立 stop 不画）；
+    B 端点恰好是起/止符头坐标各外移 14px（按落侧翻到上方或下方）；
+    C 控制点横向在两端正中、纵向在两端更外一侧再外移 14px（起止不等高时
+      弧顶仍按更高/更低那头，不只看起音）；
+    D 落侧：与 slur 同规则——placement 显式优先、起音带歌词一律上方、否则
+      符干对侧（符干朝下→上方）。旧版一律画上方，符干朝上的音弧线压符干。
+    """
+    expected = _expected_ties(xml_root)
+    actual = []
+    bad_paths = []
+    for el in svg_root.iter():
+        if el.get("class") != "tie":
+            continue
+        d = (el.get("d") or "").strip()
+        m = re.fullmatch(r"M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)", d)
+        if m is None:
+            bad_paths.append(d)
+        else:
+            actual.append(tuple(int(v) for v in m.groups()))
+    if not expected and not actual and not bad_paths:
+        return []       # 合成 SVG 无延音线：本判据只管有延音线的产物
+    if len(expected) != len(actual) + len(bad_paths):
+        return [("延音线段数", len(expected), len(actual) + len(bad_paths))]
+    if bad_paths:
+        return [("延音线路径格式 M x y Q qx qy x2 y2", "六整数",
+                 bad_paths[0][:40])]
+    errs = []
+    for i, ((kind, x1, y1, x2, y2, side), got) in enumerate(zip(expected, actual)):
+        want = _tie_geom(x1, y1, x2, y2, side)
+        if got != want:
+            errs.append(("延音线第 %d 段（%s，%s）" % (
+                i + 1, kind, "上方" if side < 0 else "下方"), want, got))
+    return errs
+
+
 def stem_direction_errors(xml_root, svg_root):
     """返回 [(说明, 期望, 实际)]：单谱表素材里符干方向与音高位置是否矛盾。
 
@@ -1160,6 +1369,9 @@ def compare_counts(xml_root, svg_root):
         if a != b:
             errs.append((xtag + "/" + cls, a, b))
     tie = len([t for t in xml_root.findall(".//tie") if t.get("type") == "stop"])
+    # 跨谱行未闭合的延音线在行末多画一段续接弧（与 slur 同口径，每段扫到
+    # 行末仍开着的延音线各算一段），它不对应任何 <tie type="stop">。
+    tie += sum(1 for e in _expected_ties(xml_root) if e[0] == "out")
     got = len(svg_root.findall('.//*[@class="tie"]'))
     if tie != got:
         errs.append(("tie", tie, got))
@@ -1757,6 +1969,102 @@ def self_test():
     e = slur_position_errors(three_sys, slur_svg([ts_good[0], ts_good[2]]))
     check(len(e) == 1 and "段数" in e[0][0],
           "跨三行少画中间续接段（段数 3/2）被点名")
+    # 延音线（#123）。同一布局口径（y_top=60，C4=110、E4=100、C5=75、D5=70，
+    # 一小节两颗四分音 x=246/296、跨小节 x=456），端点外移 14px、弧顶再外移
+    # 14px；落侧与 slur 同规则，但配对键带音高（和弦各音不互相顶掉）。
+    def tie_note(step, octv, dur, ev, lyric="", chord=False, typ="quarter"):
+        # ev: [(type, placement)] -> 同时写 <tie> 与 <notations><tied>
+        ties = "".join('<tie type="%s"/>' % t for t, _ in ev)
+        tied = "".join('<tied type="%s"%s/>' % (
+            t, (' placement="%s"' % p) if p else "") for t, p in ev)
+        no = "<notations>%s</notations>" % tied if tied else ""
+        ch = "<chord/>" if chord else ""
+        return ("<note>%s<pitch><step>%s</step><octave>%s</octave></pitch>"
+                "<duration>%s</duration><voice>1</voice><type>%s</type>%s%s%s"
+                "</note>" % (ch, step, octv, dur, typ, lyric, ties, no))
+
+    def tie_svg(paths):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+            % "".join('<path class="tie" d="%s"/>' % d for d in paths))
+
+    t_c4_pair = slur_xml(
+        slur_meas(tie_note("C", 4, 480, [("start", "")]), "1") +
+        slur_meas(tie_note("C", 4, 480, [("stop", "")]), "2"))
+    t_below = "M246 124 Q351 138 456 124"
+    check(tie_position_errors(t_c4_pair, tie_svg([t_below])) == [],
+          "符干朝上的延音线落在符头下方 14px、弧顶再外移 14px 且居中")
+    t_old_above = "M246 96 Q351 82 456 96"
+    e = tie_position_errors(t_c4_pair, tie_svg([t_old_above]))
+    check(len(e) == 1 and "第 1 段" in e[0][0] and "下方" in e[0][0],
+          "旧版一律画上方（符干朝上时压住符干）被点名")
+    check(len(tie_position_errors(t_c4_pair, tie_svg([]))) == 1,
+          "整条延音线漏画（段数 1/0）被点名")
+    t_lyr = slur_xml(
+        slur_meas(tie_note("C", 4, 480, [("start", "")], lyric=lyr_a), "1") +
+        slur_meas(tie_note("C", 4, 480, [("stop", "")]), "2"))
+    check(tie_position_errors(t_lyr, tie_svg([t_old_above])) == [],
+          "起音带歌词（下侧被歌词占住）→ 延音线一律上方，即使符干朝上")
+    t_force = slur_xml(
+        slur_meas(tie_note("C", 4, 480, [("start", "above")]), "1") +
+        slur_meas(tie_note("C", 4, 480, [("stop", "below")]), "2"))
+    # 落侧取起音的 placement：起音 C4 显式 above → 上方（96/82），
+    # 止音上的 below 不参与（一条延音线的落侧由起音定）
+    check(tie_position_errors(t_force, tie_svg([t_old_above])) == [],
+          "placement 显式指定优先于符干对侧")
+    t_down = slur_xml(
+        slur_meas(tie_note("C", 5, 480, [("start", "below")]), "1") +
+        slur_meas(tie_note("C", 5, 480, [("stop", "")]), "2"))
+    check(tie_position_errors(t_down, tie_svg(["M246 89 Q351 103 456 89"])) == [],
+          "符干朝下（C5=75<=80）时默认在上方，placement=below 可压到下方")
+    # 和声：同声部同小节 C4 与 E4 两颗 chord，各带一条延音线（同 voice 1）。
+    t_chord = slur_xml(
+        slur_meas(tie_note("C", 4, 480, [("start", "")]) +
+                  tie_note("E", 4, 480, [("start", "")], chord=True), "1") +
+        slur_meas(tie_note("C", 4, 480, [("stop", "")]) +
+                  tie_note("E", 4, 480, [("stop", "")], chord=True), "2"))
+    chord_good = ["M246 124 Q351 138 456 124", "M246 114 Q351 128 456 114"]
+    check(tie_position_errors(t_chord, tie_svg(chord_good)) == [],
+          "和弦同声部两颗音各按音高配对成一条弧，终点高度各归各的")
+    chord_old = ["M246 86 Q351 72 456 96", "M432 86 Q444 72 456 86"]
+    e = tie_position_errors(t_chord, tie_svg(chord_old))
+    check(len(e) == 2 and "第 2 段" in e[1][0],
+          "旧版只按 voice 配对：前一颗的起音被后一颗顶掉、后一颗退化成幽灵短弧，被逐段点名")
+    # 跨谱行：第 4 小节 C4 起、第 5 小节 C4 止（第二行 y_top=250，C4=300）。
+    t_cross = slur_xml(
+        slur_meas(tie_note("C", 4, 1920, [], typ="whole"), "1") +
+        slur_meas(tie_note("C", 4, 1920, [], typ="whole"), "2") +
+        slur_meas(tie_note("C", 4, 1920, [], typ="whole"), "3") +
+        slur_meas(tie_note("C", 4, 480, [("start", "")]), "4") +
+        slur_meas(tie_note("C", 4, 480, [("stop", "")]), "5"))
+    cross_good = ["M876 124 Q927 138 978 124", "M234 314 Q240 328 246 314"]
+    check(tie_position_errors(t_cross, tie_svg(cross_good)) == [],
+          "跨谱行延音线：行末画到右边界 12px 内、下一行从记谱区左端续接成第二段")
+    t_cross_old = "M222 286 Q234 272 246 286"
+    e = tie_position_errors(t_cross, tie_svg([t_cross_old]))
+    check(len(e) == 1 and "段数" in e[0][0],
+          "旧版换行清空列表只画 nx-24 幽灵短线（段数 2/1）被点名")
+    t_orphan = slur_xml(slur_meas(tie_note("C", 4, 480, [("stop", "")])))
+    check(tie_position_errors(t_orphan, tie_svg([])) == [],
+          "孤立 stop（无起音）按规范不画幽灵弧")
+    e = tie_position_errors(t_orphan, tie_svg([t_cross_old]))
+    check(len(e) == 1 and "段数" in e[0][0],
+          "旧版对孤立 stop 编造的 nx-24 短弧被段数点名")
+    # 只有 <tie>（无 <notations>/<tied>）的外部 XML：退回 <tie> 成立。
+    t_only = ET.fromstring(
+        '<score-partwise><part id="P1">'
+        '<measure number="1"><attributes><staves>1</staves>'
+        '<clef><sign>G</sign><line>2</line></clef></attributes>'
+        '<note><pitch><step>C</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<tie type="start"/></note></measure>'
+        '<measure number="2">'
+        '<note><pitch><step>C</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<tie type="stop"/></note></measure>'
+        '</part></score-partwise>')
+    check(tie_position_errors(t_only, tie_svg([t_below])) == [],
+          "没有 <tied> 时退回音符直属 <tie> 仍能配对并核对几何")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 5,
           "判据表本身非空且覆盖五类符号")
     print("自测 %d 项，失败 %d 项" % (total, failed))
@@ -1803,6 +2111,8 @@ def main():
                 bad.append((name, "严格解析", str(e)))
                 continue
             for item in compare_counts(xr, sr):
+                bad.append((name, item[0], "%s/%s" % (item[1], item[2])))
+            for item in tie_position_errors(xr, sr):
                 bad.append((name, item[0], "%s/%s" % (item[1], item[2])))
             if "<script" in svg_text or 'xmlns="http://www.w3.org/2000/svg"' not in svg_text:
                 bad.append((name, "SVG 自包含", "含脚本或缺命名空间"))

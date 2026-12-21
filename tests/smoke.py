@@ -31,6 +31,7 @@ from check_staff_svg import dot_position_errors  # v1.307 附点判据
 from check_staff_svg import artic_position_errors  # v1.308 演奏法判据
 from check_staff_svg import flag_position_errors  # v1.309 符尾判据
 from check_staff_svg import slur_position_errors  # v1.310 连音线判据
+from check_staff_svg import tie_position_errors  # v1.311 延音线判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8700,6 +8701,61 @@ def main():
         check("Q258 74" not in txt199p and "Q308 64" not in txt199p and
               "Q518 44" not in txt199p,
               "旧版固定控制点 y=起音 y-36 的路径不再出现")
+
+    # v1.311.0：延音线（#123）。旧版固定画在符头上方 y-14、按 voice 单键且
+    # 每换谱行清空：319 对里 37 对符干朝上弧线压符干、68 段跨行只剩 nx-24
+    # 幽灵弧、和弦同声部 16 对互相顶掉起音。130 份逐份对账（387 段 = 319 + 68）。
+    tie_want = {"absurd_meter.mid": 318, "long_tie.mid": 5, "longbar.mid": 6,
+                "lyric_chord.mid": 12, "meter_offset.mid": 5, "odd_meter.mid": 13,
+                "parts.mid": 16, "pedal_channels.mid": 1, "poly_triplet.mid": 1,
+                "polyphony.mid": 1, "sample.mid": 2, "sysex_gs_normal.mid": 1,
+                "sysex_unknown.mid": 1, "track_pedal.mid": 2,
+                "triplet_quarter.mid": 1, "voice_trio.mid": 1,
+                "xml_structure.mid": 1}
+    tie_tot, tie_stops, tie_bad = 0, 0, []
+    for fn in sorted(glob.glob(os.path.join(FIXTURES, "*.mid"))):
+        xs = os.path.join(tmp, "tie_all.xml")
+        ss = os.path.join(tmp, "tie_all.svg")
+        rcs, _, _ = run(exe, fn, "--musicxml", xs, "--svg", ss)
+        if rcs != 0 or not os.path.exists(xs) or not os.path.exists(ss):
+            tie_bad.append((os.path.basename(fn), "rc=%d" % rcs))
+            continue
+        rxs = ET.fromstring(open(xs, encoding="utf-8").read())
+        rss = ET.fromstring(open(ss, encoding="utf-8").read())
+        paths = [e for e in rss.iter() if e.get("class") == "tie"]
+        want = tie_want.get(os.path.basename(fn), 0)
+        if len(paths) != want:
+            tie_bad.append((os.path.basename(fn), "段数 %d/%d" % (len(paths), want)))
+        tie_tot += len(paths)
+        tie_stops += len([t for t in rxs.findall(".//tie") if t.get("type") == "stop"])
+        et = tie_position_errors(rxs, rss)
+        if et:
+            tie_bad.append((os.path.basename(fn), str(et[:1])))
+    check(not tie_bad and tie_tot == 387 and tie_stops == 319,
+          "全量素材 387 段延音线逐段核对几何与落侧（319 对 + 68 跨行续接）",
+          "tot=%d stops=%d bad=%s" % (tie_tot, tie_stops, tie_bad[:2]))
+    mid199t = os.path.join(FIXTURES, "long_tie.mid")
+    x199t = os.path.join(tmp, "tie_a.xml")
+    s199t = os.path.join(tmp, "tie_a.svg")
+    rc199t, _, se199t = run(exe, mid199t, "--musicxml", x199t, "--svg", s199t)
+    check(rc199t == 0, "延音线素材 SVG 导出成功", se199t[-200:])
+    if rc199t == 0:
+        txt199t = open(s199t, encoding="utf-8").read()
+        check('d="M876 114 Q927 128 978 114"' in txt199t and
+              'd="M234 454 Q240 468 246 454"' in txt199t and
+              'd="M222 426 Q234 412 246 426"' not in txt199t,
+              "long_tie 跨谱行延音线在行末与下一行各画一段续接，不再只剩 nx-24 幽灵弧")
+    mid199c = os.path.join(FIXTURES, "lyric_chord.mid")
+    x199c = os.path.join(tmp, "tie_c.xml")
+    s199c = os.path.join(tmp, "tie_c.svg")
+    rc199c, _, se199c = run(exe, mid199c, "--musicxml", x199c, "--svg", s199c)
+    check(rc199c == 0, "和弦延音素材 SVG 导出成功", se199c[-200:])
+    if rc199c == 0:
+        txt199c = open(s199c, encoding="utf-8").read()
+        check('d="M246 424 Q271 438 296 424"' in txt199c and
+              'd="M246 404 Q271 418 296 404"' in txt199c and
+              'd="M272 386 Q284 372 296 386"' not in txt199c,
+              "lyric_chord 和弦同声部各音各按音高配对成弧，不再退化成幽灵短弧")
 
     if failures:
         print(f"失败 {len(failures)} 项")

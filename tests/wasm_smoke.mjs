@@ -7143,6 +7143,44 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.311.0：延音线（#123）----
+// 旧版固定画在符头上方 y-14、按 voice 单键且每换谱行清空。sample.mid 有
+// 1 对符干朝上（C4）的跨小节延音线，应落下方；long_tie.mid 3 对里有 2 段
+// 跨谱行，旧版换行只剩 nx-24 幽灵弧，新版行末与下行各续一段。
+{
+  const tieSample = path.join(FIXTURES, 'sample.mid');
+  if (existsSync(tieSample)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(tieSample)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgT = g.call('midi2jianpu_staff_svg', -1, 1);
+    const tieD = [...svgT.matchAll(/<path class="tie" d="([^"]+)"/g)].map(m => m[1]);
+    check(tieD.length === 2 && tieD[0] === 'M321 399 Q388 413 456 399'
+          && tieD[1] === 'M506 336 Q586 322 666 336',
+      'WASM SVG 延音线按符干对侧落下方 14px、弧顶再外移 14px（不再固定上方）',
+      tieD.join(' | '));
+    check(!svgT.includes('M321 371 Q388 357 456 371'),
+      'WASM SVG 不再出现旧版一律画上方的延音线路径');
+  }
+  const tieLong = path.join(FIXTURES, 'long_tie.mid');
+  if (existsSync(tieLong)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(tieLong)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgT2 = g.call('midi2jianpu_staff_svg', -1, 1);
+    const tieD2 = [...svgT2.matchAll(/<path class="tie" d="([^"]+)"/g)].map(m => m[1]);
+    check(tieD2.length === 5
+          && tieD2[0] === 'M876 114 Q927 128 978 114'
+          && tieD2[1] === 'M234 454 Q240 468 246 454',
+      'WASM SVG 跨谱行延音线在行末与下一行各画一段续接（3 对 + 2 续接 = 5 段）',
+      tieD2.join(' | '));
+    check(!svgT2.includes('M222 426 Q234 412 246 426'),
+      'WASM SVG 不再出现旧版换行清空后的 nx-24 幽灵弧');
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);
