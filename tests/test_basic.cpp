@@ -16704,20 +16704,58 @@ int main() {
         check(restPathY(renderStaffSvg(bassRestXml)) == 66,
               "低音谱表休止符同样落在谱表中线（不随谱号翻转）");
 
-        // v1.304.0：全休止符按规范挂第四线下方，不是一刀切压到第三线。
-        // sy=60，第四线 y=90，whole 矩形起点 y=90-8=82；旧版画成 72。
+        // v1.307.0：休止符几何按规范重钉（#119）：五线谱的线从下往上数，
+        // 全休止符挂在第 4 线（treble sy+10=70）下方——矩形 70..77，path y=70；
+        // 二分休止符坐在第 3 线（sy+20=80）上方——矩形 73..80，path y=73。
+        // v1.304 曾把第 4 线当成 sy+30（path y=82，落到第二间），二分跨中线
+        // （path y=77，矩形 77..84）。
         const std::string wholeRestXml =
             "<score-partwise><part id=\"P1\"><measure number=\"1\">"
             "<note><rest/><duration>1920</duration><type>whole</type></note>"
             "</measure></part></score-partwise>";
-        check(restPathY(renderStaffSvg(wholeRestXml)) == 82,
-              "全休止符挂在第四线下方（whole path y=82）");
+        check(restPathY(renderStaffSvg(wholeRestXml)) == 70,
+              "全休止符挂第 4 线下方（whole path y=70，矩形 70..77）");
         const std::string halfRestXml =
             "<score-partwise><part id=\"P1\"><measure number=\"1\">"
             "<note><rest/><duration>960</duration><type>half</type></note>"
             "</measure></part></score-partwise>";
-        check(restPathY(renderStaffSvg(halfRestXml)) == 77,
-              "二分休止符仍坐第三线（half path y=77）");
+        check(restPathY(renderStaffSvg(halfRestXml)) == 73,
+              "二分休止符坐第 3 线上方（half path y=73，矩形 73..80）");
+
+        // v1.307.0：附点必须落在间里（不能压线）。压线音取上方一间、间中音
+        // 取同一间；带附点的休止符画附点于第三间（sy+15=75）。旧版一律 y-3
+        // （57/72），且 drawRest() 根本不画休止符的附点。
+        auto dotCys = [](const std::string& s) {
+            std::vector<int> ys;
+            size_t p = 0;
+            while ((p = s.find("<circle class=\"dot\"", p)) != std::string::npos) {
+                size_t y = s.find("cy=\"", p);
+                if (y == std::string::npos) break;
+                ys.push_back(std::atoi(s.c_str() + y + 4));
+                p = y;
+            }
+            return ys;
+        };
+        const std::string dottedLineXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<note><pitch><step>F</step><octave>5</octave></pitch>"
+            "<duration>720</duration><type>quarter</type><dot/></note>"
+            "</measure></part></score-partwise>";
+        check(dotCys(renderStaffSvg(dottedLineXml)) == std::vector<int>({55}),
+              "压顶线音 F5（ny=60）的附点放上方一间（cy=55），不压线");
+        const std::string dottedSpaceXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<note><pitch><step>C</step><octave>5</octave></pitch>"
+            "<duration>720</duration><type>quarter</type><dot/></note>"
+            "</measure></part></score-partwise>";
+        check(dotCys(renderStaffSvg(dottedSpaceXml)) == std::vector<int>({75}),
+              "间中音 C5（ny=75）的附点留在同一间（cy=75）");
+        const std::string dottedRestXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<note><rest/><duration>720</duration><type>quarter</type><dot/></note>"
+            "</measure></part></score-partwise>";
+        check(dotCys(renderStaffSvg(dottedRestXml)) == std::vector<int>({75}),
+              "带附点的休止符画出附点，落在第三间（sy+15=75）而不是留空");
 
         // v1.305.0：调号按本谱表线间落位，不能按 i%3 排螺旋（3 个降号第 2 个
         // 就掉出谱表底线），低音谱表也不能照搬高音位置。sy=60：treble 2 个

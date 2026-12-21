@@ -420,10 +420,17 @@ int noteY(const SvgMeasure& m, const SvgNote& n, int staffY) {
     // （diatonic=28）走这条路，高音谱表算出 staffY+50（谱表下方一加线），
     // 低音谱表算出 staffY-10（谱表上方一加线）——同一个休止符随谱号上下翻转，
     // 数量对账全绿却没一个画在谱表内（#115）。
-    // v1.304 再收紧：全休止符的矩形要挂在第四线下方（中心 staffY+30），
-    // 二分及以下才以第三线为中心。v1.303 的一刀切把 50 个 whole rest 悬在
-    // 第二间，仍不随谱号翻转、数量也对，只有按类型还原谱面位置才抓得到（#116）。
-    if (n.rest) return staffY + (n.type == "whole" ? 30 : 20);
+    // v1.304 按类型区分方向是对的，但把全休止符挪到 staffY+30 反而挂到第二间；
+    // v1.307 按规范重钉几何（#119）：五线谱的线从下往上数，全休止符挂在第四线
+    // 下方——高音谱表第四线在 staffY+10，drawRest 的 whole 矩形起点 y-8，故中心
+    // param 取 staffY+18（矩形正好 10..17，贴第 4 线向下挂在第三间）；二分休止符
+    // 坐在第三线（中线 staffY+20）上，half 矩形终点 y+4，故取 staffY+16（矩形
+    // 13..20，底边贴第 3 线）；其余以中线为中心（staffY+20）。
+    if (n.rest) {
+        if (n.type == "whole") return staffY + 18;
+        if (n.type == "half") return staffY + 16;
+        return staffY + 20;
+    }
     const int bottomDia = (m.clef1 == "F" || (m.staves > 1 && n.staff == 2))
                         ? 2 * 7 + 4 : 4 * 7 + 2;
     return staffY + 40 - (diatonic(n) - bottomDia) * (LINE_STEP / 2);
@@ -445,7 +452,19 @@ void label(std::ostringstream& o, const char* cls, int x, int y,
       << "\" font-size=\"" << size << "\">" << xmlEscape(s) << "</text>\n";
 }
 
-void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y) {
+void dotMark(std::ostringstream& o, int cx, int cy) {
+    o << "<circle class=\"dot\" cx=\"" << cx << "\" cy=\"" << cy << "\" r=\"2\"/>\n";
+}
+
+// 附点必须落在「间」里，不能压线：符头在线上（相对谱线偏移 0）时放到上方一间
+// （y-5）；符头本身在间中（偏移 5）时留在同一间（y）。旧版一律 cy=y-3：在间
+// 中的音偏 3px、线上的音偏 2px（低音谱表/加线音的偏移同由此式给出个 0 或 5）。
+int dotSpaceY(int y, int staffY) {
+    const int rel = ((y - staffY) % LINE_STEP + LINE_STEP) % LINE_STEP;
+    return rel == 0 ? y - 5 : y;
+}
+
+void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y, int staffY) {
     std::string d;
     if (n.type == "whole") d = "M" + std::to_string(x - 7) + " " + std::to_string(y - 8) +
                               "h14v7h-14z";
@@ -459,6 +478,11 @@ void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y) {
                  "q7 4 1 10";
     }
     o << "<path class=\"rest\" d=\"" << d << "\"/>\n";
+    // 附点休止符此前整族丢点：n.dot 只在 drawNote() 里画，drawRest() 不认它，
+    // 26 份素材 71 个 dotted rest 全无附点（#119）。休止符的附点统一落在第三间
+    // （谱表顶线 +15）：全/二分休止符正处这一间，四分及以下以中线为中心、附点
+    // 也取上方这一间；位置同样不能省成「按中线」或压在线上。
+    if (n.dot) dotMark(o, x + 14, staffY + 15);
 }
 
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
@@ -481,8 +505,7 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
         if (stemDown(y, staffY)) line(o, "stem", x + 6, y, x + 6, y + 34);
         else line(o, "stem", x - 6, y, x - 6, y - 34);
     }
-    if (n.dot) o << "<circle class=\"dot\" cx=\"" << (x + 14) << "\" cy=\"" << (y - 3)
-                 << "\" r=\"2\"/>\n";
+    if (n.dot) dotMark(o, x + 14, dotSpaceY(y, staffY));
     if (n.alter == 1) label(o, "accidental", x - 20, y + 5, "#", 15);
     else if (n.alter == -1) label(o, "accidental", x - 20, y + 5, "b", 15);
     if (!n.articulation.empty()) label(o, "artic", x - 12, y - 42, n.articulation, 10);
@@ -617,7 +640,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                     }
                     const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
                     const int ny = noteY(m, n, sy);
-                    if (n.rest) drawRest(o, n, nx, ny);
+                    if (n.rest) drawRest(o, n, nx, ny, sy);
                     else drawNote(o, m, n, nx, ny, sy);
 
                     // 每条 <beam> 画一段，SVG 的 beam 数 == XML 的 beam 数。

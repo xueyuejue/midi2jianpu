@@ -6974,9 +6974,10 @@ check(!t142.includes('3(7 )'),
       '休止符落在本谱表内，不在两谱表空档（随谱号翻转已修）',
       `restY=${ry.join(',')}`);
   }
-  // v1.304.0：全休止符按规范挂第四线下方。longbar.mid 的休止符依次是
-  // whole / whole / half；sy=60 时 path y 应为 82 / 82 / 77，旧版一刀切
-  // 画成 72 / 72 / 77，数量与谱号判据都发现不了。
+  // v1.307.0：休止符几何重钉（#119）——线从下往上数，全休止符挂第 4 线
+  // （sy+10=70）下方，矩形 70..77 → path y=70；二分休止符坐第 3 线（sy+20=80）
+  // 上方，矩形 73..80 → path y=73。v1.304 曾误挂到第二间（path y=82/82）。
+  // longbar.mid 的休止符依次是 whole / whole / half，且两个 whole 带附点。
   const wholePath = path.join(FIXTURES, 'longbar.mid');
   if (existsSync(wholePath)) {
     const g = makeCaller(mod);
@@ -6986,9 +6987,36 @@ check(!t142.includes('3(7 )'),
     const svgW = g.call('midi2jianpu_staff_svg', -1, 1);
     const wy = [...svgW.matchAll(/<path class="rest" d="M\d+ (\d+)/g)]
       .map(m => +m[1]);
-    check(wy.length >= 2 && wy[0] === 82 && wy[1] === 82 && !wy.includes(72),
-      '全休止符挂第四线下方（82/82），不是压到第三线（72）',
+    check(wy.length >= 3 && wy[0] === 70 && wy[1] === 70 && wy[2] === 73,
+      '全休止符挂第 4 线下方（70/70）、二分坐第 3 线上方（73），不是旧版 82/77',
       `restY=${wy.join(',')}`);
+    const wd = [...svgW.matchAll(/<circle class="dot" cx="\d+" cy="(\d+)"/g)]
+      .map(m => +m[1]);
+    check(wd.length === 2 && wd.every(y => y === 75),
+      '带附点的全休止符补出附点并落在第三间（75/75）',
+      `dotY=${wd.join(',')}`);
+  }
+  // v1.307.0：附点整族补判据——带附点的休止符此前完全不画点，音符附点固定
+  // y-3 不在间里。html_dots.mid 有 17 个 <dot/>（含 1 个附点休止符）；
+  // SVG 附点数须等于 XML，且全部落在间里（sy=60，间中心 y ≡ 5 mod 10）。
+  const dotPath = path.join(FIXTURES, 'html_dots.mid');
+  if (existsSync(dotPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(dotPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const dxml = g.call('midi2jianpu_musicxml', -1, 1) || '';
+    const svgD = g.call('midi2jianpu_staff_svg', -1, 1);
+    const expDots = (dxml.match(/<dot\/>/g) || []).length;
+    const dots = [...svgD.matchAll(/<circle class="dot" cx="(\d+)" cy="(-?\d+)"/g)]
+      .map(m => ({ cx: +m[1], cy: +m[2] }));
+    check(expDots === 17 && dots.length === expDots,
+      '附点总数等于 XML <dot/>（含附点休止符，不再丢点）',
+      `xml=${expDots} svg=${dots.length}`);
+    check(dots.length > 0 &&
+      dots.every(d => (((d.cy % 10) + 10) % 10) === 5),
+      '附点全部落在间里（sy=60，间中心 y ≡ 5 mod 10），不压线',
+      `dotY=${dots.map(d => d.cy).join(',')}`);
   }
   // v1.305.0：调号按本谱表线间落位，不能按 i%3 排螺旋（3 个降号第 2 个
   // 就掉出谱表底线），低音谱表也不能照搬高音位置。modulation.mid 两条轨

@@ -27,6 +27,7 @@ from check_staff_svg import notehead_position_errors  # v1.302 符头落位判�
 from check_staff_svg import rest_position_errors  # v1.303 休止符落位判据
 from check_staff_svg import keysig_position_errors  # v1.305 调号落位判据
 from check_staff_svg import ledger_position_errors  # v1.306 加线判据
+from check_staff_svg import dot_position_errors  # v1.307 附点判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8492,8 +8493,48 @@ def main():
         check(len(wh199w) > 0, "全休止符素材确实含 whole rest（不做零样本空转）",
               "%d 个" % len(wh199w))
         rp199w = rest_position_errors(rx199w, rs199w)
-        check(not rp199w, "全休止符挂第四线下方，其余休止符仍在中线（%d 处异常）"
+        check(not rp199w, "全休止符挂第 4 线下方，其余休止符仍在中线（%d 处异常）"
               % len(rp199w), str(rp199w[:2]))
+        # v1.307.0：几何重钉——whole 矩形 70..77（path y=70，挂第 4 线），
+        # half 矩形 73..80（path y=73，坐第 3 线）；旧版 82/82/77。
+        wy199w = []
+        for e199w in rs199w.iter():
+            if e199w.get("class") == "rest":
+                m199w = re.search(r"M-?\d+\s+(-?\d+)", e199w.get("d", ""))
+                if m199w:
+                    wy199w.append(int(m199w.group(1)))
+        check(wy199w == [70, 70, 73],
+              "全休止符 path y=70/70（挂第 4 线）、二分 y=73（坐第 3 线）",
+              str(wy199w))
+        # 带附点的全休止符此前不画附点（长小节素材的 2 颗 whole rest 都带点）。
+        d199w = [int(float(e199w.get("cy"))) for e199w in rs199w.iter()
+                 if e199w.get("class") == "dot"]
+        check(d199w == [75, 75],
+              "带附点的全休止符补出附点，落在第三间（cy=75/75）", str(d199w))
+        dp199w = dot_position_errors(rx199w, rs199w)
+        check(not dp199w, "休止符附点落位零异常（%d 处）" % len(dp199w),
+              str(dp199w[:2]))
+
+    # v1.307.0：附点整族此前无判据——dotted rest 在 drawRest() 里完全不画点，
+    # 带附点音符一律 cy=y-3（不在间里）。html_dots.mid 同时含附点音符与
+    # 附点休止符（17 个 <dot/>，旧 SVG 只有 16 个 circle 且全部偏 2~3px）。
+    mid199d = os.path.join(FIXTURES, "html_dots.mid")
+    x199d = os.path.join(tmp, "dot_a.xml")
+    s199d = os.path.join(tmp, "dot_a.svg")
+    rc199d, _, se199d = run(exe, mid199d, "--musicxml", x199d, "--svg", s199d)
+    check(rc199d == 0, "附点素材 SVG 导出成功", se199d[-200:])
+    if rc199d == 0:
+        rx199d = ET.fromstring(open(x199d, encoding="utf-8").read())
+        rs199d = ET.fromstring(open(s199d, encoding="utf-8").read())
+        nd199d = len(rx199d.findall(".//dot"))
+        sd199d = len([e199d for e199d in rs199d.iter()
+                      if e199d.get("class") == "dot"])
+        check(nd199d == 17 and sd199d == nd199d,
+              "附点总数等于 XML <dot/>（含休止符附点，不再丢 1 颗）",
+              "%d/%d" % (nd199d, sd199d))
+        dp199d = dot_position_errors(rx199d, rs199d)
+        check(not dp199d, "附点全部落在间里、横向 14px（%d 处异常）"
+              % len(dp199d), str(dp199d[:2]))
 
     # v1.305.0：调号按本谱表线间落位，不能按 i%3 排螺旋（3 个降号第 2 个
     # 就掉出谱表底线），低音谱表也不能照搬高音位置。modulation.mid 两轨

@@ -35,10 +35,12 @@ v1.303.0 起增加「休止符落位」关系判据（#115）：休止符没有 
 还原 sy，按 SVG path 的起点 y 加类型偏移回推中心，逐颗对账；#114 的符头
 判据跳过休止符，所以漏掉了它。
 
-v1.304.0 修正判据本身的一刀切：五线谱规范里全休止符挂在第四线下方
-（中心 staffY+30），二分休止符坐在第三线上（staffY+20），四分及以下
-也以第三线为中心。v1.303 把所有休止符都压到中线，50 个 whole rest 的
-矩形悬在第二间，数量对账和「随谱号不翻转」都发现不了这种谱面错误。
+v1.304.0 曾修正判据本身的一刀切：五线谱规范里全休止符挂第四线下方、二分
+休止符坐在第三线上。但当时把「第四线」误当成 staffY+30，画到第二间；而且
+二分休止符压跨在中线上。v1.307.0 按规范重钉几何（#119）：线从下往上数，
+全休止符挂在第 4 线下方（treble 第 4 线 = sy+10，矩形 10..17），二分休止符
+坐在第 3 线（中线 sy+20）上方（矩形 13..20），其余以中线为中心。判据直接
+对休止符矩形相对本谱表几何的起点/贴线关系，不再用「大约中心」。
 
 v1.305.0 起增加「调号落位」关系判据（#117）：drawKey 早先按 i%3 把升降号
 排成一条螺旋（偏移 20/42/54/35…），3 个降号时第 2 个就掉出谱表底线；
@@ -51,6 +53,13 @@ G5=sy-5、D4=sy+45）并不压任何加线，不该补线；v1.305 的循环把�
 写成 y-5 / y+5 的余量，118 份素材共多画 374 条假加线（漏画 0 条）。期望值
 按每颗符头的 (staff, clef, pitch) 推出的 sy/cy 逐条生成，SVG 侧按 notehead
 文档顺序归属 ledger，逐颗对账。
+
+v1.307.0 起增加「附点」关系判据（#119）：附点整族此前没有任何判据——带附点
+的休止符在 drawRest() 里完全不画（26 份素材 71 颗丢点），带附点的音符固定
+画在 cy=y-3（在间的音偏 3px、在线上的音偏 2px，而规范要求附点落在间里：
+线上音取上方一间 y-5、间中音取同间 y；休止符附点统一在第三间 sy+15）。
+判据从 XML 的 (part, measure, sys, staff, type, pitch) 还原每颗附点应有的
+cy，并按符号顺序核对附点数、附点与符号的横向 14px 关系。
 
 用法：
     python3 tests/check_staff_svg.py [exe]
@@ -81,9 +90,10 @@ BARS_PER_SYSTEM = 4
 # 与 staff_svg.cpp 的布局常量保持一致（符干/落位判据据此还原 sy）
 _STAFF_TOP, _PART_H, _SYS_GAP, _STAFF_GAP, _LINE_STEP = 40, 150, 40, 64, 10
 _STEP_INDEX = {c: i for i, c in enumerate("CDEFGAB")}
-# drawRest() 各类休止符 path 起点 y 相对中心 ny 的偏移（见 staff_svg.cpp）
-_REST_PATH_OFFSET = {"whole": 8, "half": 3, "quarter": 14, "eighth": 14,
-                     "16th": 14, "32nd": 14, "64th": 14}
+# drawRest() 各类休止符 path 起点 y 相对谱表顶线 sy 的偏移（见 staff_svg.cpp）：
+# whole 挂第 4 线（sy+10）下方 → 起点 sy+10；half 坐第 3 线（sy+20）上方 →
+# 矩形 7px 高，起点 sy+13；其余以中线 sy+20 为中心 → 起点 sy+6（y-14）。
+_REST_TOP_OFFSET = {"whole": 10, "half": 13}
 # 调号升降号相对谱表顶线 sy 的偏移（见 staff_svg.cpp 的 keyOffsets）：
 # 升序 F C G D A E B，降序 B E A D G C F；符号中心在对应线/间上，
 # label 基线再加 _KEY_BASELINE（与临时记号同口径的 +5）。
@@ -172,16 +182,17 @@ def notehead_position_errors(xml_root, svg_root):
 
 
 def rest_position_errors(xml_root, svg_root):
-    """返回 [(说明, 期望ny, 实际ny)]：休止符是否按自己的规范落位。
+    """返回 [(说明, 期望 path 起点 y, 实际 path 起点 y)]：休止符是否按规范落位。
 
     休止符没有 pitch，渲染器早先让它按默认 step=""/octave=4 走音高映射，
     高音谱表算到 staffY+50、低音谱表算到 staffY-10，随谱号上下翻转（#115）。
-    期望 sy 从 XML 的 (part, measure, sys, staff) 精确还原；实际 ny 从 SVG
-    rest path 的起点 y 加类型偏移回推。按渲染顺序逐颗对账。
+    期望 sy 从 XML 的 (part, measure, sys, staff) 精确还原；实际起点 y 从 SVG
+    rest path 的起点读取。按渲染顺序逐颗对账。
 
-    v1.304：全休止符的矩形挂在第四线下方（中心 staffY+30），二分及以下
-    仍以第三线为中心。只查「在谱表内」或统一查 staffY+20 都会放跑全休止符
-    悬在第二间的错误（#116）。
+    v1.304 把全休止符的「第四线」误当成 staffY+30（画到第二间），二分休止符
+    也跨在中线上；v1.307 起按规范钉几何（#119）：全休止符矩形挂第 4 线下方
+    （起点 sy+10，矩形 10..17），二分休止符矩形坐第 3 线（起点 sy+13，
+    矩形 13..20），其余以中线 sy+20 为中心（起点 sy+6，zigzag 中心 ny）。
     """
     parts = xml_root.findall("part")
     if not parts:
@@ -206,9 +217,7 @@ def rest_position_errors(xml_root, svg_root):
                     staff = int(stel.text) if stel is not None and stel.text else 1
                     sy = y_top + (staff - 1) * _STAFF_GAP
                     ty = note.findtext("type", "quarter")
-                    # whole 挂第四线下方，half 坐第三线，其余以第三线为中心。
-                    center = sy + (30 if ty == "whole" else 20)
-                    expected.append((center, ty))
+                    expected.append((sy + _REST_TOP_OFFSET.get(ty, 6), ty))
 
     import re
     rests = []
@@ -223,9 +232,85 @@ def rest_position_errors(xml_root, svg_root):
         return [("休止符配对数", len(expected), len(rests))]
     errs = []
     for (want, ty), (y0, _rty) in zip(expected, rests):
-        got = y0 + _REST_PATH_OFFSET.get(ty, 14)
-        if abs(want - got) > 1:
-            errs.append(("休止符中心 ny=%d" % got, want, got))
+        if abs(want - y0) > 1:
+            errs.append(("休止符起点 y=%d" % y0, want, y0))
+    return errs
+
+
+def dot_position_errors(xml_root, svg_root):
+    """返回 [(说明, 期望 (cx-基准, cy), 实际 (cx-基准, cy))]：附点数量与落位。
+
+    v1.307 前附点整族没有判据（#119）：带附点的休止符完全不画（drawRest 不认
+    dot），带附点音符固定 cy=y-3，在间/线上都偏 2~3px。期望值从 XML 的
+    (part, measure, sys, staff, type, pitch) 还原：
+      * 休止符：附点落在第三间 sy+15，横向 x+14（与休止符中心差 14px）；
+      * 音符：符头在线上（相对谱线偏移 0）→ 上方一间 cy-5；在间中 → 同间 cy。
+    横向基准：音符取前一颗 notehead 的 cx；休止符取 path 起点 + 7（whole/half
+    矩形）或 +5（zigzag）。按文档顺序逐颗对账，数量不符先报配对数。
+    """
+    parts = xml_root.findall("part")
+    if not parts:
+        return []
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+
+    expected = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            measures = part.findall("measure")
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                staves, clef1 = state[pi][mi]
+                for note in measures[mi].findall("note"):
+                    if note.find("dot") is None:
+                        continue
+                    stel = note.find("staff")
+                    staff = int(stel.text) if stel is not None and stel.text else 1
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    if note.find("rest") is not None:
+                        expected.append((14, sy + 15))
+                        continue
+                    pit = note.find("pitch")
+                    if pit is None:
+                        continue
+                    step = pit.findtext("step", "C")
+                    octave = int(pit.findtext("octave", "4"))
+                    dia = octave * 7 + _STEP_INDEX.get(step, 0)
+                    bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                    ny = sy + 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    rel = (ny - sy) % _LINE_STEP
+                    expected.append((14, ny - 5 if rel == 0 else ny))
+
+    import re
+    dots = []
+    anchor_x = None
+    for el in svg_root.iter():
+        cls = el.get("class")
+        if cls == "notehead" and el.get("cx") is not None:
+            anchor_x = int(round(float(el.get("cx"))))
+        elif cls == "rest":
+            d = el.get("d", "")
+            m = re.search(r"M(-?\d+)\s+", d)
+            if m:
+                anchor_x = int(m.group(1)) + (7 if "h14v7h-14z" in d else 5)
+        elif cls == "dot" and el.get("cx") is not None:
+            cx = int(round(float(el.get("cx"))))
+            cy = int(round(float(el.get("cy"))))
+            dx = cx - anchor_x if anchor_x is not None else 9999
+            dots.append((dx, cy))
+    if not dots and not expected:
+        return []       # 两边都无附点：本判据只管真实产物的附点
+    if len(expected) != len(dots):
+        return [("附点配对数", len(expected), len(dots))]
+    errs = []
+    for (wdx, wcy), (gdx, gcy) in zip(expected, dots):
+        if wdx != gdx or wcy != gcy:
+            errs.append(("附点 dx=%d cy=%d" % (gdx, gcy), (wdx, wcy), (gdx, gcy)))
     return errs
 
 
@@ -543,6 +628,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(rest_position_errors(xml_root, svg_root))
     errs.extend(keysig_position_errors(xml_root, svg_root))
     errs.extend(ledger_position_errors(xml_root, svg_root))
+    errs.extend(dot_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -643,8 +729,9 @@ def self_test():
           "大谱表 staff=2 落在 bass 映射位置算对")
     check(len(notehead_position_errors(grand, head_svg(180))) == 1,
           "大谱表下行谱被画到 treble 位置（<staff>误读）被点名")
-    # 休止符落位关系判据（#115）：单 part 单小节 sy=60，中线 ny=80。
-    # quarter rest 的 path 起点 y = ny-14 = 66；half 是 ny-3 = 77。
+    # 休止符落位关系判据（#115/#119）：单 part 单小节 sy=60，谱线 60/70/80/90/100。
+    # quarter rest 的 path 起点 y = 80-14 = 66；half 矩形坐第 3 线（底边 80）
+    # → 起点 73；whole 矩形挂第 4 线（顶边 70）→ 起点 70。
     def rest_svg(y0):
         return ET.fromstring(
             '<svg xmlns="http://www.w3.org/2000/svg"><g>'
@@ -655,25 +742,28 @@ def self_test():
         '<note><rest/><type>quarter</type></note>'
         '</measure></part></score-partwise>')
     check(rest_position_errors(one_rest, rest_svg(66)) == [],
-          "休止符画在本谱表中线（quarter path y=66 → ny=80）算对")
+          "休止符画在本谱表中线（quarter path y=66）算对")
     check(len(rest_position_errors(one_rest, rest_svg(96)) ) == 1,
-          "休止符画到谱表下方（旧高音谱表 bug，y=96 → ny=110）被点名")
+          "休止符画到谱表下方（旧高音谱表 bug，y=96）被点名")
     half_rest = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<note><rest/><type>half</type></note>'
         '</measure></part></score-partwise>')
-    check(rest_position_errors(half_rest, rest_svg(77)) == [],
-          "二分休止符按 half 偏移回推落位算对")
-    # 全休止符（#116）：sy=60，第四线在 sy+30=90，矩形起点 y=90-8=82。
-    # v1.303 的「一律中线」会画成 y=72，数量对账看不出矩形悬在第二间。
+    check(rest_position_errors(half_rest, rest_svg(73)) == [],
+          "二分休止符坐在第三线上（path y=73，矩形 73..80）算对")
+    check(len(rest_position_errors(half_rest, rest_svg(77))) == 1,
+          "二分休止符跨在第三线上（旧版 y=77，矩形 77..84）被点名")
+    # 全休止符（#119）：sy=60，第 4 线（从下数）在 70，矩形挂在它下方 70..77。
+    # v1.304 误把第 4 线当 sy+30=90、画成起点 82（落进第二间）；v1.303 起点 72
+    # 虽在第三间但离第 4 线 2px，一并按规范钉到 70。
     whole_rest = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<note><rest/><type>whole</type></note>'
         '</measure></part></score-partwise>')
-    check(rest_position_errors(whole_rest, rest_svg(82)) == [],
-          "全休止符挂在第四线下方（path y=82 → center=90）算对")
-    check(len(rest_position_errors(whole_rest, rest_svg(72))) == 1,
-          "全休止符被压到第三线（旧版一刀切）被点名")
+    check(rest_position_errors(whole_rest, rest_svg(70)) == [],
+          "全休止符挂第 4 线下方（path y=70，矩形 70..77 在第三间）算对")
+    check(len(rest_position_errors(whole_rest, rest_svg(82))) == 1,
+          "全休止符挂到第二间（v1.304 的 y=82）被点名")
     # 低音谱表同一个休止符也必须落在中线（不随谱号翻转）
     bass_rest = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
@@ -682,6 +772,55 @@ def self_test():
         '</measure></part></score-partwise>')
     check(rest_position_errors(bass_rest, rest_svg(66)) == [],
           "低音谱表休止符同样落在谱表中线（不随谱号翻转）")
+    # 附点关系判据（#119）：sy=60。C5 在间中（ny=75）→ 附点同间 75；
+    # F5 压顶线（ny=60）→ 附点放上方一间 55；带附点的四分休止符 → 附点第三间 75。
+    # 横向都是符号中心 x + 14。
+    dots_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<type>quarter</type><dot/></note>'
+        '<note><pitch><step>F</step><octave>5</octave></pitch>'
+        '<type>quarter</type><dot/></note>'
+        '<note><rest/><type>quarter</type><dot/></note>'
+        '</measure></part></score-partwise>')
+
+    def dots_svg(items):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % items)
+    dots_good = (
+        '<ellipse class="notehead" cx="246" cy="75"/>'
+        '<circle class="dot" cx="260" cy="75" r="2"/>'
+        '<ellipse class="notehead" cx="300" cy="60"/>'
+        '<circle class="dot" cx="314" cy="55" r="2"/>'
+        '<path class="rest" d="M341 66l9 7-8 7 8 7"/>'
+        '<circle class="dot" cx="360" cy="75" r="2"/>')
+    check(dot_position_errors(dots_xml, dots_svg(dots_good)) == [],
+          "附点落在间里（线上音取上方 55、间中音取同间 75、休止符第三间 75）算对")
+    dots_old = (
+        '<ellipse class="notehead" cx="246" cy="75"/>'
+        '<circle class="dot" cx="260" cy="72" r="2"/>'
+        '<ellipse class="notehead" cx="300" cy="60"/>'
+        '<circle class="dot" cx="314" cy="57" r="2"/>'
+        '<path class="rest" d="M341 66l9 7-8 7 8 7"/>'
+        '<circle class="dot" cx="360" cy="72" r="2"/>')
+    old_dot_errs = dot_position_errors(dots_xml, dots_svg(dots_old))
+    check(len(old_dot_errs) == 3,
+          "旧版一律 cy=y-3（72/57/72）三个附点全被点名")
+    dots_missing_rest = (
+        '<ellipse class="notehead" cx="246" cy="75"/>'
+        '<circle class="dot" cx="260" cy="75" r="2"/>'
+        '<ellipse class="notehead" cx="300" cy="60"/>'
+        '<circle class="dot" cx="314" cy="55" r="2"/>'
+        '<path class="rest" d="M341 66l9 7-8 7 8 7"/>')
+    miss_dot = dot_position_errors(dots_xml, dots_svg(dots_missing_rest))
+    check(len(miss_dot) == 1 and miss_dot[0][0] == "附点配对数",
+          "带附点的休止符丢点按配对数点名（不静默跳过）")
+    dots_on_line = dots_good.replace('cx="314" cy="55"', 'cx="314" cy="60"')
+    check(len(dot_position_errors(dots_xml, dots_svg(dots_on_line))) == 1,
+          "附点压在线上（F5 附点放 60 而非上方一间 55）被点名")
+    dots_far = dots_good.replace('cx="360" cy="75"', 'cx="364" cy="75"')
+    check(len(dot_position_errors(dots_xml, dots_svg(dots_far))) == 1,
+          "附点离符号过远（横向 dx=18 而非 14）被点名")
     # 调号落位关系判据（#117）：单 part 单小节 sy=60，treble 升号 F5/C5
     # 偏移 0/15 → 基线 y=65/80；旧版螺旋把 2 个升号画到 80/102（掉出谱表）。
     def key_svg(items):
