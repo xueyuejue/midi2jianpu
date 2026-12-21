@@ -16876,6 +16876,60 @@ int main() {
               at.find(">trill-mark</text>") == std::string::npos,
               "颤音记号印 tr 文本，不印英文原名");
 
+        // v1.309.0：符尾（#121）。旧版只画符干不画符尾，无连梁的八分/十六分
+        // 音符与四分音符长得一样。六颗音里只有三颗该挂符尾：无梁八分、无梁
+        // 十六分、以及符干朝下的八分（C5 在中线及以上）；带 <beam> 的两颗与
+        // 四分音符一颗都不许挂。符尾挂在符干末端、每条沿符干朝符头挪 8px、
+        // 永远朝符干右侧弯（符干朝下时朝右上弯）。
+        const std::string flagXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><divisions>480</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+            "<note><pitch><step>F</step><octave>4</octave></pitch>"
+            "<duration>240</duration><type>eighth</type></note>"
+            "<note><pitch><step>E</step><octave>4</octave></pitch>"
+            "<duration>120</duration><type>16th</type></note>"
+            "<note><pitch><step>D</step><octave>4</octave></pitch>"
+            "<duration>120</duration><type>16th</type>"
+            "<beam number=\"1\">begin</beam></note>"
+            "<note><pitch><step>E</step><octave>4</octave></pitch>"
+            "<duration>120</duration><type>16th</type>"
+            "<beam number=\"1\">end</beam></note>"
+            "<note><pitch><step>G</step><octave>4</octave></pitch>"
+            "<duration>480</duration><type>quarter</type></note>"
+            "<note><pitch><step>C</step><octave>5</octave></pitch>"
+            "<duration>240</duration><type>eighth</type></note>"
+            "</measure></part></score-partwise>";
+        const std::string fl = renderStaffSvg(flagXml);
+        auto flagD = [&fl](const std::string& key) {
+            const size_t p = fl.find(key);
+            if (p == std::string::npos) return std::string();
+            const size_t d = fl.find("d=\"", p);
+            if (d == std::string::npos) return std::string();
+            return fl.substr(d + 3, fl.find('"', d + 3) - d - 3);
+        };
+        auto mCount = [](const std::string& d) {
+            int c = 0;
+            for (char ch : d) if (ch == 'M') ++c;
+            return c;
+        };
+        const std::string d16 = flagD("data-flags=\"2\" data-type=\"16th\"");
+        const std::string d8a = flagD("data-flags=\"1\" data-type=\"eighth\"");
+        check(countOf(fl, "class=\"flag\"") == 3 &&
+              fl.find("data-type=\"quarter\"") == std::string::npos &&
+              mCount(d16) == 2 && !d8a.empty(),
+              "只有无梁的八分/十六分与朝下八分挂符尾（共 3 条），四分与连梁音不挂");
+        int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        const size_t p2 = d16.find('M', d16.find('M') + 1);
+        if (sscanf(d16.c_str(), "M%d %d", &x1, &y1) == 2 && p2 != std::string::npos)
+            sscanf(d16.c_str() + p2, "M%d %d", &x2, &y2);
+        check(!d16.empty() && p2 != std::string::npos && x2 == x1 && y2 == y1 + 8 &&
+              d16.find("q12 5 7 13") != std::string::npos,
+              "十六分两条符尾同挂在符干上、每条朝符头挪 8px 且朝右下方弯");
+        check(fl.find("q12 -5 7 -13") != std::string::npos,
+              "符干朝下（C5）的符尾挂在下方末端、朝右上方弯");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

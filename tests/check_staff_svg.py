@@ -69,6 +69,13 @@ SVG 的 notehead → artic 文档归属逐颗核对记名/顺序/data-mark、符
 （圆点/楔形/短横/折线/tr 文本）与落位（符干对侧、距符头 9..30px、横向
 <=26px、同头多记号 y 齐平且 x 间距 >=10px）。
 
+v1.309.0 起增加「符尾」关系判据（#121）：SVG 一直只画符干不画符尾，143 颗
+无连梁的八分/十六分/三十二分音符在谱面上与四分音符长得一样，时值只靠符尾
+区分、丢了就读不出来；tests/ 里也没有任何判据看过 flag。判据按 XML 的
+(type, 有无 <beam>) 算出每颗音应挂几条符尾，再逐颗核对 data-flags / data-type、
+路径子段数、起点是否在符干末端、逐条间距 8px、朝符头方向排开、且始终在符干
+右侧并朝符头弯（不随符干镜像到左侧）。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -125,6 +132,9 @@ _ARTIC_SHAPE = {
     "trill-mark": "text",
 }
 _ARTIC_ORNAMENT_SKIP = ("wavy-line", "accidental-mark")
+# 符尾条数（#121）：名义时值决定条数，三连音只缩时长不改条数；带 <beam> 由连梁代替。
+_FLAG_COUNT = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}
+_FLAG_STEP = 8
 
 
 def _clef_state_by_part(xml_root):
@@ -505,6 +515,139 @@ def artic_position_errors(xml_root, svg_root):
     return errs
 
 
+def _ordered_flag_notes(xml_root):
+    """按 SVG 渲染顺序（谱行 → part → 行内小节 → 音）列出非休止音符的 (type, 应画符尾数)。"""
+    parts = []
+    for part in xml_root.findall("part"):
+        measures = []
+        for m in part.findall("measure"):
+            items = []
+            for note in m.findall("note"):
+                if note.find("rest") is not None:
+                    continue
+                typ = note.findtext("type") or ""
+                beamed = note.find("beam") is not None
+                want = 0 if beamed else _FLAG_COUNT.get(typ, 0)
+                items.append((typ, want))
+            measures.append(items)
+        if measures:
+            parts.append(measures)
+    bars = max([len(ms) for ms in parts] or [0])
+    systems = (bars + 3) // 4
+    out = []
+    for sys in range(systems):
+        for ms in parts:
+            for col in range(4):
+                mi = sys * 4 + col
+                if mi < len(ms):
+                    out.extend(ms[mi])
+    return out
+
+
+def _flag_segments(d):
+    """把符尾路径解析成 [(起点x, 起点y, 控制x, 控制y, 终点x, 终点y)]，只认 M..q.. 子段。"""
+    out = []
+    for m in re.finditer(
+            r"M\s*(-?\d+)\s+(-?\d+)\s*q\s*(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)",
+            d or ""):
+        out.append(tuple(int(v) for v in m.groups()))
+    return out
+
+
+def flag_position_errors(xml_root, svg_root):
+    """符尾（#121）：条数、挂点、排布方向与右侧朝向。
+
+    A 每颗应挂符尾的音恰有 1 个 flag 元素，带 data-flags == 条数、data-type == 时值名；
+      不该挂的（四分、带 <beam>）一个都不许有；
+    B 路径子段数 == 条数，第一个起点在符干末端（stem 离符头远的那一端）；
+    C 多条符尾沿符干每条朝符头方向挪 8px（不叠在同一点）；
+    D 符尾永远在符干右侧（终点比起点靠右 >=5px），且朝符头方向弯（符干朝上朝下弯、
+      朝下朝上弯）——不随符干镜像到左侧。
+    """
+    expected = _ordered_flag_notes(xml_root)
+    heads = []
+    cur = None
+    for el in svg_root.iter():
+        cls = el.get("class")
+        if cls == "notehead":
+            try:
+                cx = float(el.get("cx"))
+                cy = float(el.get("cy"))
+            except (TypeError, ValueError):
+                cx = cy = None
+            cur = {"cx": cx, "cy": cy, "stem": None, "flags": []}
+            heads.append(cur)
+        elif cls == "stem" and cur is not None and cur["stem"] is None:
+            try:
+                cur["stem"] = (float(el.get("x1")), float(el.get("y1")),
+                               float(el.get("y2")))
+            except (TypeError, ValueError):
+                cur["stem"] = None
+        elif cls == "flag" and cur is not None:
+            cur["flags"].append(el)
+    if not any(w for _, w in expected) and not any(h["flags"] for h in heads):
+        return []      # 合成 SVG 无符尾：本判据只管有符尾的产物
+    if len(expected) != len(heads):
+        return [("符尾符头配对数", len(expected), len(heads))]
+    errs = []
+    for i, ((typ, want), h) in enumerate(zip(expected, heads)):
+        idx = i + 1
+        have = h["flags"]
+        if want == 0:
+            if have:
+                errs.append(("第 %d 颗（%s）不该有符尾" % (idx, typ or "?"),
+                             0, len(have)))
+            continue
+        if len(have) != 1:
+            errs.append(("第 %d 颗（%s）符尾元素数" % (idx, typ), 1, len(have)))
+            continue
+        el = have[0]
+        got_n = el.get("data-flags")
+        if got_n != str(want):
+            errs.append(("第 %d 颗（%s）data-flags" % (idx, typ), want, got_n))
+            continue
+        if (el.get("data-type") or "") != typ:
+            errs.append(("第 %d 颗符尾 data-type" % idx, typ, el.get("data-type")))
+            continue
+        segs = _flag_segments(el.get("d", ""))
+        if len(segs) != want or (el.get("d", "").count("M") != want):
+            errs.append(("第 %d 颗（%s）符尾子段数" % (idx, typ), want, len(segs)))
+            continue
+        if h["cy"] is None or h["cx"] is None:
+            errs.append(("第 %d 颗符头坐标" % idx, "可读", "缺失"))
+            continue
+        if h["stem"] is None:
+            errs.append(("第 %d 颗（%s）符干缺失" % (idx, typ), "有符干", "无"))
+            continue
+        sx_stem, y1, y2 = h["stem"]
+        # 符干末端 = 离符头远的那一端；朝符头方向 = 由末端指向符头。
+        tip = y1 if abs(y1 - h["cy"]) >= abs(y2 - h["cy"]) else y2
+        to_head = 1 if h["cy"] > tip else -1
+        for k, (sx, sy, qx, qy, ex, ey) in enumerate(segs):
+            if abs(sx - sx_stem) > 1.0:
+                errs.append(("第 %d 颗副符尾 %d 起点横坐标" % (idx, k + 1),
+                             round(sx_stem, 1), sx))
+                continue
+            want_sy = tip + to_head * _FLAG_STEP * k
+            if abs(sy - want_sy) > 1.0:
+                errs.append(("第 %d 颗符尾 %d 挂点纵坐标" % (idx, k + 1),
+                             want_sy, sy))
+                continue
+            if ex < 5 or qx <= 0:
+                errs.append(("第 %d 颗符尾 %d 须在符干右侧" % (idx, k + 1),
+                             "终点右移>=5", "qdx=%d ex=%d" % (qx, ex)))
+                continue
+            if ey * to_head <= 0:
+                errs.append(("第 %d 颗符尾 %d 须朝符头方向弯" % (idx, k + 1),
+                             "ey 与符头反向", ey))
+                continue
+            if qy * to_head <= 0:
+                errs.append(("第 %d 颗符尾 %d 控制点方向" % (idx, k + 1),
+                             "qdy 与符头反向", qy))
+                continue
+    return errs
+
+
 def stem_direction_errors(xml_root, svg_root):
     """返回 [(说明, 期望, 实际)]：单谱表素材里符干方向与音高位置是否矛盾。
 
@@ -821,6 +964,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(ledger_position_errors(xml_root, svg_root))
     errs.extend(dot_position_errors(xml_root, svg_root))
     errs.extend(artic_position_errors(xml_root, svg_root))
+    errs.extend(flag_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -1201,6 +1345,83 @@ def self_test():
     stacked = artic_position_errors(multi_xml, multi_stack)
     check(len(stacked) == 1 and "横向间距" in stacked[0][0],
           "同音两个记号叠在同一 x（间距不足 10px）被点名")
+    # 符尾（#121）：符干朝上（cy=90 → 符干 x=240、末端 y=56），朝符头方向为 +y。
+    def flag_xml(typ, beamed=False):
+        beam = '<beam number="1">begin</beam>' if beamed else ''
+        return ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1">'
+            '<note><pitch><step>C</step><octave>5</octave></pitch><type>%s</type>%s'
+            '</note></measure></part></score-partwise>' % (typ, beam))
+
+    def flag_svg(body, cy=90, stem=('240', '90', '56')):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+            '<ellipse class="notehead" cx="246" cy="%d"/>'
+            '<line class="stem" x1="%s" y1="%s" x2="%s" y2="%s"/>%s</g></svg>'
+            % (cy, stem[0], stem[1], stem[0], stem[2], body))
+
+    one = '<path class="flag" data-flags="1" data-type="eighth" d="M240 56q12 5 7 13"/>'
+    check(flag_position_errors(flag_xml("eighth"), flag_svg(one)) == [],
+          "八分音符一条符尾挂在符干末端且朝右弯算对")
+    two = ('<path class="flag" data-flags="2" data-type="16th" '
+           'd="M240 56q12 5 7 13 M240 64q12 5 7 13"/>')
+    check(flag_position_errors(flag_xml("16th"), flag_svg(two)) == [],
+          "十六分音符两条符尾沿符干朝符头方向每条挪 8px 算对")
+    three = ('<path class="flag" data-flags="3" data-type="32nd" '
+             'd="M240 56q12 5 7 13 M240 64q12 5 7 13 M240 72q12 5 7 13"/>')
+    check(flag_position_errors(flag_xml("32nd"), flag_svg(three)) == [],
+          "三十二分音符三条符尾排开算对")
+    check(len(flag_position_errors(flag_xml("eighth"), flag_svg(""))) == 1,
+          "旧版只画符干不画符尾（八分音符少一条符尾）被点名")
+    bad_n = ('<path class="flag" data-flags="1" data-type="16th" d="M240 56q12 5 7 13"/>')
+    e = flag_position_errors(flag_xml("16th"), flag_svg(bad_n))
+    check(len(e) == 1 and "data-flags" in e[0][0],
+          "十六分音符只报 1 条（data-flags 不符）被点名")
+    e = flag_position_errors(flag_xml("16th"), flag_svg(two.replace("8", "8", 1).replace(
+        'M240 64', 'M240 56')))
+    check(len(e) == 1 and "挂点" in e[0][0],
+          "两条符尾叠在同一挂点（没按 8px 排开）被点名")
+    e = flag_position_errors(
+        flag_xml("16th"),
+        flag_svg('<path class="flag" data-flags="2" data-type="16th" '
+                 'd="M240 56q12 5 7 13"/>'))
+    check(len(e) == 1 and "子段数" in e[0][0],
+          "data-flags 写 2 但路径只有 1 段（只报数不画）被点名")
+    e = flag_position_errors(
+        flag_xml("eighth"),
+        flag_svg('<path class="flag" data-flags="1" data-type="eighth" '
+                 'd="M234 56q12 5 7 13"/>'))
+    check(len(e) == 1 and "起点横坐标" in e[0][0],
+          "符尾没挂在符干上（横坐标偏出符干）被点名")
+    e = flag_position_errors(
+        flag_xml("eighth"),
+        flag_svg('<path class="flag" data-flags="1" data-type="eighth" '
+                 'd="M240 90q12 5 7 13"/>'))
+    check(len(e) == 1 and "挂点纵坐标" in e[0][0],
+          "符尾画在符头那端而不是符干末端被点名")
+    e = flag_position_errors(
+        flag_xml("eighth"),
+        flag_svg('<path class="flag" data-flags="1" data-type="eighth" '
+                 'd="M240 56q12 -5 7 -13"/>'))
+    check(len(e) == 1 and "朝符头方向弯" in e[0][0],
+          "符干朝上却把符尾朝上弯（弯反方向）被点名")
+    e = flag_position_errors(
+        flag_xml("eighth"),
+        flag_svg('<path class="flag" data-flags="1" data-type="eighth" '
+                 'd="M240 56q-12 5 -7 13"/>'))
+    check(len(e) == 1 and "右侧" in e[0][0],
+          "符尾镜像到符干左侧被点名")
+    e = flag_position_errors(flag_xml("quarter"), flag_svg(one))
+    check(len(e) == 1 and "不该有符尾" in e[0][0],
+          "四分音符多画符尾被点名")
+    e = flag_position_errors(flag_xml("eighth", beamed=True), flag_svg(one))
+    check(len(e) == 1 and "不该有符尾" in e[0][0],
+          "带连梁的八分音符多画符尾被点名")
+    down_svg = flag_svg(
+        '<path class="flag" data-flags="1" data-type="eighth" '
+        'd="M252 104q12 -5 7 -13"/>', cy=70, stem=("252", "70", "104"))
+    check(flag_position_errors(flag_xml("eighth"), down_svg) == [],
+          "符干朝下时符尾挂在下方末端、朝右上弯也算对")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 5,
           "判据表本身非空且覆盖五类符号")
     print("自测 %d 项，失败 %d 项" % (total, failed))

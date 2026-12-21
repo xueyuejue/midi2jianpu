@@ -29,6 +29,7 @@ from check_staff_svg import keysig_position_errors  # v1.305 调号落位判据
 from check_staff_svg import ledger_position_errors  # v1.306 加线判据
 from check_staff_svg import dot_position_errors  # v1.307 附点判据
 from check_staff_svg import artic_position_errors  # v1.308 演奏法判据
+from check_staff_svg import flag_position_errors  # v1.309 符尾判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8605,6 +8606,58 @@ def main():
               any(e.get("data-mark") == "trill-mark" and (e.text or "") == "tr"
                   for e in am199m),
               "图形记号不印英文原名，颤音只写 tr")
+
+    # v1.309.0：符尾（#121）。旧版只画符干不画符尾，无连梁的八分/十六分
+    # 音符与四分音符在谱面上长得一样。expression.mid 有 2 颗该挂符尾的音
+    # （十六分 1 颗两条、八分 1 颗一条），逐颗核 data-flags / data-type 与挂点。
+    mid199n = os.path.join(FIXTURES, "expression.mid")
+    x199n = os.path.join(tmp, "flag_a.xml")
+    s199n = os.path.join(tmp, "flag_a.svg")
+    rc199n, _, se199n = run(exe, mid199n, "--musicxml", x199n, "--svg", s199n)
+    check(rc199n == 0, "符尾素材 SVG 导出成功", se199n[-200:])
+    if rc199n == 0:
+        rx199n = ET.fromstring(open(x199n, encoding="utf-8").read())
+        rs199n = ET.fromstring(open(s199n, encoding="utf-8").read())
+        fg199n = [e for e in rs199n.iter() if e.get("class") == "flag"]
+        bars199n = sum((e.get("d") or "").count("M") for e in fg199n)
+        kinds199n = sorted((e.get("data-flags"), e.get("data-type")) for e in fg199n)
+        check(len(fg199n) == 2 and bars199n == 3
+              and kinds199n == [("1", "eighth"), ("2", "16th")],
+              "素材的 2 颗无梁短音各挂符尾（共 3 条：八分 1 + 十六分 2）",
+              "%d 条 %s" % (bars199n, kinds199n))
+        fp199n = flag_position_errors(rx199n, rs199n)
+        check(not fp199n, "符尾挂在符干末端、沿符干每条挪 8px 并朝右弯（%d 处异常）"
+              % len(fp199n), str(fp199n[:2]))
+    # 全量素材交叉核对：需要符尾的音数与 SVG 符尾元素数、总条数三者对账。
+    need_n, bars_n, elem_n, flagbars_n, bad_n = 0, 0, 0, 0, []
+    for fn in sorted(glob.glob(os.path.join(FIXTURES, "*.mid"))):
+        xn = os.path.join(tmp, "flag_all.xml")
+        sn = os.path.join(tmp, "flag_all.svg")
+        rcn, _, _ = run(exe, fn, "--musicxml", xn, "--svg", sn)
+        if rcn != 0 or not os.path.exists(xn) or not os.path.exists(sn):
+            bad_n.append(os.path.basename(fn))
+            continue
+        rxn = ET.fromstring(open(xn, encoding="utf-8").read())
+        rsn = ET.fromstring(open(sn, encoding="utf-8").read())
+        want_per = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}
+        e = 0
+        for nt in rxn.iter("note"):
+            if nt.find("rest") is not None:
+                continue
+            if nt.find("beam") is not None:
+                continue
+            w = want_per.get(nt.findtext("type") or "", 0)
+            if w:
+                e += 1
+                bars_n += w
+        need_n += e
+        elems = [x for x in rsn.iter() if x.get("class") == "flag"]
+        elem_n += len(elems)
+        flagbars_n += sum(int(x.get("data-flags") or 0) for x in elems)
+    check(not bad_n and elem_n == need_n and flagbars_n == bars_n and need_n == 142,
+          "全量素材 142 颗无梁短音 ⇒ 142 个符尾元素 / 232 条符尾（三方对账）",
+          "need=%d elem=%d bars=%d/%d bad=%s"
+          % (need_n, elem_n, flagbars_n, bars_n, bad_n[:3]))
 
     if failures:
         print(f"失败 {len(failures)} 项")

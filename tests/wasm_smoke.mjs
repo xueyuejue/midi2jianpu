@@ -7082,6 +7082,32 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.309.0：符尾（#121）----
+// 旧版只画符干不画符尾。expression.mid 有 2 颗无梁短音（十六分 1 颗两条、
+// 八分 1 颗一条），WASM 与 CLI 同源，逐项核 data-flags / data-type / 子段数。
+{
+  const flagPath = path.join(FIXTURES, 'expression.mid');
+  if (existsSync(flagPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(flagPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgF = g.call('midi2jianpu_staff_svg', -1, 1);
+    const tags = [...svgF.matchAll(/<path class="flag" data-flags="(\d+)" data-type="([^"]+)" d="([^"]*)"\/>/g)];
+    const barsF = tags.reduce((n, m) => n + (m[3].match(/M/g) || []).length, 0);
+    check(tags.length === 2 && barsF === 3
+          && tags.some(m => m[1] === '1' && m[2] === 'eighth')
+          && tags.some(m => m[1] === '2' && m[2] === '16th'),
+      'WASM SVG 的 2 颗无梁短音挂符尾共 3 条（八分 1 + 十六分 2）',
+      `flags=${tags.length} bars=${barsF}`);
+    check(tags.length > 0 && tags.every(m => /q12 (?:5|-5) 7 (?:13|-13)/.test(m[3])),
+      'WASM SVG 符尾一律朝符干右侧、朝符头方向弯');
+    check(!/class="flag"[^>]*data-type="quarter"/.test(svgF)
+          && (svgF.match(/<path class="flag"/g) || []).length === 2,
+      'WASM SVG 四分音符与连梁音不挂符尾');
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

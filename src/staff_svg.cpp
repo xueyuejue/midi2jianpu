@@ -542,6 +542,40 @@ void drawArticulations(std::ostringstream& o, const SvgNote& n,
     }
 }
 
+// 符尾（#121）：时值短于四分又没连梁的音符必须在符干末端画符尾。旧版只在
+// 休止符上画了八分休止的钩，音符一律只画符干不画符尾——143 颗八分/十六分/
+// 三十二分音符（38 份素材）在谱面上长得跟四分音符一模一样，只靠符尾区分的
+// 时值就丢了。条数由 <type> 决定（三连音只缩时长、不改名义时值）；带 <beam>
+// 的音由连梁代替符尾，不画。
+int flagCount(const SvgNote& n) {
+    if (n.rest || !n.beams.empty()) return 0;
+    if (n.type == "eighth") return 1;
+    if (n.type == "16th") return 2;
+    if (n.type == "32nd") return 3;
+    if (n.type == "64th") return 4;
+    if (n.type == "128th") return 5;
+    return 0;
+}
+
+// 符尾永远挂在符干末端、朝右（符干朝上时向右下弯、朝下时向右上弯——五线谱
+// 惯例，符尾不按符干镜像到左侧）；多条符尾沿符干朝符头方向每条挪 8px。
+// data-flags 记条数、data-type 记原时值名，供检查器按 XML 逐颗核对。
+void drawFlags(std::ostringstream& o, const SvgNote& n, int x, int y,
+               int staffY, int flags) {
+    const bool down = stemDown(y, staffY);
+    const int sx = down ? x + 6 : x - 6;
+    const int tip = down ? y + 34 : y - 34;
+    const int dy = down ? -1 : 1;
+    o << "<path class=\"flag\" data-flags=\"" << flags << "\" data-type=\""
+      << xmlEscape(n.type) << "\" d=\"";
+    for (int i = 0; i < flags; ++i) {
+        if (i) o << " ";
+        o << "M" << sx << " " << (tip + dy * i * 8) << "q12 " << (5 * dy)
+          << " 7 " << (13 * dy);
+    }
+    o << "\"/>\n";
+}
+
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
               int x, int y, int staffY) {
     const bool hollow = (n.type == "whole" || n.type == "half");
@@ -562,6 +596,8 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
         if (stemDown(y, staffY)) line(o, "stem", x + 6, y, x + 6, y + 34);
         else line(o, "stem", x - 6, y, x - 6, y - 34);
     }
+    const int flags = flagCount(n);
+    if (flags > 0) drawFlags(o, n, x, y, staffY, flags);
     if (n.dot) dotMark(o, x + 14, dotSpaceY(y, staffY));
     if (n.alter == 1) label(o, "accidental", x - 20, y + 5, "#", 15);
     else if (n.alter == -1) label(o, "accidental", x - 20, y + 5, "b", 15);
