@@ -199,7 +199,7 @@ struct SvgNote {
     int voice = 1, staff = 1;
     bool tieStart = false, tieEnd = false;
     bool slurStart = false, slurStop = false;
-    std::string articulation;
+    std::vector<std::string> articulations;
     std::vector<SvgBeam> beams;
     std::string lyric;
     bool lyricExtend = false;
@@ -370,10 +370,18 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
                         if (attr(*sl, "type") == "start") n.slurStart = true;
                         if (attr(*sl, "type") == "stop") n.slurStop = true;
                     }
+                    // 一个音可以同时带多个演奏法记号（如断奏 + 重音），旧版用
+                    // 单个 string 每次覆盖，只留下最后一个（#120）。这里按 XML
+                    // 出现顺序全部收下；wavy-line 是颤音的波浪线本体、
+                    // accidental-mark 是装饰升降号标记，不是可独立落位的记号。
                     for (const Node* ar : all(*no, "articulations"))
-                        for (const auto& k : ar->kids) n.articulation = k.name;
+                        for (const auto& k : ar->kids)
+                            if (!k.name.empty()) n.articulations.push_back(k.name);
                     for (const Node* orr : all(*no, "ornaments"))
-                        for (const auto& k : orr->kids) n.articulation = k.name;
+                        for (const auto& k : orr->kids)
+                            if (!k.name.empty() && k.name != "wavy-line" &&
+                                k.name != "accidental-mark")
+                                n.articulations.push_back(k.name);
                 }
                 for (const Node* ly : all(*nn, "lyric")) {
                     if (const Node* tx = first(*ly, "text")) n.lyric = text(tx);
@@ -485,6 +493,55 @@ void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y, int staffY)
     if (n.dot) dotMark(o, x + 14, staffY + 15);
 }
 
+// 演奏法记号（#120）：旧版把 MusicXML 的元素名直接当文字印在谱面上（写着
+// "staccatissimo"），且一颗音只能留一个记号（后一个覆盖前一个）。现在按五线谱
+// 惯例画成符号并落到符干对侧：符干朝下（符头在中线及以上）记号在符头上方，
+// 符干朝上则下方；同音多个记号沿 x 等距排开。每个元素带 data-mark=XML 原名，
+// 供检查器按名配对；未识别的记号显式印原名并带 data-mark，不静默丢。
+void drawArticulations(std::ostringstream& o, const SvgNote& n,
+                       int x, int y, int staffY) {
+    if (n.rest || n.articulations.empty()) return;
+    const bool down = stemDown(y, staffY);
+    const int ay = down ? y - 16 : y + 16;
+    const int cnt = (int)n.articulations.size();
+    const int start = x - ((cnt - 1) * 14) / 2;
+    for (int i = 0; i < cnt; ++i) {
+        const std::string& name = n.articulations[i];
+        const int cx = start + i * 14;
+        if (name == "staccato") {
+            o << "<circle class=\"artic\" data-mark=\"staccato\" cx=\"" << cx
+              << "\" cy=\"" << ay << "\" r=\"2\"/>\n";
+        } else if (name == "staccatissimo") {
+            // 楔形尖端朝向符头：记号在符头上方（down）尖朝下，在下方尖朝上。
+            const int wide = down ? ay - 4 : ay + 4;
+            const int tip = down ? ay + 4 : ay - 4;
+            o << "<polygon class=\"artic\" data-mark=\"staccatissimo\" points=\""
+              << (cx - 3) << "," << wide << " " << (cx + 3) << "," << wide
+              << " " << cx << "," << tip << "\"/>\n";
+        } else if (name == "tenuto") {
+            o << "<line class=\"artic\" data-mark=\"tenuto\" x1=\"" << (cx - 5)
+              << "\" y1=\"" << ay << "\" x2=\"" << (cx + 5) << "\" y2=\"" << ay
+              << "\" stroke-width=\"2\"/>\n";
+        } else if (name == "accent") {
+            o << "<polyline class=\"artic\" data-mark=\"accent\" fill=\"none\" points=\""
+              << (cx - 5) << "," << (ay - 4) << " " << (cx + 5) << "," << ay << " "
+              << (cx - 5) << "," << (ay + 4) << "\"/>\n";
+        } else if (name == "strong-accent" || name == "marcato") {
+            o << "<polyline class=\"artic\" data-mark=\"" << name
+              << "\" fill=\"none\" points=\"" << (cx - 5) << "," << (ay + 4) << " "
+              << cx << "," << (ay - 4) << " " << (cx + 5) << "," << (ay + 4)
+              << "\"/>\n";
+        } else if (name == "trill-mark") {
+            o << "<text class=\"artic\" data-mark=\"trill-mark\" x=\"" << cx
+              << "\" y=\"" << (ay + 3) << "\" font-size=\"11\">tr</text>\n";
+        } else {
+            o << "<text class=\"artic\" data-mark=\"" << xmlEscape(name)
+              << "\" x=\"" << cx << "\" y=\"" << (ay + 3)
+              << "\" font-size=\"11\">" << xmlEscape(name) << "</text>\n";
+        }
+    }
+}
+
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
               int x, int y, int staffY) {
     const bool hollow = (n.type == "whole" || n.type == "half");
@@ -508,7 +565,7 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     if (n.dot) dotMark(o, x + 14, dotSpaceY(y, staffY));
     if (n.alter == 1) label(o, "accidental", x - 20, y + 5, "#", 15);
     else if (n.alter == -1) label(o, "accidental", x - 20, y + 5, "b", 15);
-    if (!n.articulation.empty()) label(o, "artic", x - 12, y - 42, n.articulation, 10);
+    drawArticulations(o, n, x, y, staffY);
     if (!n.lyric.empty()) label(o, "lyric", x - 6, staffY + 62, n.lyric, 13);
     else if (n.lyricExtend) label(o, "lyric", x - 4, staffY + 62, "—", 13);
     (void)m;

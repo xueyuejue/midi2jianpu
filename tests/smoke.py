@@ -28,6 +28,7 @@ from check_staff_svg import rest_position_errors  # v1.303 休止符落位判据
 from check_staff_svg import keysig_position_errors  # v1.305 调号落位判据
 from check_staff_svg import ledger_position_errors  # v1.306 加线判据
 from check_staff_svg import dot_position_errors  # v1.307 附点判据
+from check_staff_svg import artic_position_errors  # v1.308 演奏法判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8578,6 +8579,32 @@ def main():
         ly199l = [int(float(e.get("y1"))) for e in ll199l]
         check(ly199l == [110],
               "D4 不再多画假加线（全曲只留 C4 的 1 条 y=110）", str(ly199l))
+
+    # v1.308.0：演奏法记号（#120）。旧版把 MusicXML 元素名当文字印在谱面上
+    # （写着 staccatissimo），且 SvgNote 单字段覆盖只剩最后一个记号。
+    # expression.mid 有 7 颗音带记号（staccatissimo 1 / staccato 1 / accent 4 /
+    # trill-mark 1），逐颗核图形符号与落位。
+    mid199m = os.path.join(FIXTURES, "expression.mid")
+    x199m = os.path.join(tmp, "artic_a.xml")
+    s199m = os.path.join(tmp, "artic_a.svg")
+    rc199m, _, se199m = run(exe, mid199m, "--musicxml", x199m, "--svg", s199m)
+    check(rc199m == 0, "演奏法素材 SVG 导出成功", se199m[-200:])
+    if rc199m == 0:
+        rx199m = ET.fromstring(open(x199m, encoding="utf-8").read())
+        rs199m = ET.fromstring(open(s199m, encoding="utf-8").read())
+        am199m = [e for e in rs199m.iter() if e.get("class") == "artic"]
+        marks199m = [e.get("data-mark") for e in am199m]
+        check(len(am199m) == 7, "素材的 7 处演奏法记号逐个画出（不做零样本空转）",
+              "%d 个 %s" % (len(am199m), marks199m))
+        ap199m = artic_position_errors(rx199m, rs199m)
+        check(not ap199m, "演奏法记号以符号落在符干对侧（%d 处异常）" % len(ap199m),
+              str(ap199m[:2]))
+        word199m = [e for e in am199m if (e.text or "").strip() in
+                    ("staccatissimo", "staccato", "accent", "tenuto")]
+        check(not word199m and
+              any(e.get("data-mark") == "trill-mark" and (e.text or "") == "tr"
+                  for e in am199m),
+              "图形记号不印英文原名，颤音只写 tr")
 
     if failures:
         print(f"失败 {len(failures)} 项")

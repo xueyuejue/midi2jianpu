@@ -7052,6 +7052,36 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.308.0：演奏法记号符号化（#120）----
+// 旧版把 MusicXML 元素名当文字印出（写着 staccatissimo）且单字段覆盖。
+// expression.mid 的 7 处记号：staccatissimo 1 / staccato 1 / accent 4 /
+// trill-mark 1。WASM 导出与 CLI 同源，逐项核 data-mark 与图形形态。
+{
+  const articPath = path.join(FIXTURES, 'expression.mid');
+  if (existsSync(articPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(articPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgA = g.call('midi2jianpu_staff_svg', -1, 1);
+    const marks = [...svgA.matchAll(/class="artic" data-mark="([^"]+)"/g)].map(m => m[1]);
+    check(marks.length === 7 && marks.filter(x => x === 'staccatissimo').length === 1
+          && marks.filter(x => x === 'staccato').length === 1
+          && marks.filter(x => x === 'accent').length === 4
+          && marks.filter(x => x === 'trill-mark').length === 1,
+      'WASM SVG 的 7 处演奏法记号都带 data-mark 且各类齐全', marks.join(','));
+    check(!/>staccatissimo<\/text>/.test(svgA) && !/>accent<\/text>/.test(svgA)
+          && !/>staccato<\/text>/.test(svgA) && />tr<\/text>/.test(svgA),
+      'WASM SVG 不把英文元素名当文字印出，颤音写 tr');
+    const poly = (svgA.match(/<polygon class="artic" data-mark="staccatissimo"/g) || []).length;
+    const line = (svgA.match(/<polyline class="artic" data-mark="accent"/g) || []).length;
+    const circ = (svgA.match(/<circle class="artic" data-mark="staccato"/g) || []).length;
+    check(poly === 1 && line === 4 && circ === 1,
+      'WASM SVG 的记号形态与种类匹配（1 楔形 + 4 折线 + 1 圆点）',
+      `poly=${poly} line=${line} circle=${circ}`);
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

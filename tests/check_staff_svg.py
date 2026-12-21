@@ -61,12 +61,21 @@ v1.307.0 起增加「附点」关系判据（#119）：附点整族此前没有�
 判据从 XML 的 (part, measure, sys, staff, type, pitch) 还原每颗附点应有的
 cy，并按符号顺序核对附点数、附点与符号的横向 14px 关系。
 
+v1.308.0 起增加「演奏法记号」关系判据（#120）：SVG 的 artic 此前把
+MusicXML 元素名当文字印出（谱面上写着 "staccatissimo"），且 SvgNote 只有
+单个 string、后一个记号覆盖前一个；tests/ 里没有任何判据看过 SVG artic。
+判据按 XML 的 (note 顺序, notations 内顺序) 还原每颗符头应挂的记号，再按
+SVG 的 notehead → artic 文档归属逐颗核对记名/顺序/data-mark、符号形态
+（圆点/楔形/短横/折线/tr 文本）与落位（符干对侧、距符头 9..30px、横向
+<=26px、同头多记号 y 齐平且 x 间距 >=10px）。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
 """
 import glob
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -104,6 +113,18 @@ _KEY_OFFSETS = {
     ("F", -1): (30, 15, 35, 20, 40, 25, 45),
 }
 _KEY_BASELINE = 5
+# 演奏法记号的独立形态表（#120）：图形记号不得用文字冒充，trill-mark 惯例写 tr。
+# 未列出的记号按 text 兜底（产品须保留原名并带 data-mark，检查器不静默吞）。
+_ARTIC_SHAPE = {
+    "staccato": "circle",
+    "staccatissimo": "polygon",
+    "tenuto": "line",
+    "accent": "polyline",
+    "strong-accent": "polyline",
+    "marcato": "polyline",
+    "trill-mark": "text",
+}
+_ARTIC_ORNAMENT_SKIP = ("wavy-line", "accidental-mark")
 
 
 def _clef_state_by_part(xml_root):
@@ -311,6 +332,176 @@ def dot_position_errors(xml_root, svg_root):
     for (wdx, wcy), (gdx, gcy) in zip(expected, dots):
         if wdx != gdx or wcy != gcy:
             errs.append(("附点 dx=%d cy=%d" % (gdx, gcy), (wdx, wcy), (gdx, gcy)))
+    return errs
+
+
+def _xml_articulations(note):
+    """按 MusicXML 文档顺序列出该 note 的演奏法记号名。"""
+    marks = []
+    for no in note.findall("notations"):
+        for ar in no.findall("articulations"):
+            for k in ar:
+                marks.append(k.tag)
+        for orn in no.findall("ornaments"):
+            for k in orn:
+                if k.tag not in _ARTIC_ORNAMENT_SKIP:
+                    marks.append(k.tag)
+    return marks
+
+
+def _artic_center(el):
+    """从元素自身几何取记号中心（不读产品自报坐标）。text 的 y 是基线，-3 估中心。"""
+    tag = el.tag.rsplit("}", 1)[-1]
+    try:
+        if tag == "circle":
+            return float(el.get("cx")), float(el.get("cy"))
+        if tag == "line":
+            return ((float(el.get("x1")) + float(el.get("x2"))) / 2.0,
+                    (float(el.get("y1")) + float(el.get("y2"))) / 2.0)
+        if tag in ("polygon", "polyline"):
+            nums = [float(v) for v in
+                    re.findall(r"-?\d+(?:\.\d+)?", el.get("points", ""))]
+            if len(nums) >= 4 and len(nums) % 2 == 0:
+                xs, ys = nums[0::2], nums[1::2]
+                return (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+            return None, None
+        if tag == "text":
+            return float(el.get("x")), float(el.get("y")) - 3.0
+    except (TypeError, ValueError):
+        return None, None
+    return None, None
+
+
+def _ordered_artic_notes(xml_root):
+    """按 SVG 的文档顺序（谱行 → part → 行内小节 → 音）列出非休止音符记号。
+
+    SVG 每行 4 小节，一行内先画完一个 part 再画下一个；不能直接按 XML 全局
+    note 顺序配对——多 part 素材的第 1 行会把 Piano 的音插在 Vocal 第 5 小
+    节之前（v1.308 首版判据就在 expression.mid 上错位 4 颗，误报旧版丢记号）。
+    """
+    parts = []
+    for part in xml_root.findall("part"):
+        measures = []
+        for m in part.findall("measure"):
+            items = []
+            for note in m.findall("note"):
+                if note.find("rest") is not None:
+                    continue
+                items.append(_xml_articulations(note))
+            measures.append(items)
+        if measures:
+            parts.append(measures)
+    bars = max([len(ms) for ms in parts] or [0])
+    systems = (bars + 3) // 4
+    out = []
+    for sys in range(systems):
+        for ms in parts:
+            for col in range(4):
+                mi = sys * 4 + col
+                if mi < len(ms):
+                    out.extend(ms[mi])
+    return out
+
+
+def artic_position_errors(xml_root, svg_root):
+    """演奏法记号（#120）：配对数、记名/顺序、符号形态与落位。
+
+    A 每个非休止符头的记号数与 XML 相同；
+    B 每个记号 data-mark 与 XML 名一致（缺 data-mark 的旧式文本直接点名）；
+    C 形态与记号匹配（圆点/楔形/短横/折线/tr 文本），文字冒充符号要报；
+    D 落位：记号在符干对侧（无符干才不限侧），距符头中心 9..30px、横向
+      <=26px，同头多记号 y 齐平（<=1px）、x 间距 >=10px（不叠在一起）。
+    """
+    expected = _ordered_artic_notes(xml_root)
+    heads = []
+    cur = None
+    for el in svg_root.iter():
+        cls = el.get("class")
+        if cls == "notehead":
+            try:
+                cx = float(el.get("cx"))
+                cy = float(el.get("cy"))
+            except (TypeError, ValueError):
+                cx = cy = None
+            cur = {"cx": cx, "cy": cy, "stem": None, "marks": []}
+            heads.append(cur)
+        elif cls == "stem" and cur is not None and cur["stem"] is None:
+            try:
+                cur["stem"] = (float(el.get("y1")), float(el.get("y2")))
+            except (TypeError, ValueError):
+                cur["stem"] = None
+        elif cls == "artic" and cur is not None:
+            cur["marks"].append(el)
+    if not any(expected) and not any(h["marks"] for h in heads):
+        return []      # 合成 SVG 无演奏法记号：本判据只管有记号的产物
+    if len(expected) != len(heads):
+        return [("演奏法符头配对数", len(expected), len(heads))]
+    errs = []
+    for i, (want, h) in enumerate(zip(expected, heads)):
+        idx = i + 1
+        have = h["marks"]
+        if len(want) != len(have):
+            errs.append(("第 %d 颗符头记号数" % idx, len(want), len(have)))
+            continue
+        if not want:
+            continue
+        geom = []
+        for j, (name, el) in enumerate(zip(want, have)):
+            tag = el.tag.rsplit("}", 1)[-1]
+            got = el.get("data-mark")
+            if got is None:
+                errs.append(("第 %d 颗第 %d 个记号缺 data-mark" % (idx, j + 1),
+                             name, (el.text or "?").strip() or "?"))
+                continue
+            if got != name:
+                errs.append(("第 %d 颗第 %d 个记号名" % (idx, j + 1), name, got))
+                continue
+            shape = _ARTIC_SHAPE.get(name, "text")
+            if tag != shape:
+                errs.append(("第 %d 颗 %s 形态" % (idx, name), shape, tag))
+                continue
+            if name == "trill-mark" and (el.text or "").strip() != "tr":
+                errs.append(("第 %d 颗颤音记号文本" % idx, "tr",
+                             (el.text or "").strip() or "空"))
+                continue
+            mx, my = _artic_center(el)
+            if mx is None or my is None:
+                errs.append(("第 %d 颗 %s 无可读几何" % (idx, name), "坐标", "缺失"))
+                continue
+            geom.append((name, mx, my))
+        if h["cy"] is None or h["cx"] is None:
+            errs.append(("第 %d 颗符头坐标" % idx, "可读", "缺失"))
+            continue
+        cy, hx = h["cy"], h["cx"]
+        down = None
+        if h["stem"] is not None:
+            down = h["stem"][1] > h["stem"][0]      # 符干朝下（向下延伸）
+        for name, mx, my in geom:
+            dy = my - cy
+            if abs(dy) < 9 or abs(dy) > 30:
+                errs.append(("第 %d 颗 %s 纵向距离" % (idx, name),
+                             "9..30", round(dy, 1)))
+                continue
+            if down is True and dy > -9:
+                errs.append(("第 %d 颗 %s 落位" % (idx, name),
+                             "符干朝下应在上方", round(dy, 1)))
+            elif down is False and dy < 9:
+                errs.append(("第 %d 颗 %s 落位" % (idx, name),
+                             "符干朝上应在下方", round(dy, 1)))
+            if abs(mx - hx) > 26:
+                errs.append(("第 %d 颗 %s 横向距离" % (idx, name),
+                             "<=26", round(mx - hx, 1)))
+        if len(geom) > 1:
+            ys = [g[2] for g in geom]
+            xs = sorted(g[1] for g in geom)
+            if max(ys) - min(ys) > 1.0:
+                errs.append(("第 %d 颗多记号纵齐平" % idx,
+                             "<=1", round(max(ys) - min(ys), 1)))
+            for a, b in zip(xs, xs[1:]):
+                if b - a < 10.0:
+                    errs.append(("第 %d 颗多记号横向间距" % idx,
+                                 ">=10", round(b - a, 1)))
+                    break
     return errs
 
 
@@ -629,6 +820,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(keysig_position_errors(xml_root, svg_root))
     errs.extend(ledger_position_errors(xml_root, svg_root))
     errs.extend(dot_position_errors(xml_root, svg_root))
+    errs.extend(artic_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -912,6 +1104,103 @@ def self_test():
     except ET.ParseError:
         bad_parse = True
     check(bad_parse, "未闭合 SVG 会被严格解析挡住")
+    # 演奏法记号（#120）：三颗音各挂记号——朝下符干带 staccatissimo（上方）、
+    # 朝上符干带 accent（下方）、无符干 whole 带 trill（上方文本 tr）。
+    artic_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><pitch><step>C</step><octave>5</octave></pitch><type>quarter</type>'
+        '<notations><articulations><staccatissimo/></articulations></notations></note>'
+        '<note><pitch><step>F</step><octave>4</octave></pitch><type>quarter</type>'
+        '<notations><articulations><accent/></articulations></notations></note>'
+        '<note><pitch><step>A</step><octave>5</octave></pitch><type>whole</type>'
+        '<notations><ornaments><trill-mark/></ornaments></notations></note>'
+        '</measure></part></score-partwise>')
+    artic_head = (
+        '<ellipse class="notehead" cx="246" cy="75"/>'
+        '<line class="stem" x1="252" y1="75" x2="252" y2="109"/>%s'
+        '<ellipse class="notehead" cx="336" cy="110"/>'
+        '<line class="stem" x1="330" y1="110" x2="330" y2="76"/>%s'
+        '<ellipse class="notehead" cx="426" cy="40"/>%s')
+    good_art = (
+        '<polygon class="artic" data-mark="staccatissimo" points="243,55 249,55 246,63"/>',
+        '<polyline class="artic" data-mark="accent" fill="none" points="331,122 341,126 331,130"/>',
+        '<text class="artic" data-mark="trill-mark" x="426" y="27" font-size="11">tr</text>')
+    artic_good = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+        % (artic_head % good_art))
+    check(artic_position_errors(artic_xml, artic_good) == [],
+          "演奏法记号：图形符号、对侧落位与 tr 文本都算对")
+    old_word = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+        % (artic_head % (
+            good_art[0].replace(
+                '<polygon class="artic" data-mark="staccatissimo" points="243,55 249,55 246,63"/>',
+                '<text class="artic" x="246" y="34" font-size="10">staccatissimo</text>'),
+            good_art[1], good_art[2])))
+    old_errs = artic_position_errors(artic_xml, old_word)
+    check(len(old_errs) == 1 and "缺 data-mark" in old_errs[0][0],
+          "旧版把元素名当文字印（无 data-mark）被点名")
+    wrong_side = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+        % (artic_head % (
+            '<polygon class="artic" data-mark="staccatissimo" points="243,88 249,88 246,96"/>',
+            good_art[1], good_art[2])))
+    check(len(artic_position_errors(artic_xml, wrong_side)) == 1,
+          "符干朝下却把记号放到符头下方被点名")
+    on_head = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+        % (artic_head % (
+            '<polygon class="artic" data-mark="staccatissimo" points="243,71 249,71 246,79"/>',
+            good_art[1], good_art[2])))
+    check(len(artic_position_errors(artic_xml, on_head)) == 1,
+          "记号压在符头上（纵向距离不足 9px）被点名")
+    wrong_shape = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+        % (artic_head % (
+            '<circle class="artic" data-mark="staccatissimo" cx="246" cy="58" r="2"/>',
+            good_art[1], good_art[2])))
+    check(len(artic_position_errors(artic_xml, wrong_shape)) == 1,
+          "staccatissimo 用圆点冒充（形态不符）被点名")
+    word_trill = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+        % (artic_head % (
+            good_art[0], good_art[1],
+            '<text class="artic" data-mark="trill-mark" x="426" y="27" font-size="11">trill-mark</text>')))
+    check(len(artic_position_errors(artic_xml, word_trill)) == 1,
+          "颤音仍印英文原名而非 tr 被点名")
+    multi_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<note><pitch><step>C</step><octave>5</octave></pitch><type>quarter</type>'
+        '<notations><articulations><staccato/><tenuto/></articulations></notations></note>'
+        '</measure></part></score-partwise>')
+    one_head = '<ellipse class="notehead" cx="246" cy="75"/>' \
+               '<line class="stem" x1="252" y1="75" x2="252" y2="109"/>%s'
+    multi_good = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % (one_head % (
+            '<circle class="artic" data-mark="staccato" cx="239" cy="59" r="2"/>'
+            '<line class="artic" data-mark="tenuto" x1="248" y1="59" x2="258" y2="59" stroke-width="2"/>')))
+    check(artic_position_errors(multi_xml, multi_good) == [],
+          "同音两个记号并排且顺序一致算对")
+    multi_lost = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % (one_head % (
+            '<line class="artic" data-mark="tenuto" x1="241" y1="59" x2="251" y2="59" stroke-width="2"/>')))
+    check(len(artic_position_errors(multi_xml, multi_lost)) == 1 and
+          "记号数" in artic_position_errors(multi_xml, multi_lost)[0][0],
+          "后一个记号覆盖前一个（单字段只留最后一个）被点名")
+    multi_rev = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % (one_head % (
+            '<line class="artic" data-mark="tenuto" x1="234" y1="59" x2="244" y2="59" stroke-width="2"/>'
+            '<circle class="artic" data-mark="staccato" cx="253" cy="59" r="2"/>')))
+    rev_errs = artic_position_errors(multi_xml, multi_rev)
+    check(len(rev_errs) == 2 and all("记号名" in e[0] for e in rev_errs),
+          "同音两个记号顺序颠倒被点名")
+    multi_stack = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % (one_head % (
+            '<circle class="artic" data-mark="staccato" cx="246" cy="59" r="2"/>'
+            '<line class="artic" data-mark="tenuto" x1="241" y1="59" x2="251" y2="59" stroke-width="2"/>')))
+    stacked = artic_position_errors(multi_xml, multi_stack)
+    check(len(stacked) == 1 and "横向间距" in stacked[0][0],
+          "同音两个记号叠在同一 x（间距不足 10px）被点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 5,
           "判据表本身非空且覆盖五类符号")
     print("自测 %d 项，失败 %d 项" % (total, failed))

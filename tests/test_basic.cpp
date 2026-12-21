@@ -16828,6 +16828,54 @@ int main() {
         check(ledgerYs(renderStaffSvg(onePitchXml("C", 6))) == std::vector<int>({50, 40}),
               "C6 两条加线都画全（y=50/40）");
 
+        // v1.308.0：演奏法记号（#120）。旧版把 MusicXML 元素名当文字印出来
+        // （谱面上写着 staccatissimo），且一颗音只能留一个记号（后一个覆盖
+        // 前一个）。现在画成图形符号并带 data-mark；同音多个记号沿 x 并排
+        // 14px，落在符干对侧。F4（cy=95，朝上符干）双记号在下；C5（cy=75，
+        // 朝下符干）的 staccatissimo 在上方、楔尖朝符头，trill 印 tr 文本。
+        const std::string articTwoXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><divisions>480</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+            "<note><pitch><step>F</step><octave>4</octave></pitch>"
+            "<duration>480</duration><type>quarter</type><notations><articulations>"
+            "<staccato/><tenuto/></articulations></notations></note>"
+            "<note><pitch><step>C</step><octave>5</octave></pitch>"
+            "<duration>480</duration><type>quarter</type><notations><articulations>"
+            "<staccatissimo/></articulations><ornaments><trill-mark/></ornaments>"
+            "</notations></note>"
+            "</measure></part></score-partwise>";
+        const std::string at = renderStaffSvg(articTwoXml);
+        auto numAt = [](const std::string& s, size_t pos, const char* key) {
+            const std::string k = std::string(key) + "=\"";
+            const size_t p = s.find(k, pos);
+            return p == std::string::npos ? -999 : std::atoi(s.c_str() + p + k.size());
+        };
+        const size_t pSt = at.find("data-mark=\"staccato\"");
+        const size_t pTe = at.find("data-mark=\"tenuto\"");
+        check(countOf(at, "class=\"artic\"") == 4 &&
+              pSt != std::string::npos && pTe != std::string::npos && pSt < pTe,
+              "同音两个记号都保留且按 XML 顺序输出，实际 " +
+              std::to_string(countOf(at, "class=\"artic\"")));
+        check(at.find("data-mark=\"staccatissimo\"") != std::string::npos &&
+              at.find(">staccatissimo</text>") == std::string::npos &&
+              at.find(">staccato</text>") == std::string::npos &&
+              at.find(">tenuto</text>") == std::string::npos,
+              "演奏法画成符号，不把元素名当文字印出来");
+        const int scx = numAt(at, pSt, "cx");
+        const int teMid = (numAt(at, pTe, "x1") + numAt(at, pTe, "x2")) / 2;
+        check(scx == 239 && teMid == 253 && numAt(at, pSt, "cy") == 111 &&
+              numAt(at, pTe, "y1") == 111,
+              "同音双记号在符干下方并排 14px（x=239/253, y=111）");
+        const size_t pSs = at.find("data-mark=\"staccatissimo\"");
+        check(pSs != std::string::npos &&
+              at.find("points=\"286,55 292,55 289,63\"", pSs) != std::string::npos,
+              "staccatissimo 在符头上方（y=59）且楔尖朝下（63）指向符头");
+        check(at.find(">tr</text>", at.find("data-mark=\"trill-mark\"")) != std::string::npos &&
+              at.find(">trill-mark</text>") == std::string::npos,
+              "颤音记号印 tr 文本，不印英文原名");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }
