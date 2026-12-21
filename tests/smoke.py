@@ -8884,6 +8884,45 @@ def main():
               t199k.count('class="lyric"') == 8,
               "karaoke 延音补位「—」偏左 4px（x=267）挂在对应符头下，8 条歌词一条不少")
 
+    # v1.314.0：调号横排、拍号接续、临时记号按调号/小节作用域落位（#126）。
+    mid199ds = os.path.join(FIXTURES, "dyn_step.mid")
+    x199ds = os.path.join(tmp, "acc_step.xml")
+    s199ds = os.path.join(tmp, "acc_step.svg")
+    rc199ds, _, se199ds = run(exe, mid199ds, "--musicxml", x199ds, "--svg", s199ds)
+    check(rc199ds == 0, "降 E 调力度素材 SVG 导出成功", se199ds[-200:])
+    if rc199ds == 0:
+        t199ds = open(s199ds, encoding="utf-8").read()
+        check(t199ds.count('class="accidental"') == 6 and
+              '<text class="keysig" x="194" y="85" font-size="14">b</text>' in t199ds and
+              '<text class="keysig" x="203" y="70" font-size="14">b</text>' in t199ds and
+              '<text class="keysig" x="212" y="90" font-size="14">b</text>' in t199ds and
+              '<text class="accidental" x="252" y="110" font-size="15" data-acc="flat">b</text>' in t199ds and
+              '<text class="accidental" x="277" y="110" font-size="15" data-acc="natural">&#x266E;</text>' in t199ds,
+              "dyn_step 三降号横排 x=194/203/212；每小节只印 D♭ 与还原号，调号已含的 E♭ 不重复印")
+    mid199rh = os.path.join(FIXTURES, "rest_hole_nextbar.mid")
+    x199rh = os.path.join(tmp, "acc_rh.xml")
+    s199rh = os.path.join(tmp, "acc_rh.svg")
+    rc199rh, _, se199rh = run(exe, mid199rh, "--musicxml", x199rh, "--svg", s199rh)
+    check(rc199rh == 0, "四升号素材 SVG 导出成功", se199rh[-200:])
+    if rc199rh == 0:
+        t199rh = open(s199rh, encoding="utf-8").read()
+        check(t199rh.count('class="accidental"') == 1 and
+              '<text class="keysig" x="194" y="65" font-size="14">#</text>' in t199rh and
+              '<text class="keysig" x="221" y="75" font-size="14">#</text>' in t199rh and
+              '<text class="accidental" x="507" y="265" font-size="15" data-acc="natural">&#x266E;</text>' in t199rh and
+              'x="732"' not in t199rh,
+              "rest_hole_nextbar 四升号横排；D 自然印还原号，调号已含的 C# 不再印 #")
+    mid199bh = os.path.join(FIXTURES, "beam_hooks.mid")
+    x199bh = os.path.join(tmp, "acc_bh.xml")
+    s199bh = os.path.join(tmp, "acc_bh.svg")
+    rc199bh, _, se199bh = run(exe, mid199bh, "--musicxml", x199bh, "--svg", s199bh)
+    check(rc199bh == 0, "钩形连梁素材 SVG 导出成功", se199bh[-200:])
+    if rc199bh == 0:
+        t199bh = open(s199bh, encoding="utf-8").read()
+        check(t199bh.count('data-acc="sharp"') == 15 and
+              t199bh.count('data-acc="natural"') == 5 and
+              t199bh.count('class="accidental"') == 20,
+              "beam_hooks 同小节重复的升号省印、回自然的同音补还原号（15 升 + 5 还原 = 20 条）")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

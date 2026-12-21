@@ -121,6 +121,16 @@ data-offset / data-row / data-staff / 文字 / x / y（楔形按两段斜线 pat
 （文字 x-6、extend 独占补位「—」x-4、基线 staffY+62、多段按 number 分行
 每行下移 14px）；第 4 行起系统整体下移 (rows-1)*14 - 29px 的留白也一并核。
 
+v1.314.0 起增加「调号横排 / 拍号落位」与「临时记号作用域与落位」判据（#126）：
+drawKey 此前把每个调号符号都画在同一条 x 上（x 不前进），多个升降号按线间
+纵向 5px 间距叠成一列压字，而拍号公式早已按「每枚 9px」预留宽度；现在逐枚
+右移 9px 横排、拍号接在其后 12px，判据逐枚核对符号、x、y。临时记号整族此前
+只按 alter==±1 在 x-20 画 #/b：调号已经表达的升降号重复印、同小节同音高第二
+次再印、该印还原号的地方不画、重升重降丢失、和弦同 x 的两枚叠在一起；现在
+镜像 layoutAccidentals()（状态键 谱表/八度/音名、缺省取本小节有效调号、alter
+与状态不同才印并更新、同 x 纵向会叠左移 9px），逐条核对坐标、字形、data-acc
+与文档顺序。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -166,6 +176,12 @@ _KEY_OFFSETS = {
     ("F", -1): (30, 15, 35, 20, 40, 25, 45),
 }
 _KEY_BASELINE = 5
+# 调号 / 临时记号的横向几何（v1.314.0，与 staff_svg.cpp 同口径）：调号首枚
+# 相对小节左缘 44px、逐枚右移 9px；拍号接在调号宽度后 12px；临时记号左缘
+# 离符头 19px、估算字宽 9px、同 x 纵向叠置时左移 9px。
+_KEY_X, _KEY_STEP = 44, 9
+_TS_GAP = 12
+_ACC_OFF, _ACC_W, _ACC_STEP = 19, 9, 9
 # 演奏法记号的独立形态表（#120）：图形记号不得用文字冒充，trill-mark 惯例写 tr。
 # 未列出的记号按 text 兜底（产品须保留原名并带 data-mark，检查器不静默吞）。
 _ARTIC_SHAPE = {
@@ -1485,7 +1501,7 @@ def expected_staff_lines(xml_root):
 
 def _effective_measure_state(part):
     """逐小节累积出 (staves, fifths, beats, beat_type, clef1, clef2)。"""
-    staves, fifths, beats, beat_type, clef1, clef2 = 1, 0, 0, 0, "G", "G"
+    staves, fifths, beats, beat_type, clef1, clef2 = 1, 0, 4, 4, "G", "F"
     eff = []
     for measure in part.findall("measure"):
         attrs = measure.find("attributes")
@@ -1515,10 +1531,11 @@ def _effective_measure_state(part):
 
 
 def expected_key_sigs(xml_root):
-    """返回 [(符号, 基线 y)]：按渲染顺序列出每个调号升降号应画的位置。
+    """返回 [(符号, x, 基线 y)]：按渲染顺序列出每个调号升降号应画的位置。
 
     行首与记号变化处（调号 / 拍号 / 谱号 / 谱表数）会重画调号，与
     staff_svg.cpp 的 header 口径一致；大谱表两行各按自己的谱号落位。
+    v1.314.0：第 i 枚从 x0+44 起逐枚右移 9px 横排（旧版 x 不前进全叠一列）。
     """
     parts = xml_root.findall("part")
     bars = max((len(p.findall("measure")) for p in parts), default=0)
@@ -1540,6 +1557,7 @@ def expected_key_sigs(xml_root):
                           or be != last[1] or bt != last[2]
                           or c1 != last[3] or (st > 1 and c2 != last[4]))
                 if header and fi != 0:
+                    x0 = _LEFT + _LABEL + col * _MEAS_W
                     for staff in range(1, st + 1):
                         clef = c1 if staff == 1 else c2
                         sy = y_top + (staff - 1) * _STAFF_GAP
@@ -1547,6 +1565,7 @@ def expected_key_sigs(xml_root):
                                              1 if fi > 0 else -1)]
                         for i in range(min(abs(fi), 7)):
                             out.append(("#" if fi > 0 else "b",
+                                        x0 + _KEY_X + i * _KEY_STEP,
                                         sy + offs[i] + _KEY_BASELINE))
                 at_line_start = False
                 last = (fi, be, bt, c1, c2)
@@ -1554,28 +1573,92 @@ def expected_key_sigs(xml_root):
 
 
 def keysig_position_errors(xml_root, svg_root):
-    """返回 [(说明, 期望 y, 实际 y)]：调号升降号的数量与线间落位是否正确。
+    """调号数量、横向排开与线间落位（#117 / #126）。
 
-    调号不只是「有几个升降号」：每个符号必须落在本谱表的对应线/间上，
-    且高音谱表与低音谱表位置不同。此前 drawKey 按 i%3 排螺旋（偏移
-    20/42/54/35…），3 个降号第 2 个就掉出谱表底线；低音谱表也照搬高音
-    位置；调号连数量都没被核过（#117）。期望值从 XML 还原，按渲染顺序
-    逐颗对账。
+    v1.314.0 补 x：旧版多枚符号全叠在同一列（x 不前进），线间 5px 间距
+    互相压字；现在从 x0+44 起逐枚右移 9px，按渲染顺序核对符号、x、y。
     """
     exp = expected_key_sigs(xml_root)
     got = []
     for e in svg_root.iter():
         if e.get("class") == "keysig":
             got.append(((e.text or "").strip(),
+                        int(round(float(e.get("x", "0")))),
                         int(round(float(e.get("y", "0"))))))
     if not exp and not got:
         return []
     if len(exp) != len(got):
         return [("调号符号数", len(exp), len(got))]
     errs = []
-    for (wsign, wy), (gsign, gy) in zip(exp, got):
-        if wsign != gsign or wy != gy:
-            errs.append(("调号落位 y=%d %s" % (gy, gsign), wy, gy))
+    for (wsign, wx, wy), (gsign, gx, gy) in zip(exp, got):
+        if wsign != gsign or wx != gx or wy != gy:
+            errs.append(("调号落位 x=%d y=%d %s" % (gx, gy, gsign),
+                         (wx, wy), (gx, gy)))
+    return errs
+
+
+def expected_timesigs(xml_root):
+    """按渲染顺序列出拍号数字 (x, y, text)。
+
+    x = x0 + 44 + 9*|fifths| + 12（接在调号实际宽度之后）；
+    y = sy+20（分子）/ sy+38（分母）。
+    """
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    effs = [_effective_measure_state(p) for p in parts]
+    shift = _sys_extra(xml_root)
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    out = []
+    for sys in range(systems):
+        for pi, eff in enumerate(effs):
+            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            at_line_start = True
+            last = None
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(eff):
+                    continue
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                st, fi, be, bt, c1, c2 = eff[mi]
+                header = (at_line_start or last is None or fi != last[0]
+                          or be != last[1] or bt != last[2]
+                          or c1 != last[3] or (st > 1 and c2 != last[4]))
+                if header:
+                    tsx = x0 + _KEY_X + abs(fi) * _KEY_STEP + _TS_GAP
+                    for staff in range(1, st + 1):
+                        sy = y_top + (staff - 1) * _STAFF_GAP
+                        out.append((tsx, sy + 20, str(be)))
+                        out.append((tsx, sy + 38, str(bt)))
+                at_line_start = False
+                last = (fi, be, bt, c1, c2)
+    return out
+
+
+def timesig_position_errors(xml_root, svg_root):
+    """拍号数字的坐标、数字与文档顺序（#126）。"""
+    exp = expected_timesigs(xml_root)
+    got = [el for el in svg_root.iter()
+           if (el.get("class") or "") == "timesig"]
+    errs = []
+    for i in range(max(len(exp), len(got))):
+        if i >= len(exp):
+            errs.append(("多出的拍号数字",
+                         (got[i].get("x"), got[i].get("y")),
+                         (got[i].text or "").strip()))
+            continue
+        if i >= len(got):
+            errs.append(("第 %d 个拍号数字漏画" % (i + 1),
+                         (exp[i][0], exp[i][1]), exp[i][2]))
+            continue
+        ex, ey, et = exp[i]
+        el = got[i]
+        if el.get("x") != str(ex) or el.get("y") != str(ey):
+            errs.append(("第 %d 个拍号坐标" % (i + 1), (ex, ey),
+                         (el.get("x"), el.get("y"))))
+        if (el.text or "").strip() != et:
+            errs.append(("第 %d 个拍号数字" % (i + 1), et,
+                         (el.text or "").strip()))
     return errs
 
 
@@ -2075,6 +2158,154 @@ def lyric_position_errors(xml_root, svg_root):
     return errs
 
 
+def _key_alter(fifths, step):
+    sh, fl = "FCGDAEB", "BEADGCF"
+    n = min(abs(fifths), 7)
+    if fifths > 0:
+        return 1 if step in sh[:n] else 0
+    if fifths < 0:
+        return -1 if step in fl[:n] else 0
+    return 0
+
+
+def _acc_name(alt):
+    if alt >= 2:
+        return "double-sharp"
+    if alt == 1:
+        return "sharp"
+    if alt == 0:
+        return "natural"
+    if alt == -1:
+        return "flat"
+    return "double-flat"
+
+
+def _acc_glyph(alt):
+    if alt >= 2:
+        return "\U0001D12A"
+    if alt == 1:
+        return "#"
+    if alt == 0:
+        return "\u266E"
+    if alt == -1:
+        return "b"
+    return "\U0001D12B"
+
+
+def _expected_accidentals(xml_root):
+    """按渲染顺序还原临时记号 dict(x, y, acc, text, group)。
+
+    v1.314.0 镜像 layoutAccidentals()：状态键 (staff, octave, step)，
+    缺省取本小节有效调号的隐含 alteration；alter 与当前状态不同才印并
+    更新状态（0 印还原号、±2 印重升/重降），相同则省；同小节已排记号在
+    同一 x 上纵向会叠（字宽 9、纵向 [y-10, y+2]）就左移 9px。
+    """
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    shift = _sys_extra(xml_root)
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    effs = [_effective_measure_state(p) for p in parts]
+    out = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            eff = effs[pi]
+            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                staves, fifths, _, _, clef1, _ = eff[mi]
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x, state, placed = {}, {}, {}, []
+                for note in meas.findall("note"):
+                    vnode = note.find("voice")
+                    if vnode is None:
+                        voice = 1
+                    else:
+                        try:
+                            voice = int(vnode.text) if vnode.text else 0
+                        except ValueError:
+                            voice = 0
+                    dur = _dur_text(note)
+                    if note.find("chord") is not None:
+                        nx = last_x.get(voice, x0 + 96)
+                    else:
+                        nx = x0 + 96 + (pen.get(voice, 0) * usable) // total
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    if note.find("rest") is not None:
+                        continue
+                    pitch = note.find("pitch")
+                    if pitch is None:
+                        continue
+                    step = pitch.findtext("step") or ""
+                    alter = _int_child(pitch, "alter", 0)
+                    octave = _int_child(pitch, "octave", 4)
+                    staff = _staff_of(note)
+                    bass = clef1 == "F" or (staves > 1 and staff == 2)
+                    bottom_dia = 2 * 7 + 4 if bass else 4 * 7 + 2
+                    dia = octave * 7 + _STEP_INDEX.get(step, 0)
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    ny = sy + 40 - (dia - bottom_dia) * (_LINE_STEP // 2)
+                    key = (staff, octave, step)
+                    implied = _key_alter(fifths, step)
+                    cur = state.get(key, implied)
+                    if alter == cur:
+                        continue
+                    state[key] = alter
+                    x = nx - _ACC_OFF
+                    y = ny + 5
+                    while True:
+                        hit = False
+                        for px, py in placed:
+                            if (x < px + _ACC_W and x + _ACC_W > px and
+                                    y - 10 < py + 2 and y + 2 > py - 10):
+                                x -= _ACC_STEP
+                                hit = True
+                                break
+                        if not hit:
+                            break
+                    placed.append((x, y))
+                    out.append(dict(x=x, y=y, acc=_acc_name(alter),
+                                    text=_acc_glyph(alter),
+                                    group=(sys, pi, mi)))
+    return out
+
+
+def accidental_position_errors(xml_root, svg_root):
+    """临时记号判据（#126，v1.314.0）：数量、坐标、字形、data-acc、顺序。"""
+    exp = _expected_accidentals(xml_root)
+    got = [el for el in svg_root.iter()
+           if (el.get("class") or "") == "accidental"]
+    errs = []
+    for i in range(max(len(exp), len(got))):
+        if i >= len(exp):
+            errs.append(("多出的临时记号",
+                         (got[i].get("x"), got[i].get("y")),
+                         got[i].text or ""))
+            continue
+        if i >= len(got):
+            errs.append(("第 %d 个临时记号漏画" % (i + 1),
+                         exp[i]["text"], exp[i]["x"]))
+            continue
+        e, el = exp[i], got[i]
+        if el.get("x") != str(e["x"]) or el.get("y") != str(e["y"]):
+            errs.append(("第 %d 个临时记号坐标" % (i + 1),
+                         (e["x"], e["y"]), (el.get("x"), el.get("y"))))
+        if (el.text or "") != e["text"]:
+            errs.append(("第 %d 个临时记号字形" % (i + 1),
+                         e["text"], el.text or ""))
+        if el.get("data-acc") != e["acc"]:
+            errs.append(("第 %d 个临时记号 data-acc" % (i + 1),
+                         e["acc"], el.get("data-acc")))
+    return errs
+
+
 def compare_counts(xml_root, svg_root):
     """返回 [(项目, XML 数, SVG 数)]，只列不一致的。"""
     errs = []
@@ -2104,6 +2335,8 @@ def compare_counts(xml_root, svg_root):
     errs.extend(notehead_position_errors(xml_root, svg_root))
     errs.extend(rest_position_errors(xml_root, svg_root))
     errs.extend(keysig_position_errors(xml_root, svg_root))
+    errs.extend(timesig_position_errors(xml_root, svg_root))
+    errs.extend(accidental_position_errors(xml_root, svg_root))
     errs.extend(ledger_position_errors(xml_root, svg_root))
     errs.extend(dot_position_errors(xml_root, svg_root))
     errs.extend(artic_position_errors(xml_root, svg_root))
@@ -2153,7 +2386,9 @@ def self_test():
         ' data-row="0">春</text>'
         '<line class="staff"/><line class="staff"/>'
         '<line class="staff"/><line class="staff"/><line class="staff"/>'
-        '<text class="clef"/><text class="timesig"/><text class="timesig"/>'
+        '<text class="clef"/>'
+        '<text class="timesig" x="206" y="80" font-size="13">4</text>'
+        '<text class="timesig" x="206" y="98" font-size="13">4</text>'
         '</g></svg>')
     check(compare_counts(xml, good) == [], "符号齐全时对账通过")
     missing = ET.fromstring(
@@ -2168,7 +2403,7 @@ def self_test():
           "少一条延音线被点名，不放过")
     blank = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')
     # 4 类 PAIRS + tie / staff / clef / timesig 4 项 + 歌词/和弦注记落位 2 项 = 10
-    check(len(compare_counts(xml, blank)) == len(PAIRS) + 6,
+    check(len(compare_counts(xml, blank)) == len(PAIRS) + 8,
           "空 SVG 的每一类符号都报缺失（不空转）")
     # 符干方向关系判据：单 part 单小节时 sy = TOP+0+0+20 = 60，
     # 中线 = sy+20 = 80。cy=70（中线上方）应朝下 y2>y1；
@@ -2321,8 +2556,9 @@ def self_test():
     # 调号落位关系判据（#117）：单 part 单小节 sy=60，treble 升号 F5/C5
     # 偏移 0/15 → 基线 y=65/80；旧版螺旋把 2 个升号画到 80/102（掉出谱表）。
     def key_svg(items):
-        body = "".join('<text class="keysig" x="84" y="%d">%s</text>' % (y, s)
-                       for y, s in items)
+        body = "".join('<text class="keysig" x="%d" y="%d">%s</text>'
+                       % (194 + 9 * i, y, s)
+                       for i, (y, s) in enumerate(items))
         return ET.fromstring(
             '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % body)
     treble2 = ET.fromstring(
@@ -2351,7 +2587,12 @@ def self_test():
         '<clef number="1"><sign>G</sign><line>2</line></clef>'
         '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
         '</measure></part></score-partwise>')
-    check(keysig_position_errors(grand_key, key_svg([(65, "#"), (139, "#")])) == [],
+    grand_key_svg = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="keysig" x="194" y="65">#</text>'
+        '<text class="keysig" x="194" y="139">#</text>'
+        '</g></svg>')
+    check(keysig_position_errors(grand_key, grand_key_svg) == [],
           "大谱表两行调号各按本行谱号落位（treble 65 / bass 139）")
     # 加线关系判据（#118）：单 part 单小节 sy=60，treble 底线 E4=100。
     # G5 悬在顶线上方第一间（cy=55）不压线 → 0 条；D4 悬在底线下第一间
@@ -3116,6 +3357,121 @@ def self_test():
     check(len(annotation_position_errors(rh_xml, anns_to_svg(
         rh_exp, lambda i, e: e.update(y=e["y"] + 13)))) >= 4,
         "仍按旧版 y（不下移留白）画四行注记被逐条点名")
+    # ---- v1.314.0: 调号横排 / 拍号落位 / 临时记号 ----
+    stk = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="keysig" x="194" y="65">#</text>'
+        '<text class="keysig" x="194" y="80">#</text>'
+        '</g></svg>')
+    check(len(keysig_position_errors(treble2, stk)) == 1,
+          "调号两枚挤在同一列 x=194（旧版 x 不前进）被点名")
+    stk3 = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="keysig" x="194" y="95">b</text>'
+        '<text class="keysig" x="194" y="80">b</text>'
+        '<text class="keysig" x="194" y="100">b</text>'
+        '</g></svg>')
+    check(len(keysig_position_errors(bass3, stk3)) == 2,
+          "低音 3 个降号也叠同一列被点名")
+    ts_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><key><fifths>2</fifths></key>'
+        '<time><beats>3</beats><beat-type>4</beat-type></time></attributes>'
+        '</measure></part></score-partwise>')
+
+    def ts_svg(items):
+        body = "".join(
+            '<text class="timesig" x="%s" y="%s" font-size="13">%s</text>' % it
+            for it in items)
+        return ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g>' +
+                             body + '</g></svg>')
+
+    check(timesig_position_errors(ts_xml, ts_svg([
+        ("224", "80", "3"), ("224", "98", "4")])) == [],
+        "拍号接在调号后（x=224）、分子分母在 80/98 算对")
+    check(len(timesig_position_errors(ts_xml, ts_svg([
+        ("206", "80", "3"), ("206", "98", "4")]))) == 2,
+        "拍号不接调号宽度（仍 x=206 压到调号）被点名")
+    check(len(timesig_position_errors(ts_xml, ts_svg([
+        ("224", "80", "4"), ("224", "98", "4")]))) == 1,
+        "拍号分子数字不符被点名")
+    check(len(timesig_position_errors(ts_xml, ts_svg([
+        ("224", "80", "3"), ("224", "92", "4")]))) == 1,
+        "拍号分母基线错位被点名")
+
+    def acc_xml(body, fifths=0):
+        key = ('<key><fifths>%d</fifths></key>' % fifths) if fifths else ''
+        return ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1">'
+            '<attributes>%s</attributes>%s</measure></part></score-partwise>'
+            % (key, body))
+
+    def acc_note(step, alter, dur=480, extra=''):
+        al = '' if alter is None else '<alter>%d</alter>' % alter
+        return ('<note><pitch><step>%s</step>%s<octave>4</octave></pitch>'
+                '<duration>%d</duration><voice>1</voice><type>quarter</type>%s'
+                '</note>' % (step, al, dur, extra))
+
+    def acc_svg(items):
+        body = "".join(
+            '<text class="accidental" x="%s" y="%s" font-size="15"'
+            ' data-acc="%s">%s</text>' % it for it in items)
+        return ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g>' +
+                             body + '</g></svg>')
+
+    acc_x1 = acc_xml(acc_note("C", 1) + acc_note("C", 0))
+    check(accidental_position_errors(acc_x1, acc_svg([
+        ("227", "115", "sharp", "#"),
+        ("277", "115", "natural", "\u266E")])) == [],
+        "同小节 C# 后回 C 自然：升号 + 还原号（x-19）")
+    check(len(accidental_position_errors(acc_x1, acc_svg([
+        ("227", "115", "sharp", "#"),
+        ("277", "115", "sharp", "#")]))) >= 1,
+        "还原号画成升号被点名")
+    check(len(accidental_position_errors(acc_x1, acc_svg([
+        ("226", "115", "sharp", "#"),
+        ("277", "115", "natural", "\u266E")]))) >= 1,
+        "临时记号按旧版 x-20 画被点名")
+    check(len(accidental_position_errors(acc_x1, acc_svg([
+        ("227", "115", "sharp", "#")]))) == 1,
+        "漏画还原号（旧版 alter==0 不画）被点名")
+    acc_x2 = acc_xml(acc_note("C", 1) + acc_note("C", 1))
+    check(accidental_position_errors(acc_x2, acc_svg([
+        ("227", "115", "sharp", "#")])) == [],
+        "同小节第二个 C# 不重复印（状态已升）")
+    check(len(accidental_position_errors(acc_x2, acc_svg([
+        ("227", "115", "sharp", "#"),
+        ("277", "115", "sharp", "#")]))) == 1,
+        "同小节重复印第二个升号被点名")
+    acc_x3 = acc_xml(acc_note("E", -1), fifths=-3)
+    check(accidental_position_errors(acc_x3, acc_svg([])) == [],
+        "调号已含的降 E 不再重复印 b")
+    check(len(accidental_position_errors(acc_x3, acc_svg([
+        ("227", "105", "flat", "b")]))) == 1,
+        "调号已含的降音仍印 b 被点名")
+    acc_x4 = acc_xml(acc_note("E", 0), fifths=-3)
+    check(accidental_position_errors(acc_x4, acc_svg([
+        ("227", "105", "natural", "\u266E")])) == [],
+        "Eb 调里 E 自然要印还原号（旧版不画）")
+    acc_x5 = acc_xml(acc_note("C", 2) + acc_note("D", -2))
+    check(accidental_position_errors(acc_x5, acc_svg([
+        ("227", "115", "double-sharp", "\U0001D12A"),
+        ("277", "110", "double-flat", "\U0001D12B")])) == [],
+        "重升 / 重降按 x-19 与专用字形、data-acc 落位")
+    check(len(accidental_position_errors(acc_x5, acc_svg([
+        ("227", "115", "sharp", "#"),
+        ("277", "110", "flat", "b")]))) >= 2,
+        "重升 / 重降画成普通升 / 降被点名")
+    acc_x6 = acc_xml(acc_note("C", 1) +
+                     acc_note("D", 1, extra='<chord/>'))
+    check(accidental_position_errors(acc_x6, acc_svg([
+        ("227", "115", "sharp", "#"),
+        ("218", "110", "sharp", "#")])) == [],
+        "和弦同 x 两枚临时记号：后一枚左移 9px 让开")
+    check(len(accidental_position_errors(acc_x6, acc_svg([
+        ("227", "115", "sharp", "#"),
+        ("227", "110", "sharp", "#")]))) >= 1,
+        "和弦两枚叠在同一 x（未让开）被点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
           "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
@@ -3180,7 +3536,8 @@ def main():
             print("  - %s %s %s" % row)
         return 1
     print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
-          "谱线/谱号逐份与 MusicXML 相同（歌词与注记按拍位落位、分行避让）；"
+          "谱线/谱号/调号/拍号/临时记号逐份与 MusicXML 相同（歌词与注记按拍位落位、"
+          "分行避让；调号横排、临时记号按小节作用域落位）；"
           "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 

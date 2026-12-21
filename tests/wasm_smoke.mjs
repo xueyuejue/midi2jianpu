@@ -7264,6 +7264,45 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.314.0：调号横排、拍号接续、临时记号按调号/小节作用域落位（#126）----
+{
+  const dynStep = path.join(FIXTURES, 'dyn_step.mid');
+  if (existsSync(dynStep)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(dynStep)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgD = g.call('midi2jianpu_staff_svg', -1, 1);
+    const accs = [...svgD.matchAll(/<text class="accidental"[^>]*>[^<]*<\/text>/g)].map(m => m[0]);
+    check(svgD.includes('<text class="keysig" x="194" y="85" font-size="14">b</text>')
+          && svgD.includes('<text class="keysig" x="203" y="70" font-size="14">b</text>')
+          && svgD.includes('<text class="keysig" x="212" y="90" font-size="14">b</text>')
+          && svgD.includes('<text class="timesig" x="233" y="80" font-size="13">4</text>'),
+      'WASM SVG 三个降号横排 x=194/203/212，拍号接在调号后 x=233',
+      (svgD.match(/class="keysig"[^>]*>[^<]*/g) || []).slice(0, 3).join(' | '));
+    check(accs.length === 6
+          && svgD.includes('<text class="accidental" x="252" y="110" font-size="15" data-acc="flat">b</text>')
+          && svgD.includes('<text class="accidental" x="277" y="110" font-size="15" data-acc="natural">&#x266E;</text>'),
+      'WASM SVG 临时记号按小节作用域：调号已含的 E♭ 省印、D♭ 印 b、回 D 自然印还原号',
+      accs.slice(0, 3).join(' | '));
+  }
+  const restHole = path.join(FIXTURES, 'rest_hole_nextbar.mid');
+  if (existsSync(restHole)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(restHole)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgR = g.call('midi2jianpu_staff_svg', -1, 1);
+    const accR = [...svgR.matchAll(/<text class="accidental"[^>]*>[^<]*<\/text>/g)].map(m => m[0]);
+    check(svgR.includes('<text class="keysig" x="194" y="65" font-size="14">#</text>')
+          && svgR.includes('<text class="keysig" x="221" y="75" font-size="14">#</text>')
+          && accR.length === 1
+          && accR[0].includes('x="507" y="265"') && accR[0].includes('data-acc="natural"')
+          && !svgR.includes('x="732"'),
+      'WASM SVG 四升号横排 x=194..221；调号已含的 C# 不再印 #，D 自然补还原号',
+      accR.join(' | '));
+  }
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

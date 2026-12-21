@@ -17276,6 +17276,64 @@ int main() {
                         "stroke-width=\"1\"/>") != std::string::npos &&
               many.find("height=\"283\"") != std::string::npos,
               "四行长注记把系统整体下移 13px（yTop=73、第 4 行 y=9），字顶不被页面裁切");
+        // v1.314.0：调号横排、临时记号按调号/小节作用域落位避让（#126）。
+        auto keyHead = [&](int fifths) {
+            return std::string(
+                "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<attributes><divisions>480</divisions><key><fifths>") +
+                std::to_string(fifths) +
+                "</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef><sign>G</sign><line>2</line></clef></attributes>";
+        };
+        auto qnA = [](const char* step, int alter, const std::string& extra = "") {
+            return std::string("<note><pitch><step>") + step + "</step><alter>" +
+                   std::to_string(alter) + "</alter><octave>4</octave></pitch>"
+                   "<duration>480</duration><voice>1</voice><type>quarter</type>" +
+                   extra + "</note>";
+        };
+        const std::string key2 = renderStaffSvg(keyHead(2) + slTail);
+        check(key2.find("<text class=\"keysig\" x=\"194\" y=\"65\" font-size=\"14\">#</text>") !=
+                  std::string::npos &&
+              key2.find("<text class=\"keysig\" x=\"203\" y=\"80\" font-size=\"14\">#</text>") !=
+                  std::string::npos &&
+              key2.find("<text class=\"timesig\" x=\"224\" y=\"80\" font-size=\"13\">4</text>") !=
+                  std::string::npos,
+              "调号逐枚右移 9px 横排（x=194/203），拍号接在调号后 x=224");
+        const std::string accSeq = renderStaffSvg(
+            keyHead(0) + qnA("C", 1) + qnA("C", 0) + slTail);
+        check(countOf(accSeq, "class=\"accidental\"") == 2 &&
+              accSeq.find("<text class=\"accidental\" x=\"227\" y=\"115\" font-size=\"15\" "
+                          "data-acc=\"sharp\">#</text>") != std::string::npos &&
+              accSeq.find("<text class=\"accidental\" x=\"277\" y=\"115\" font-size=\"15\" "
+                          "data-acc=\"natural\">&#x266E;</text>") != std::string::npos,
+              "同小节 C# 后回 C 自然：印升号与还原号（x-19），不再只画 alter==±1");
+        const std::string accKey = renderStaffSvg(
+            keyHead(-3) + qnA("E", -1) + qnA("E", 0) + slTail);
+        check(countOf(accKey, "class=\"accidental\"") == 1 &&
+              accKey.find("<text class=\"accidental\" x=\"277\" y=\"105\" font-size=\"15\" "
+                          "data-acc=\"natural\">&#x266E;</text>") != std::string::npos,
+              "Eb 调：调号已含的降 E 不重复印，E 自然要印还原号");
+        const std::string accDbl = renderStaffSvg(
+            keyHead(0) + qnA("C", 2) + qnA("D", -2) + slTail);
+        check(accDbl.find("<text class=\"accidental\" x=\"227\" y=\"115\" font-size=\"15\" "
+                          "data-acc=\"double-sharp\">&#x1D12A;</text>") != std::string::npos &&
+              accDbl.find("<text class=\"accidental\" x=\"277\" y=\"110\" font-size=\"15\" "
+                          "data-acc=\"double-flat\">&#x1D12B;</text>") != std::string::npos,
+              "重升 / 重降按专用字形与 data-acc 落位（旧版直接丢）");
+        const std::string accChord = renderStaffSvg(
+            keyHead(0) + qnA("C", 1) + qnA("D", 1, "<chord/>") + slTail);
+        check(countOf(accChord, "class=\"accidental\"") == 2 &&
+              accChord.find("<text class=\"accidental\" x=\"227\" y=\"115\" font-size=\"15\" "
+                            "data-acc=\"sharp\">#</text>") != std::string::npos &&
+              accChord.find("<text class=\"accidental\" x=\"218\" y=\"110\" font-size=\"15\" "
+                            "data-acc=\"sharp\">#</text>") != std::string::npos,
+              "和弦同 x 两枚临时记号：后一枚左移 9px 让开");
+        const std::string accRep = renderStaffSvg(
+            keyHead(0) + qnA("C", 1) + qnA("C", 1) + slTail);
+        check(countOf(accRep, "class=\"accidental\"") == 1 &&
+              accRep.find("<text class=\"accidental\" x=\"227\" y=\"115\" font-size=\"15\" "
+                          "data-acc=\"sharp\">#</text>") != std::string::npos,
+              "同小节同音高第二次 C# 不重复印（旧版每颗都印）");
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

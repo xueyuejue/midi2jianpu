@@ -546,6 +546,16 @@ const int ANN_GAP = 3;
 const int ANN_RIGHT = MEAS_W - 2;
 const int WEDGE_W = 18;
 const int WEDGE_H = 5;
+// 调号 / 临时记号的横向几何（v1.314.0）：调号从 x+44 起每个符号横向排开
+// 9px（旧版 x 不前进，多个升降号全叠在同一列、5px 间距互相压字）；拍号接在
+// 调号实际宽度之后（44 + 9*|fifths| + 12，原公式已按 9px/枚预留宽度）；
+// 临时记号左缘贴符头左侧 19px（字宽按 9px 计），基线与符头中心齐平（y+5），
+// 同小节同谱表/八度/音名共用作用域；同一 x 上纵向会叠时再左移 9px。
+const int KEY_X = 44;
+const int KEY_STEP = 9;
+const int ACC_OFF = 19;
+const int ACC_W = 9;
+const int ACC_STEP = 9;
 
 // 歌词绘制（v1.313.0）：文字在符头正下方偏左 6px（x-6），只有 <extend/> 没有
 // <text> 的延音补位画「—」并偏左 4px；每段一行（data-verse = number，
@@ -955,8 +965,9 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     const int flags = flagCount(n);
     if (flags > 0) drawFlags(o, n, x, y, staffY, flags);
     if (n.dot) dotMark(o, x + 14, dotSpaceY(y, staffY));
-    if (n.alter == 1) label(o, "accidental", x - 20, y + 5, "#", 15);
-    else if (n.alter == -1) label(o, "accidental", x - 20, y + 5, "b", 15);
+    // 临时记号不再在 drawNote 里按 alter 见一个画一个：是否该印由本小节
+    // 有效调号与同音高临时记号作用域决定，位置由 layoutAccidentals() 统一排
+    // （v1.314.0，见 render 中的 drawAccidental）。
     drawArticulations(o, n, x, y, down);
     (void)m;
 }
@@ -977,8 +988,95 @@ void drawKey(std::ostringstream& o, int x, int y, int fifths, const std::string&
     const int* off = keyOffsets(clef, fifths);
     for (int i = 0; i < std::abs(fifths) && i < 7; ++i) {
         // label 的 y 是文字基线；+5 让符号中心落在对应的线/间上（与临时记号同口径）。
-        label(o, "keysig", x, y + off[i] + 5, fifths > 0 ? "#" : "b", 14);
+        // v1.314.0：第 i 枚沿 x 右移 i*9px 横排，不再全部叠在同一列（#126）。
+        label(o, "keysig", x + i * KEY_STEP, y + off[i] + 5,
+              fifths > 0 ? "#" : "b", 14);
     }
+}
+
+// 调号隐含的 alteration（升序 F C G D A E B，降序 B E A D G C F，最多 7 个）。
+int keyAlter(int fifths, const std::string& step) {
+    static const char* sharpOrder = "FCGDAEB";
+    static const char* flatOrder = "BEADGCF";
+    const int n = std::min(std::abs(fifths), 7);
+    if (step.size() != 1) return 0;
+    if (fifths > 0) {
+        for (int i = 0; i < n; ++i)
+            if (step[0] == sharpOrder[i]) return 1;
+    } else if (fifths < 0) {
+        for (int i = 0; i < n; ++i)
+            if (step[0] == flatOrder[i]) return -1;
+    }
+    return 0;
+}
+
+const char* accidentalName(int alt) {
+    if (alt > 0) return alt >= 2 ? "double-sharp" : "sharp";
+    if (alt < 0) return alt <= -2 ? "double-flat" : "flat";
+    return "natural";
+}
+
+// 临时记号字形（#126）：升 # / 降 b / 还原 &#x266E; / 重升 &#x1D12A; /
+// 重降 &#x1D12B;；带 data-acc 供检查器按字形与作用域逐条核对。旧版只有
+// alter==±1 才画 #/b，还原号与被调号覆盖的升降号全错（见 layoutAccidentals）。
+void drawAccidental(std::ostringstream& o, int x, int y, int alt) {
+    o << "<text class=\"accidental\" x=\"" << x << "\" y=\"" << y
+      << "\" font-size=\"15\" data-acc=\"" << accidentalName(alt) << "\">";
+    if (alt >= 2) o << "&#x1D12A;";
+    else if (alt == 1) o << "#";
+    else if (alt == 0) o << "&#x266E;";
+    else if (alt == -1) o << "b";
+    else o << "&#x1D12B;";
+    o << "</text>\n";
+}
+
+const int ACC_NONE = -100;
+
+// 临时记号的小节作用域与排位（v1.314.0，#126）：
+// 旧版只要 note 带 alter=±1 就在 x-20 画一个 # / b：调号已经表达的升降号
+// 重复印、同小节第二次同音高再印一遍、该印还原号的地方（调号是升/降或前文
+// 临时记号改过该音，本音回到自然）反而什么都不画；重升/重降直接丢；和弦
+// 同 x 的两枚叠在一起。现在按文档顺序走一遍：状态键 = 谱表/八度/音名，缺省
+// 为本小节有效调号的隐含 alteration；写成 alter 与当前状态不同才画并更新
+// 状态，相同则省（调号已表达 / 本小节已印过）；同一 x 上纵向会叠的（和弦
+// 二度等）循环左移 9px 让开。返回每颗音要画的 alter（不画为 ACC_NONE），
+// axv 给出每颗音的落位 x。
+std::vector<int> layoutAccidentals(const SvgMeasure& m,
+                                   const std::vector<int>& nxv,
+                                   const std::vector<int>& nyv,
+                                   std::vector<int>& axv) {
+    std::vector<int> accv(m.notes.size(), ACC_NONE);
+    axv.assign(m.notes.size(), 0);
+    std::map<int, int> state;
+    std::vector<std::pair<int, int>> placed;   // (左缘 x, 基线 y)
+    for (size_t i = 0; i < m.notes.size(); ++i) {
+        const SvgNote& n = m.notes[i];
+        if (n.rest) continue;
+        const int key = n.staff * 1000 + n.octave * 10 + stepIndex(n.step);
+        const int implied = keyAlter(m.fifths, n.step);
+        auto it = state.find(key);
+        const int cur = it != state.end() ? it->second : implied;
+        if (n.alter == cur) continue;
+        state[key] = n.alter;
+        int x = nxv[i] - ACC_OFF;
+        const int y = nyv[i] + 5;
+        bool moved = true;
+        while (moved) {
+            moved = false;
+            for (const auto& b : placed) {
+                if (x < b.first + ACC_W && x + ACC_W > b.first &&
+                    y - 10 < b.second + 2 && y + 2 > b.second - 10) {
+                    x -= ACC_STEP;
+                    moved = true;
+                    break;
+                }
+            }
+        }
+        placed.push_back(std::make_pair(x, y));
+        accv[i] = n.alter;
+        axv[i] = x;
+    }
+    return accv;
 }
 
 long measureTicks(const SvgMeasure& m) {
@@ -1164,8 +1262,8 @@ std::string render(const std::vector<SvgPart>& parts) {
                       << (clef == "F" ? "&#x1D122;" : "&#x1D11E;") << "</text>\n";
                     // 大谱表两行各有自己的调号与拍号，不能只画在第一行。
                     // 调号位置还依赖本行谱号：低音谱表不能照搬高音谱表的线间（#117）。
-                    drawKey(o, x + 44, sy, m.fifths, clef);
-                    const int tsx = x + 44 + std::abs(m.fifths) * 9 + 12;
+                    drawKey(o, x + KEY_X, sy, m.fifths, clef);
+                    const int tsx = x + KEY_X + std::abs(m.fifths) * KEY_STEP + 12;
                     label(o, "timesig", tsx, sy + 20, std::to_string(m.beats), 13);
                     label(o, "timesig", tsx, sy + 38, std::to_string(m.beatType), 13);
                 }
@@ -1223,15 +1321,26 @@ std::string render(const std::vector<SvgPart>& parts) {
                     }
                     nxv[ni] = nx;
                 }
+                std::vector<int> nyv(m.notes.size());
+                for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                    const auto& n = m.notes[ni];
+                    const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
+                    nyv[ni] = noteY(m, n, sy);
+                }
+                std::vector<int> axv;
+                const std::vector<int> accv =
+                    layoutAccidentals(m, nxv, nyv, axv);
                 const SvgBeamPlan beamPlan = planBeams(m, nxv, yTop);
                 for (size_t ni = 0; ni < m.notes.size(); ++ni) {
                     const auto& n = m.notes[ni];
                     const int nx = nxv[ni];
                     const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
-                    const int ny = noteY(m, n, sy);
+                    const int ny = nyv[ni];
                     if (n.rest) drawRest(o, n, nx, ny, sy);
                     else drawNote(o, m, n, nx, ny, sy,
                                   beamPlan.dir[ni], beamPlan.tipY[ni]);
+                    if (!n.rest && accv[ni] != ACC_NONE)
+                        drawAccidental(o, axv[ni], ny + 5, accv[ni]);
                     drawLyrics(o, n, nx, sy);
                     // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
                     // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
