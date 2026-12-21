@@ -25,6 +25,7 @@ import ci_report
 from check_staff_svg import stem_direction_errors  # v1.301 符干方向关系判据
 from check_staff_svg import notehead_position_errors  # v1.302 符头落位判据
 from check_staff_svg import rest_position_errors  # v1.303 休止符落位判据
+from check_staff_svg import keysig_position_errors  # v1.305 调号落位判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8492,6 +8493,28 @@ def main():
         rp199w = rest_position_errors(rx199w, rs199w)
         check(not rp199w, "全休止符挂第四线下方，其余休止符仍在中线（%d 处异常）"
               % len(rp199w), str(rp199w[:2]))
+
+    # v1.305.0：调号按本谱表线间落位，不能按 i%3 排螺旋（3 个降号第 2 个
+    # 就掉出谱表底线），低音谱表也不能照搬高音位置。modulation.mid 两轨
+    # 各 2 升 + 1 降，高音与低音谱表都有非零调号，一材两验。
+    mid199k = os.path.join(FIXTURES, "modulation.mid")
+    x199k = os.path.join(tmp, "key_a.xml")
+    s199k = os.path.join(tmp, "key_a.svg")
+    rc199k, _, se199k = run(exe, mid199k, "--musicxml", x199k, "--svg", s199k)
+    check(rc199k == 0, "转调素材 SVG 导出成功", se199k[-200:])
+    if rc199k == 0:
+        rx199k = ET.fromstring(open(x199k, encoding="utf-8").read())
+        rs199k = ET.fromstring(open(s199k, encoding="utf-8").read())
+        kx199k = [e for e in rs199k.iter() if e.get("class") == "keysig"]
+        check(len(kx199k) > 0, "转调素材确实画出非零调号（不做零样本空转）",
+              "%d 个" % len(kx199k))
+        kp199k = keysig_position_errors(rx199k, rs199k)
+        check(not kp199k, "调号升降号落在本谱表线间上（%d 处异常）" % len(kp199k),
+              str(kp199k[:2]))
+        ky199k = [int(float(e.get("y"))) for e in kx199k]
+        check(580 in ky199k and 592 not in ky199k,
+              "低音谱表升号按低音线间落位（580，不照搬高音 592）",
+              str(ky199k))
 
     if failures:
         print(f"失败 {len(failures)} 项")

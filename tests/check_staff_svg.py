@@ -40,6 +40,12 @@ v1.304.0 修正判据本身的一刀切：五线谱规范里全休止符挂在�
 也以第三线为中心。v1.303 把所有休止符都压到中线，50 个 whole rest 的
 矩形悬在第二间，数量对账和「随谱号不翻转」都发现不了这种谱面错误。
 
+v1.305.0 起增加「调号落位」关系判据（#117）：drawKey 早先按 i%3 把升降号
+排成一条螺旋（偏移 20/42/54/35…），3 个降号时第 2 个就掉出谱表底线；
+低音谱表也照搬高音谱表的线间位置。调号此前连数量都没被核过。现在按
+(part, measure, sys, staff, clef, fifths) 还原每个升降号应落的线/间，
+逐颗核对符号与绝对 y 坐标。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -72,6 +78,16 @@ _STEP_INDEX = {c: i for i, c in enumerate("CDEFGAB")}
 # drawRest() 各类休止符 path 起点 y 相对中心 ny 的偏移（见 staff_svg.cpp）
 _REST_PATH_OFFSET = {"whole": 8, "half": 3, "quarter": 14, "eighth": 14,
                      "16th": 14, "32nd": 14, "64th": 14}
+# 调号升降号相对谱表顶线 sy 的偏移（见 staff_svg.cpp 的 keyOffsets）：
+# 升序 F C G D A E B，降序 B E A D G C F；符号中心在对应线/间上，
+# label 基线再加 _KEY_BASELINE（与临时记号同口径的 +5）。
+_KEY_OFFSETS = {
+    ("G", 1): (0, 15, -5, 10, 25, 5, 20),
+    ("G", -1): (20, 5, 25, 10, 30, 15, 35),
+    ("F", 1): (10, 25, 5, 20, 35, 15, 30),
+    ("F", -1): (30, 15, 35, 20, 40, 25, 45),
+}
+_KEY_BASELINE = 5
 
 
 def _clef_state_by_part(xml_root):
@@ -332,6 +348,102 @@ def expected_staff_lines(xml_root):
     return lines, clefs, timesigs
 
 
+def _effective_measure_state(part):
+    """逐小节累积出 (staves, fifths, beats, beat_type, clef1, clef2)。"""
+    staves, fifths, beats, beat_type, clef1, clef2 = 1, 0, 0, 0, "G", "G"
+    eff = []
+    for measure in part.findall("measure"):
+        attrs = measure.find("attributes")
+        if attrs is not None:
+            node = attrs.find("staves")
+            if node is not None and node.text and int(node.text) > 0:
+                staves = int(node.text)
+            key = attrs.find("key")
+            if key is not None and key.find("fifths") is not None:
+                fifths = int(key.find("fifths").text)
+            tm = attrs.find("time")
+            if tm is not None:
+                if tm.find("beats") is not None:
+                    beats = int(tm.find("beats").text)
+                if tm.find("beat-type") is not None:
+                    beat_type = int(tm.find("beat-type").text)
+            for cf in attrs.findall("clef"):
+                sg = cf.find("sign")
+                if sg is None:
+                    continue
+                if cf.get("number") == "2":
+                    clef2 = sg.text
+                else:
+                    clef1 = sg.text
+        eff.append((staves, fifths, beats, beat_type, clef1, clef2))
+    return eff
+
+
+def expected_key_sigs(xml_root):
+    """返回 [(符号, 基线 y)]：按渲染顺序列出每个调号升降号应画的位置。
+
+    行首与记号变化处（调号 / 拍号 / 谱号 / 谱表数）会重画调号，与
+    staff_svg.cpp 的 header 口径一致；大谱表两行各按自己的谱号落位。
+    """
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    effs = [_effective_measure_state(p) for p in parts]
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    out = []
+    for sys in range(systems):
+        for pi, eff in enumerate(effs):
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            at_line_start = True
+            last = None
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(eff):
+                    continue
+                st, fi, be, bt, c1, c2 = eff[mi]
+                header = (at_line_start or last is None or fi != last[0]
+                          or be != last[1] or bt != last[2]
+                          or c1 != last[3] or (st > 1 and c2 != last[4]))
+                if header and fi != 0:
+                    for staff in range(1, st + 1):
+                        clef = c1 if staff == 1 else c2
+                        sy = y_top + (staff - 1) * _STAFF_GAP
+                        offs = _KEY_OFFSETS[(clef if clef in ("G", "F") else "G",
+                                             1 if fi > 0 else -1)]
+                        for i in range(min(abs(fi), 7)):
+                            out.append(("#" if fi > 0 else "b",
+                                        sy + offs[i] + _KEY_BASELINE))
+                at_line_start = False
+                last = (fi, be, bt, c1, c2)
+    return out
+
+
+def keysig_position_errors(xml_root, svg_root):
+    """返回 [(说明, 期望 y, 实际 y)]：调号升降号的数量与线间落位是否正确。
+
+    调号不只是「有几个升降号」：每个符号必须落在本谱表的对应线/间上，
+    且高音谱表与低音谱表位置不同。此前 drawKey 按 i%3 排螺旋（偏移
+    20/42/54/35…），3 个降号第 2 个就掉出谱表底线；低音谱表也照搬高音
+    位置；调号连数量都没被核过（#117）。期望值从 XML 还原，按渲染顺序
+    逐颗对账。
+    """
+    exp = expected_key_sigs(xml_root)
+    got = []
+    for e in svg_root.iter():
+        if e.get("class") == "keysig":
+            got.append(((e.text or "").strip(),
+                        int(round(float(e.get("y", "0"))))))
+    if not exp and not got:
+        return []
+    if len(exp) != len(got):
+        return [("调号符号数", len(exp), len(got))]
+    errs = []
+    for (wsign, wy), (gsign, gy) in zip(exp, got):
+        if wsign != gsign or wy != gy:
+            errs.append(("调号落位 y=%d %s" % (gy, gsign), wy, gy))
+    return errs
+
+
 def compare_counts(xml_root, svg_root):
     """返回 [(项目, XML 数, SVG 数)]，只列不一致的。"""
     errs = []
@@ -353,6 +465,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(stem_direction_errors(xml_root, svg_root))
     errs.extend(notehead_position_errors(xml_root, svg_root))
     errs.extend(rest_position_errors(xml_root, svg_root))
+    errs.extend(keysig_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -492,6 +605,41 @@ def self_test():
         '</measure></part></score-partwise>')
     check(rest_position_errors(bass_rest, rest_svg(66)) == [],
           "低音谱表休止符同样落在谱表中线（不随谱号翻转）")
+    # 调号落位关系判据（#117）：单 part 单小节 sy=60，treble 升号 F5/C5
+    # 偏移 0/15 → 基线 y=65/80；旧版螺旋把 2 个升号画到 80/102（掉出谱表）。
+    def key_svg(items):
+        body = "".join('<text class="keysig" x="84" y="%d">%s</text>' % (y, s)
+                       for y, s in items)
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % body)
+    treble2 = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><key><fifths>2</fifths></key>'
+        '<clef><sign>G</sign><line>2</line></clef></attributes>'
+        '</measure></part></score-partwise>')
+    check(keysig_position_errors(treble2, key_svg([(65, "#"), (80, "#")])) == [],
+          "高音谱表 2 个升号落在 F5/C5 线间上算对")
+    check(len(keysig_position_errors(treble2, key_svg([(80, "#"), (102, "#")]))) == 2,
+          "2 个升号照旧螺旋排到 80/102（掉出谱表）被点名")
+    bass3 = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><key><fifths>-3</fifths></key>'
+        '<clef><sign>F</sign><line>4</line></clef></attributes>'
+        '</measure></part></score-partwise>')
+    check(keysig_position_errors(bass3, key_svg([(95, "b"), (80, "b"), (100, "b")])) == [],
+          "低音谱表 3 个降号按低音线间（95/80/100）落位算对")
+    check(len(keysig_position_errors(bass3, key_svg([(80, "b"), (102, "b"), (114, "b")]))) == 3,
+          "低音谱表照搬高音螺旋位置被点名")
+    check(keysig_position_errors(treble2, key_svg([(65, "#")]))[0][0] == "调号符号数",
+          "少画一个调号按数量不符点名（不静默跳过）")
+    grand_key = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><staves>2</staves><key><fifths>1</fifths></key>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+        '</measure></part></score-partwise>')
+    check(keysig_position_errors(grand_key, key_svg([(65, "#"), (139, "#")])) == [],
+          "大谱表两行调号各按本行谱号落位（treble 65 / bass 139）")
     two = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>2</staves></attributes></measure>'

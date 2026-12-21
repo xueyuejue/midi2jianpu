@@ -16719,6 +16719,44 @@ int main() {
         check(restPathY(renderStaffSvg(halfRestXml)) == 77,
               "二分休止符仍坐第三线（half path y=77）");
 
+        // v1.305.0：调号按本谱表线间落位，不能按 i%3 排螺旋（3 个降号第 2 个
+        // 就掉出谱表底线），低音谱表也不能照搬高音位置。sy=60：treble 2 个
+        // 升号 F5/C5 中心在 60/75（基线 +5 → 65/80）；bass 3 个降号 B2/E3/A2
+        // 中心在 90/75/95（基线 95/80/100）。
+        auto keyYs = [](const std::string& s) {
+            std::vector<int> ys;
+            size_t p = 0;
+            while ((p = s.find("<text class=\"keysig\"", p)) != std::string::npos) {
+                size_t y = s.find("y=\"", p);
+                if (y == std::string::npos) break;
+                ys.push_back(std::atoi(s.c_str() + y + 3));
+                p = y;
+            }
+            return ys;
+        };
+        const std::string keyTrebleXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><key><fifths>2</fifths></key>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+            "</measure></part></score-partwise>";
+        check(keyYs(renderStaffSvg(keyTrebleXml)) == std::vector<int>({65, 80}),
+              "高音谱表 2 个升号落在 F5/C5 线间（y=65/80）");
+        const std::string keyBassXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><key><fifths>-3</fifths></key>"
+            "<clef><sign>F</sign><line>4</line></clef></attributes>"
+            "</measure></part></score-partwise>";
+        check(keyYs(renderStaffSvg(keyBassXml)) == std::vector<int>({95, 80, 100}),
+              "低音谱表 3 个降号按低音线间落位（y=95/80/100）");
+        const std::string keyGrandXml =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><staves>2</staves><key><fifths>1</fifths></key>"
+            "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+            "<clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>"
+            "</measure></part></score-partwise>";
+        check(keyYs(renderStaffSvg(keyGrandXml)) == std::vector<int>({65, 139}),
+              "大谱表两行调号各按本行谱号落位（y=65/139）");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

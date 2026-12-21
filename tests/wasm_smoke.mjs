@@ -6990,6 +6990,22 @@ check(!t142.includes('3(7 )'),
       '全休止符挂第四线下方（82/82），不是压到第三线（72）',
       `restY=${wy.join(',')}`);
   }
+  // v1.305.0：调号按本谱表线间落位，不能按 i%3 排螺旋（3 个降号第 2 个
+  // 就掉出谱表底线），低音谱表也不能照搬高音位置。modulation.mid 两条轨
+  // 各 2 升 + 1 降：treble 升 405/420、bass 升 565/580、treble 降 765、bass 降 925。
+  const keyPath = path.join(FIXTURES, 'modulation.mid');
+  if (existsSync(keyPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(keyPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgK = g.call('midi2jianpu_staff_svg', -1, 1);
+    const ky = [...svgK.matchAll(/<text class="keysig"[^>]*y="(\d+)"[^>]*>([#b])<\/text>/g)]
+      .map(m => `${m[1]}${m[2]}`);
+    check(ky.length === 6 && ky.join(',') === '405#,420#,565#,580#,765b,925b',
+      '调号按高音/低音谱表线间落位（非螺旋乱排）',
+      `keys=${ky.join(',')}`);
+  }
 }
 
 if (failures.length) {

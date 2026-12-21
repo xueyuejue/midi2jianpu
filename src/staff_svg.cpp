@@ -489,16 +489,23 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     (void)m;
 }
 
-void drawKey(std::ostringstream& o, int x, int y, int fifths) {
-    const char* posSharp = "FCGDAEB";
-    const char* posFlat = "BEADGCF";
+// 调号升降号的落位（相对谱表顶线 sy 的偏移）：顺序固定为升 F C G D A E B、
+// 降 B E A D G C F，高音谱表与低音谱表各有一套线/间坐标。此前只按 i%3 排成
+// 一条螺旋，3 个降号时第二个就掉出谱表底线，低音谱表也照搬高音位置（#117）。
+const int* keyOffsets(const std::string& clef, int fifths) {
+    static const int trebleSharp[7] = {0, 15, -5, 10, 25, 5, 20};
+    static const int trebleFlat[7]  = {20, 5, 25, 10, 30, 15, 35};
+    static const int bassSharp[7]   = {10, 25, 5, 20, 35, 15, 30};
+    static const int bassFlat[7]    = {30, 15, 35, 20, 40, 25, 45};
+    if (clef == "F") return fifths > 0 ? bassSharp : bassFlat;
+    return fifths > 0 ? trebleSharp : trebleFlat;
+}
+
+void drawKey(std::ostringstream& o, int x, int y, int fifths, const std::string& clef) {
+    const int* off = keyOffsets(clef, fifths);
     for (int i = 0; i < std::abs(fifths) && i < 7; ++i) {
-        const int dy = (i % 3) * 12 + (i / 3) * 5;
-        const char c = fifths > 0 ? posSharp[i] : posFlat[i];
-        // 升降号落点只按调号循环排，序数本身由 XML 的 fifths 决定，
-        // 与 MidiSheetMusicC 的 KeySignature 同一口径。
-        const int base = (c == 'F' || c == 'B') ? 20 : 30;
-        label(o, "keysig", x, y + base + dy, fifths > 0 ? "#" : "b", 14);
+        // label 的 y 是文字基线；+5 让符号中心落在对应的线/间上（与临时记号同口径）。
+        label(o, "keysig", x, y + off[i] + 5, fifths > 0 ? "#" : "b", 14);
     }
 }
 
@@ -568,7 +575,8 @@ std::string render(const std::vector<SvgPart>& parts) {
                       << (sy + (cline == 4 ? 40 : 32)) << "\" font-size=\"36\">"
                       << (clef == "F" ? "&#x1D122;" : "&#x1D11E;") << "</text>\n";
                     // 大谱表两行各有自己的调号与拍号，不能只画在第一行。
-                    drawKey(o, x + 44, sy, m.fifths);
+                    // 调号位置还依赖本行谱号：低音谱表不能照搬高音谱表的线间（#117）。
+                    drawKey(o, x + 44, sy, m.fifths, clef);
                     const int tsx = x + 44 + std::abs(m.fifths) * 9 + 12;
                     label(o, "timesig", tsx, sy + 20, std::to_string(m.beats), 13);
                     label(o, "timesig", tsx, sy + 38, std::to_string(m.beatType), 13);
