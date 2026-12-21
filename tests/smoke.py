@@ -32,6 +32,7 @@ from check_staff_svg import artic_position_errors  # v1.308 演奏法判据
 from check_staff_svg import flag_position_errors  # v1.309 符尾判据
 from check_staff_svg import slur_position_errors  # v1.310 连音线判据
 from check_staff_svg import tie_position_errors  # v1.311 延音线判据
+from check_staff_svg import beam_position_errors  # v1.312 连梁判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8406,9 +8407,9 @@ def main():
     def nx199(tag): return len(rx199.findall(".//" + tag))
     def ns199(cls): return len(rs199.findall('.//*[@class="%s"]' % cls))
     pairs199 = [("pitch", "notehead"), ("rest", "rest"), ("lyric", "lyric"),
-                ("harmony", "harmony"), ("beam", "beam")]
+                ("harmony", "harmony")]
     mism199 = [(a, b, nx199(a), ns199(b)) for a, b in pairs199 if nx199(a) != ns199(b)]
-    check(not mism199, "符头/休止/歌词/和弦/连梁逐个与 MusicXML 对得上账",
+    check(not mism199, "符头/休止/歌词/和弦逐个与 MusicXML 对得上账",
           str(mism199))
     tie199 = len([t for t in rx199.findall(".//tie") if t.get("type") == "stop"])
     check(tie199 == ns199("tie"), "延音线弧数等于 XML 的 tie stop 数",
@@ -8713,6 +8714,7 @@ def main():
                 "triplet_quarter.mid": 1, "voice_trio.mid": 1,
                 "xml_structure.mid": 1}
     tie_tot, tie_stops, tie_bad = 0, 0, []
+    beam_xml, beam_lines, beam_bad = 0, 0, []
     for fn in sorted(glob.glob(os.path.join(FIXTURES, "*.mid"))):
         xs = os.path.join(tmp, "tie_all.xml")
         ss = os.path.join(tmp, "tie_all.svg")
@@ -8731,9 +8733,19 @@ def main():
         et = tie_position_errors(rxs, rss)
         if et:
             tie_bad.append((os.path.basename(fn), str(et[:1])))
+        beam_xml += len(rxs.findall(".//beam"))
+        beam_lines += len([e for e in rss.iter() if e.get("class") == "beam"])
+        eb = beam_position_errors(rxs, rss)
+        if eb:
+            beam_bad.append((os.path.basename(fn), str(eb[:1])))
     check(not tie_bad and tie_tot == 387 and tie_stops == 319,
           "全量素材 387 段延音线逐段核对几何与落侧（319 对 + 68 跨行续接）",
           "tot=%d stops=%d bad=%s" % (tie_tot, tie_stops, tie_bad[:2]))
+    # v1.312.0：连梁（#124）。旧版 579 个 <beam> 各画一条 22px 水平短线；
+    # 新版按 (staff, voice) 成组：219 条主梁 + 15 条次梁 + 22 个钩形梁 = 256 段。
+    check(not beam_bad and beam_lines == 256 and beam_xml == 579,
+          "全量素材 579 个 <beam> 归并成 256 条梁线（219 主 + 15 次 + 22 钩）逐段对齐",
+          "xml=%d lines=%d bad=%s" % (beam_xml, beam_lines, beam_bad[:2]))
     mid199t = os.path.join(FIXTURES, "long_tie.mid")
     x199t = os.path.join(tmp, "tie_a.xml")
     s199t = os.path.join(tmp, "tie_a.svg")
@@ -8756,6 +8768,42 @@ def main():
               'd="M246 404 Q271 418 296 404"' in txt199c and
               'd="M272 386 Q284 372 296 386"' not in txt199c,
               "lyric_chord 和弦同声部各音各按音高配对成弧，不再退化成幽灵短弧")
+
+    # v1.312.0：连梁（#124）夹具抽查——多级梁、钩形梁、和弦重复 beam 合并。
+    mid199b = os.path.join(FIXTURES, "beam_levels.mid")
+    x199b = os.path.join(tmp, "beam_a.xml")
+    s199b = os.path.join(tmp, "beam_a.svg")
+    rc199b, _, se199b = run(exe, mid199b, "--musicxml", x199b, "--svg", s199b)
+    check(rc199b == 0, "多级连梁素材 SVG 导出成功", se199b[-200:])
+    if rc199b == 0:
+        t199b = open(s199b, encoding="utf-8").read()
+        nb199b = t199b.count('class="beam"')
+        check(nb199b == 31 and
+              'data-level="1" data-role="run" x1="240" y1="74" x2="258" y2="69"' in t199b and
+              'data-level="2" data-role="run" x1="240" y1="82" x2="258" y2="77"' in t199b and
+              'x1="246" y1="76" x2="268"' not in t199b,
+              "beam_levels 85 个 <beam> 归并成 31 段：主梁横跨整组、次梁偏 8px、不再 85 条 22px 短线")
+    mid199h = os.path.join(FIXTURES, "beam_hooks.mid")
+    x199h = os.path.join(tmp, "beam_h.xml")
+    s199h = os.path.join(tmp, "beam_h.svg")
+    rc199h, _, se199h = run(exe, mid199h, "--musicxml", x199h, "--svg", s199h)
+    check(rc199h == 0, "钩形连梁素材 SVG 导出成功", se199h[-200:])
+    if rc199h == 0:
+        t199h = open(s199h, encoding="utf-8").read()
+        check(t199h.count('class="beam"') == 26 and
+              'data-level="2" data-role="forward hook" x1="240" y1="84" x2="244" y2="83"' in t199h and
+              'data-level="2" data-role="backward hook" x1="252" y1="81" x2="258" y2="79"' in t199h,
+              "beam_hooks 56 个 <beam> 归并成 26 段，16-8-16 的两段钩形梁朝组内伸出")
+    mid199d = os.path.join(FIXTURES, "html_dots.mid")
+    x199d = os.path.join(tmp, "beam_d.xml")
+    s199d = os.path.join(tmp, "beam_d.svg")
+    rc199d, _, se199d = run(exe, mid199d, "--musicxml", x199d, "--svg", s199d)
+    check(rc199d == 0, "和弦连梁素材 SVG 导出成功", se199d[-200:])
+    if rc199d == 0:
+        t199d = open(s199d, encoding="utf-8").read()
+        check(t199d.count('class="beam"') == 3 and
+              'data-level="1" data-role="run" x1="240" y1="76" x2="258" y2="71"' in t199d,
+              "html_dots 和弦成员重复写的 9 个 <beam> 合并成 3 条梁，不再叠画")
 
     if failures:
         print(f"失败 {len(failures)} 项")

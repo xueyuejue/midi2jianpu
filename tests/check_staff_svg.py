@@ -8,7 +8,8 @@
   * 休止符 == XML <rest/>
   * 歌词 == XML <lyric>（含 extend 的破折号也算一格）
   * 和弦名 == XML <harmony>
-  * 连梁段 == XML <beam>
+  * 连梁段：按 XML <beam> 的 begin/continue/end 成组还原每条梁线（v1.312.0，
+    不再按 <beam> 元素个数一一对应，见 #124）
   * 延音线 == XML <tie type="stop">（跨谱行的行末续接段另计，见 #123）
   * 谱线 == 每小节 × 每谱表 5 行；谱号 == 每小节 × 每谱表 1 把
 
@@ -94,6 +95,16 @@ y-14、控制点只按起音 y1-28（130 份素材里 37 对延音线符干朝�
 控制点按两端更外一侧再外移 14px、落侧为符干对侧（带歌词一律上方、placement
 显式指定优先）；跨行按 12px 离边续接，孤立 stop 不画幽灵弧。
 
+v1.312.0 起增加「连梁 beam」关系判据（#124）：旧版把每个 <beam> 元素画成
+一条固定 [nx, nx+22] 的水平短线——579 个 beam 元素画成 579 条等长短线，
+同组各音互不相连、多级梁（十六/三十二分）全叠在同一条 y、钩形梁与 forward/
+backward hook 不认、和弦重复写的 beam 叠画、混向组里梁落在符干另一侧。
+判据镜像布局口径按 (staff, voice) 的 level-1 begin..end 成组：组内所有音统一
+符干方向（离中线最远者决定、平手取先出现），符干伸到梁线；梁线横跨组首尾
+符干末端、首尾高差线性倾斜，组内任何音更高/更低时整条梁外移让开；第 L 级梁
+向符头方向偏 (L-1)*8px；forward/backward hook 从该音符干向组内邻音伸出
+min(12, 邻距/2)（下限 4）；每颗音的和弦重复 beam 合并为一个事件，不重复画段。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -110,12 +121,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 EXE = os.path.join(ROOT, "build", "midi2jianpu.exe" if os.name == "nt" else "midi2jianpu")
 
+# 连梁不在这里按元素个数对账：一个 <beam> 是组内一个音符的状态，SVG 一条梁线
+# 横跨整组（见 #124 与 beam_position_errors）；其余四类按符号个数一一对应。
 PAIRS = [
     ("pitch", "notehead"),
     ("rest", "rest"),
     ("lyric", "lyric"),
     ("harmony", "harmony"),
-    ("beam", "beam"),
 ]
 MIN_PIECES = 130
 
@@ -160,6 +172,9 @@ _SLUR_GAP, _SLUR_ARCH, _SLUR_EDGE = 20, 16, 12
 # 延音线几何（#123，见 staff_svg.cpp 的 TIE_GAP / TIE_ARCH / TIE_EDGE）：
 # 端点离符头 14px，控制点在两端更外一侧再外移 14px，跨行续接离小节边 12px。
 _TIE_GAP, _TIE_ARCH, _TIE_EDGE = 14, 14, 12
+# 连梁几何（#124，见 staff_svg.cpp 的 BEAM_STEM / BEAM_STEP / BEAM_HOOK）：
+# 符干默认 34px，多级梁每层朝符头偏 8px，钩形梁取邻距一半并夹在 4..12px。
+_BEAM_STEM, _BEAM_STEP, _BEAM_HOOK, _BEAM_HOOK_MIN = 34, 8, 12, 4
 
 
 def _clef_state_by_part(xml_root):
@@ -1069,6 +1084,249 @@ def tie_position_errors(xml_root, svg_root):
     return errs
 
 
+def _tdiv(a, b):
+    """向零截断整数除法（与 C++ 的 int 除法一致）。"""
+    if b == 0:
+        return 0
+    q = abs(a) // abs(b)
+    return q if (a >= 0) == (b > 0) else -q
+
+
+def _beam_state(rec, level):
+    for num, st in rec["beams"]:
+        if num == level:
+            return st
+    return ""
+
+
+def _beam_analysis(xml_root):
+    """按布局口径还原连梁（#124）：返回 (segments, dirs)。
+
+    segments 每项 (level, role, x1, y1, x2, y2)：
+      同一 (staff, voice) 内 level-1 的 begin..end 连成一组；组内符干统一朝
+      离中线最远的那颗音（平手取先出现者）；符干在 nb.x±6，长度至少 34px，
+      梁线取组首尾符干末端连线，组内更远音让整条梁外移；第 L 级梁朝符头方向
+      偏 (L-1)*8px；forward/backward hook 从该音符干向组内邻音伸出
+      min(12, 邻距/2)（下限 4）。和弦成员重复写的 <beam> 合并进主音事件。
+    dirs: {id(note): +1 朝下 / -1 朝上}，供符干方向判据覆盖连梁组。
+    """
+    parts = xml_root.findall("part")
+    if not parts:
+        return [], {}
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+    segs, dirs = [], {}
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                notes = []
+                for note in meas.findall("note"):
+                    voice = _note_voice(note)
+                    is_chord = note.find("chord") is not None
+                    try:
+                        dur = int(note.findtext("duration", "0") or 0)
+                    except ValueError:
+                        dur = 0
+                    if is_chord:
+                        nx = last_x.get(voice, x0 + 96)
+                    else:
+                        nx = x0 + 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    stel = note.find("staff")
+                    try:
+                        staff = int(stel.text) if stel is not None and stel.text else 1
+                    except ValueError:
+                        staff = 1
+                    if staff < 1:
+                        staff = 1
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    rest = note.find("rest") is not None
+                    if rest:
+                        ty = note.findtext("type", "quarter") or "quarter"
+                        ny = sy + {"whole": 18, "half": 16}.get(ty, 20)
+                    else:
+                        pit = note.find("pitch")
+                        step = pit.findtext("step", "C") if pit is not None else "C"
+                        try:
+                            octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
+                        except ValueError:
+                            octv = 4
+                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                        ny = sy + 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    beams = []
+                    for b in note.findall("beam"):
+                        try:
+                            num = int(b.get("number") or 1)
+                        except ValueError:
+                            num = 1
+                        st = (b.text or "").strip()
+                        if st:
+                            beams.append((num, st))
+                    notes.append({"note": note, "voice": voice, "chord": is_chord,
+                                  "staff": staff, "rest": rest, "x": nx, "y": ny,
+                                  "sy": sy, "beams": beams})
+                ev = [i for i, r in enumerate(notes)
+                      if not r["chord"] and r["beams"]]
+                e = 0
+                while e < len(ev):
+                    a = ev[e]
+                    if _beam_state(notes[a], 1) != "begin":
+                        e += 1
+                        continue
+                    grp = [a]
+                    j = e + 1
+                    gv, gst = notes[a]["voice"], notes[a]["staff"]
+                    while j < len(ev):
+                        k = ev[j]
+                        if notes[k]["voice"] != gv or notes[k]["staff"] != gst:
+                            break
+                        grp.append(k)
+                        if _beam_state(notes[k], 1) == "end":
+                            j += 1
+                            break
+                        j += 1
+                    e = j
+                    sy = notes[grp[0]]["sy"]
+                    mid = sy + 20
+                    best, bestd = 0, abs(notes[grp[0]]["y"] - mid)
+                    for t in range(1, len(grp)):
+                        d = abs(notes[grp[t]]["y"] - mid)
+                        if d > bestd:
+                            bestd, best = d, t
+                    down = notes[grp[best]]["y"] <= mid
+
+                    def stem_x(t):
+                        return notes[grp[t]]["x"] + (6 if down else -6)
+
+                    tips = [notes[k]["y"] + (_BEAM_STEM if down else -_BEAM_STEM)
+                            for k in grp]
+                    x_first, x_last = stem_x(0), stem_x(len(grp) - 1)
+                    span = x_last - x_first
+
+                    def raw(x):
+                        if span <= 0:
+                            return tips[0]
+                        return tips[0] + _tdiv((tips[-1] - tips[0]) * (x - x_first), span)
+
+                    shift = 0
+                    for t in range(len(grp)):
+                        x = stem_x(t)
+                        if down:
+                            need = (notes[grp[t]]["y"] + _BEAM_STEM) - raw(x)
+                        else:
+                            need = raw(x) - (notes[grp[t]]["y"] - _BEAM_STEM)
+                        if need > shift:
+                            shift = need
+
+                    def base(x):
+                        return raw(x) + (shift if down else -shift)
+
+                    def y_level(L, x):
+                        return base(x) + (-(L - 1) * _BEAM_STEP if down
+                                          else (L - 1) * _BEAM_STEP)
+
+                    max_l = 0
+                    for k in grp:
+                        dirs[id(notes[k]["note"])] = 1 if down else -1
+                        for num, _ in notes[k]["beams"]:
+                            if num > max_l:
+                                max_l = num
+                    for L in range(1, max_l + 1):
+                        t = 0
+                        while t < len(grp):
+                            st = _beam_state(notes[grp[t]], L)
+                            if st == "begin":
+                                u = t
+                                while (u < len(grp) and
+                                       _beam_state(notes[grp[u]], L) != "end"):
+                                    u += 1
+                                if u >= len(grp):
+                                    u = len(grp) - 1
+                                xa, xb = stem_x(t), stem_x(u)
+                                x1, x2 = (xa, xb) if xa <= xb else (xb, xa)
+                                segs.append((L, "run", x1, y_level(L, x1),
+                                             x2, y_level(L, x2)))
+                                t = u + 1
+                            elif st in ("forward hook", "backward hook"):
+                                fwd = st == "forward hook"
+                                gap = _BEAM_HOOK
+                                if fwd and t + 1 < len(grp):
+                                    gap = abs(stem_x(t + 1) - stem_x(t))
+                                elif (not fwd) and t > 0:
+                                    gap = abs(stem_x(t) - stem_x(t - 1))
+                                ln = gap // 2
+                                if ln < _BEAM_HOOK_MIN:
+                                    ln = _BEAM_HOOK_MIN
+                                if ln > _BEAM_HOOK:
+                                    ln = _BEAM_HOOK
+                                xa = stem_x(t)
+                                xb = xa + (ln if fwd else -ln)
+                                x1, x2 = (xa, xb) if xa <= xb else (xb, xa)
+                                segs.append((L, st, x1, y_level(L, x1),
+                                             x2, y_level(L, x2)))
+                                t += 1
+                            else:
+                                t += 1
+    return segs, dirs
+
+
+def beam_position_errors(xml_root, svg_root):
+    """连梁（#124）：段数、层级、钩形角色与每条梁线两端坐标。
+
+    A 每个 <beam> 的 begin..end 只画一条横跨全组的梁线（和弦重复 beam 合并），
+      级数 L 从 1 到组内最大层；每段带 data-level / data-role；
+    B 梁线两端是组首尾符干末端（nb.x±6）；纵向按统一符干方向（离中线最远
+      音决定、平手取先出现者）、首尾连线倾斜，组内更远音把整条梁整体外移；
+    C 第 L 级梁朝符头方向偏 (L-1)*8px；
+    D 钩形梁：forward 朝后一个音、backward 朝前一个音，长度 min(12, 邻距/2)
+      且 >=4px；孤立 begin 不编造不存在的结束音（画到组末）。
+    """
+    expected, _ = _beam_analysis(xml_root)
+    actual, bad = [], []
+    for el in svg_root.iter():
+        if el.get("class") != "beam":
+            continue
+        try:
+            lvl = int(el.get("data-level"))
+            role = el.get("data-role") or ""
+            x1 = int(el.get("x1"))
+            y1 = int(el.get("y1"))
+            x2 = int(el.get("x2"))
+            y2 = int(el.get("y2"))
+        except (TypeError, ValueError):
+            bad.append((el.get("x1"), el.get("y1"), el.get("x2"), el.get("y2")))
+            continue
+        actual.append((lvl, role, x1, y1, x2, y2))
+    if not expected and not actual and not bad:
+        return []       # 合成 SVG 无连梁：本判据只管有梁的产物
+    if bad:
+        return [("连梁几何属性", "data-level/data-role/x1..y2 四整数",
+                 str(bad[0])[:40])]
+    if len(expected) != len(actual):
+        return [("连梁段数", len(expected), len(actual))]
+    errs = []
+    for i, (want, got) in enumerate(zip(expected, actual)):
+        if want != got:
+            errs.append(("连梁第 %d 段（L%d %s）" % (i + 1, want[0], want[1]),
+                         want, got))
+    return errs
+
+
 def stem_direction_errors(xml_root, svg_root):
     """返回 [(说明, 期望, 实际)]：单谱表素材里符干方向与音高位置是否矛盾。
 
@@ -1097,7 +1355,7 @@ def stem_direction_errors(xml_root, svg_root):
     block_h = len(parts) * _PART_H + _SYS_GAP
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
-    sy_list = []
+    sy_list, note_list = [], []
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
@@ -1111,16 +1369,22 @@ def stem_direction_errors(xml_root, svg_root):
                     if ty is not None and ty.text == "whole":
                         continue
                     sy_list.append(y_top)
+                    note_list.append(note)
     if not pairs:
         return []       # 合成 SVG 无符头：本判据只管真实产物的符干
     if len(sy_list) != len(pairs):
         return [("符干/符头配对数", len(sy_list), len(pairs))]
     errs = []
-    for (cy, y1, y2), sy in zip(pairs, sy_list):
+    _, beam_dirs = _beam_analysis(xml_root)
+    for (cy, y1, y2), sy, note in zip(pairs, sy_list, note_list):
         mid = sy + 20
-        if abs(cy - mid) <= 5:      # 中线音，方向由惯例决定，不强制
-            continue
-        want_down = cy < mid
+        forced = beam_dirs.get(id(note))
+        if forced is not None:
+            want_down = forced > 0      # 连梁组统一方向（#124）
+        else:
+            if abs(cy - mid) <= 5:  # 中线音，方向由惯例决定，不强制
+                continue
+            want_down = cy < mid
         actual_down = y2 > y1
         if want_down != actual_down:
             errs.append(("符干方向 cy=%d sy=%d" % (round(cy), sy),
@@ -1375,6 +1639,10 @@ def compare_counts(xml_root, svg_root):
     got = len(svg_root.findall('.//*[@class="tie"]'))
     if tie != got:
         errs.append(("tie", tie, got))
+    exp_beams, _ = _beam_analysis(xml_root)
+    got_beams = len(svg_root.findall('.//*[@class="beam"]'))
+    if len(exp_beams) != got_beams:
+        errs.append(("beam", len(exp_beams), got_beams))
     lines, clefs, timesigs = expected_staff_lines(xml_root)
     for label, want, cls in (("staff", lines, "staff"), ("clef", clefs, "clef"),
                              ("timesig", timesigs, "timesig")):
@@ -1390,6 +1658,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(artic_position_errors(xml_root, svg_root))
     errs.extend(flag_position_errors(xml_root, svg_root))
     errs.extend(slur_position_errors(xml_root, svg_root))
+    errs.extend(beam_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -1409,13 +1678,13 @@ def self_test():
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>1</staves></attributes>'
         '<note><pitch><step>C</step><octave>4</octave></pitch></note>'
-        '<note><rest/></note><harmony/><beam number="1">begin</beam>'
+        '<note><rest/></note><harmony/>'
         '<tie type="stop"/><lyric><text>春</text></lyric>'
         "</measure></part></score-partwise>")
     good = ET.fromstring(
         '<svg xmlns="http://www.w3.org/2000/svg">'
         '<g><ellipse class="notehead"/><path class="rest"/>'
-        '<text class="harmony"/><line class="beam"/><path class="tie"/>'
+        '<text class="harmony"/><path class="tie"/>'
         '<text class="lyric"/><line class="staff"/><line class="staff"/>'
         '<line class="staff"/><line class="staff"/><line class="staff"/>'
         '<text class="clef"/><text class="timesig"/><text class="timesig"/>'
@@ -1424,7 +1693,7 @@ def self_test():
     missing = ET.fromstring(
         '<svg xmlns="http://www.w3.org/2000/svg"><g>'
         '<ellipse class="notehead"/><path class="rest"/>'
-        '<text class="harmony"/><line class="beam"/>'
+        '<text class="harmony"/>'
         '<text class="lyric"/><line class="staff"/><line class="staff"/>'
         '<line class="staff"/><line class="staff"/><line class="staff"/>'
         '<text class="clef"/><text class="timesig"/><text class="timesig"/>'
@@ -2065,8 +2334,142 @@ def self_test():
         '</part></score-partwise>')
     check(tie_position_errors(t_only, tie_svg([t_below])) == [],
           "没有 <tied> 时退回音符直属 <tie> 仍能配对并核对几何")
-    check(PAIRS[0][0] == "pitch" and len(PAIRS) == 5,
-          "判据表本身非空且覆盖五类符号")
+    # 连梁（#124）：坐标按布局口径手算（单 part 单行 y_top=60、sy=60；
+    # 小节原点 x0=150，音 x=246+int(已走时值/小节总时值*100)；符干朝上时
+    # 符干 x=音 x-6、末端 y=ny-34）。C4=110、D4=105、G4=90、A4=85、C5=75。
+    def beam_xml(body):
+        return ET.fromstring(
+            '<score-partwise><part id="P1">%s</part></score-partwise>' % body)
+
+    def beam_note(step, octv, dur, beams, chord=False):
+        bs = "".join('<beam number="%d">%s</beam>' % (num, st)
+                     for num, st in beams)
+        ch = "<chord/>" if chord else ""
+        return ('<note>%s<pitch><step>%s</step><octave>%s</octave></pitch>'
+                '<duration>%s</duration><voice>1</voice><type>eighth</type>%s'
+                '</note>' % (ch, step, octv, dur, bs))
+
+    def beam_svg(segs, raw_old=False):
+        if raw_old:
+            body = "".join(
+                '<line class="beam" x1="%s" y1="%s" x2="%s" y2="%s" '
+                'stroke-width="4"/>' % (a, b, c, d)
+                for a, b, c, d in segs)
+        else:
+            body = "".join(
+                '<line class="beam" data-level="%d" data-role="%s" '
+                'x1="%d" y1="%d" x2="%d" y2="%d" stroke-width="4"/>' % seg
+                for seg in segs)
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % body)
+
+    # ① 三个八分音 C4-C4-D4 一组（时值 240 各）：x=246/279/312，
+    #    符干 x=240/306，末端 76/76/71；中间音 raw=74 仍在符干末端上方。
+    beam_grp = beam_xml(slur_meas(
+        beam_note("C", 4, 240, [(1, "begin")]) +
+        beam_note("C", 4, 240, [(1, "continue")]) +
+        beam_note("D", 4, 240, [(1, "end")]), "1"))
+    seg_grp = [(1, "run", 240, 76, 306, 71)]
+    check(_beam_analysis(beam_grp)[0] == seg_grp,
+          "同一组 3 个 <beam> 状态只还原成 1 条横跨组首尾符干的斜梁")
+    check(beam_position_errors(beam_grp, beam_svg(seg_grp)) == [],
+          "连梁几何：端点落在组首尾符干末端、按首尾高差倾斜算对")
+    e = beam_position_errors(beam_grp, beam_svg(
+        [(1, "run", 246, 76, 268, 76)]))
+    check(len(e) == 1 and "第 1 段" in e[0][0],
+          "旧版固定 22px 短线（从符头 x 起、同高）被逐段点名")
+    e = beam_position_errors(beam_grp, beam_svg(
+        [(1, "run", 246, 76, 268, 76)] * 3))
+    check(len(e) == 1 and "段数" in e[0][0],
+          "旧版每个 <beam> 画一段（3 条短线而非 1 条长梁）按段数点名")
+    e = beam_position_errors(beam_grp, beam_svg(
+        [(246, 76, 268, 76), (279, 76, 301, 76), (312, 71, 334, 71)],
+        raw_old=True))
+    check(len(e) == 1 and "几何属性" in e[0][0],
+          "旧版连梁缺 data-level / data-role 被点名")
+    check(len(beam_position_errors(beam_grp, beam_svg([]))) == 1,
+          "整组连梁漏画（段数 1/0）被点名")
+    # ② 两个十六分音：第 1 级梁 + 第 2 级梁向符头方向偏 8px（符干朝上→+8）。
+    beam_x2 = beam_xml(slur_meas(
+        beam_note("C", 4, 120, [(1, "begin"), (2, "begin")]) +
+        beam_note("D", 4, 120, [(1, "end"), (2, "end")]), "1"))
+    seg_x2 = [(1, "run", 240, 76, 290, 71),
+              (2, "run", 240, 84, 290, 79)]
+    check(beam_position_errors(beam_x2, beam_svg(seg_x2)) == [],
+          "十六分音符两条梁：第 2 级梁向符头方向偏 8px 且与第 1 级同斜率")
+    e = beam_position_errors(beam_x2, beam_svg(
+        [(1, "run", 240, 76, 290, 71), (2, "run", 240, 76, 290, 71)]))
+    check(len(e) == 1 and "第 2 段" in e[0][0],
+          "旧版把第 2 级梁叠在第 1 级同一 y（十六分看起来像八分）被点名")
+    # ③ 16-8-16：次梁两端各成钩形；16 分 x=246/271/321，符干 x=240/265/315。
+    beam_hk = beam_xml(slur_meas(
+        beam_note("C", 4, 120, [(1, "begin"), (2, "forward hook")]) +
+        beam_note("C", 4, 240, [(1, "continue")]) +
+        beam_note("C", 4, 120, [(1, "end"), (2, "backward hook")]), "1"))
+    seg_hk = [(1, "run", 240, 76, 315, 76),
+              (2, "forward hook", 240, 84, 252, 84),
+              (2, "backward hook", 303, 84, 315, 84)]
+    check(beam_position_errors(beam_hk, beam_svg(seg_hk)) == [],
+          "forward hook 向组内后一个音、backward hook 向前一个音各伸 12px 算对")
+    old_hk = beam_svg([(246, 76, 268, 76), (271, 76, 293, 76),
+                       (321, 76, 343, 76)], raw_old=True)
+    e = beam_position_errors(beam_hk, old_hk)
+    check(len(e) == 1 and "几何属性" in e[0][0],
+          "旧版不识钩形梁（16-8-16 全画成长 22px 的直梁）被点名")
+    # ④ 混向组 A4+C5：离中线都 5px 平手 → 取先出现的 A4 → 都朝上。
+    #    A4 末端 51、C5 末端 41（C5 虽然单独看应朝下，但同组必须朝上）。
+    beam_mx = beam_xml(slur_meas(
+        beam_note("A", 4, 240, [(1, "begin")]) +
+        beam_note("C", 5, 240, [(1, "end")]), "1"))
+    seg_mx = [(1, "run", 240, 51, 290, 41)]
+    check(_beam_analysis(beam_mx)[0] == seg_mx,
+          "符干朝向不统一的组按离中线最远者统一（平手取先出现 A4→朝上）")
+    stem_mx_good = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<ellipse class="notehead" cx="246" cy="85"/>'
+        '<line class="stem" x1="240" y1="85" x2="240" y2="51"/>'
+        '<ellipse class="notehead" cx="296" cy="75"/>'
+        '<line class="stem" x1="290" y1="75" x2="290" y2="41"/>'
+        '</g></svg>')
+    check(stem_direction_errors(beam_mx, stem_mx_good) == [],
+          "连梁组强制统一符干方向后，C5 单独看该朝下的音朝上也算对")
+    stem_mx_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<ellipse class="notehead" cx="246" cy="85"/>'
+        '<line class="stem" x1="240" y1="85" x2="240" y2="51"/>'
+        '<ellipse class="notehead" cx="296" cy="75"/>'
+        '<line class="stem" x1="290" y1="75" x2="290" y2="109"/>'
+        '</g></svg>')
+    e = stem_direction_errors(beam_mx, stem_mx_bad)
+    check(len(e) == 1 and "cy=75" in e[0][0],
+          "同组里 C5 符干单独朝下（梁线另一侧）被符干方向判据点名")
+    # ⑤ 组内中间音 G4 更高：首尾 C4 末端都是 76，中间 G4 末端 56，
+    #    整条梁抬到 y=56 让开它（x=246/279/312，符干 x=240/273/306）。
+    beam_cl = beam_xml(slur_meas(
+        beam_note("C", 4, 240, [(1, "begin")]) +
+        beam_note("G", 4, 240, [(1, "continue")]) +
+        beam_note("C", 4, 240, [(1, "end")]), "1"))
+    seg_cl = [(1, "run", 240, 56, 306, 56)]
+    check(beam_position_errors(beam_cl, beam_svg(seg_cl)) == [],
+          "组内中间音更高时整条梁整体外移到该音符干末端（y=56）不穿头")
+    e = beam_position_errors(beam_cl, beam_svg(
+        [(1, "run", 240, 76, 306, 76)]))
+    check(len(e) == 1 and "第 1 段" in e[0][0],
+          "梁线停在首尾高度（y=76）从 G4 符干中间穿过被点名")
+    # ⑥ 和弦重复 beam：C4 与 E4 同音头各写 begin、D4 写 end，只算一个组、
+    #    画一条梁（x=246/296 → 符干 240/290，末端 76/71）。
+    beam_ch = beam_xml(slur_meas(
+        beam_note("C", 4, 240, [(1, "begin")]) +
+        beam_note("E", 4, 240, [(1, "begin")], chord=True) +
+        beam_note("D", 4, 240, [(1, "end")]), "1"))
+    seg_ch = [(1, "run", 240, 76, 290, 71)]
+    check(beam_position_errors(beam_ch, beam_svg(seg_ch)) == [],
+          "和弦成员重复写的 <beam> 合并成一个事件、只画一条梁")
+    check(len(beam_position_errors(beam_ch, beam_svg(
+        [(1, "run", 240, 76, 290, 71), (1, "run", 240, 76, 290, 71)]))) == 1,
+          "旧版按 3 个 <beam> 元素叠画 3 条梁被段数点名")
+    check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
+          "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 

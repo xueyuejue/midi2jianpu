@@ -7181,6 +7181,42 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.312.0：连梁（#124）----
+// 旧版每个 <beam> 画一条固定 22px 水平短线：beam_levels 85 个元素 → 85 条；
+// 新版按 (staff, voice) 成组，主梁横跨整组、次梁向符头偏 8px、钩形梁向组内伸。
+{
+  const beamLevels = path.join(FIXTURES, 'beam_levels.mid');
+  if (existsSync(beamLevels)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(beamLevels)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgB = g.call('midi2jianpu_staff_svg', -1, 1);
+    const bLines = [...svgB.matchAll(/<line class="beam"[^>]*>/g)].map(m => m[0]);
+    check(bLines.length === 31
+          && bLines[0].includes('data-level="1" data-role="run" x1="240" y1="74" x2="258" y2="69"')
+          && bLines[1].includes('data-level="2" data-role="run" x1="240" y1="82" x2="258" y2="77"'),
+      'WASM SVG 连梁成组：85 个 <beam> 归并成 31 段，次梁向符头偏 8px',
+      bLines.slice(0, 2).join(' | '));
+    check(!svgB.includes('x1="246" y1="76" x2="268"'),
+      'WASM SVG 不再出现旧版 22px 固定水平短线');
+  }
+  const beamHooks = path.join(FIXTURES, 'beam_hooks.mid');
+  if (existsSync(beamHooks)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(beamHooks)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgH = g.call('midi2jianpu_staff_svg', -1, 1);
+    const hLines = [...svgH.matchAll(/<line class="beam"[^>]*>/g)].map(m => m[0]);
+    check(hLines.length === 26
+          && svgH.includes('data-level="2" data-role="forward hook" x1="240" y1="84" x2="244" y2="83"')
+          && svgH.includes('data-level="2" data-role="backward hook" x1="252" y1="81" x2="258" y2="79"'),
+      'WASM SVG 钩形连梁：56 个 <beam> 归并成 26 段，forward/backward hook 朝组内伸',
+      hLines.slice(0, 3).join(' | '));
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

@@ -439,6 +439,10 @@ const int LINE_STEP = 10;
 const int TIE_GAP = 14;     // 延音线端点离符头 14px
 const int TIE_ARCH = 14;    // 延音线控制点在两端更外一侧再外移 14px
 const int TIE_EDGE = 12;    // 跨谱行续接段离小节边界 12px
+const int BEAM_STEM = 34;   // 符干默认长度（连梁组统一对齐到梁线）
+const int BEAM_STEP = 8;    // 多级梁每层向符头方向偏移 8px
+const int BEAM_HOOK = 12;   // 钩形梁最大半距
+const int BEAM_HOOK_MIN = 4;
 const int SLUR_GAP = 20;    // 弧线端点离符头 20px
 const int SLUR_ARCH = 16;   // 控制点在两端更外一侧再外移 16px
 const int SLUR_EDGE = 12;   // 跨谱行续接弧离小节边界 12px
@@ -533,9 +537,8 @@ void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y, int staffY)
 // 符干朝上则下方；同音多个记号沿 x 等距排开。每个元素带 data-mark=XML 原名，
 // 供检查器按名配对；未识别的记号显式印原名并带 data-mark，不静默丢。
 void drawArticulations(std::ostringstream& o, const SvgNote& n,
-                       int x, int y, int staffY) {
+                       int x, int y, bool down) {
     if (n.rest || n.articulations.empty()) return;
-    const bool down = stemDown(y, staffY);
     const int ay = down ? y - 16 : y + 16;
     const int cnt = (int)n.articulations.size();
     const int start = x - ((cnt - 1) * 14) / 2;
@@ -665,8 +668,146 @@ std::string tieKey(const SvgNote& n, int number) {
            std::to_string(n.alter) + "|" + std::to_string(n.octave);
 }
 
+// 连梁（v1.312.0）：<beam> 的 begin/continue/end 是一组音的梁，不是「每颗音一条
+// 22px 短线」。旧版把每个 <beam> 画成 [nx, nx+22] 的水平线：和弦同声部重复写
+// 的 beam 叠在一起、多级梁全叠在同一条 y（十六分音符看不出两条梁）、组内各音
+// 各画各的短线互不相连、符干朝上/朝下混在一组时梁和符干对不上。现在按 XML 语义
+// 成组：同一 (staff, voice) 内 begin..end 连成一条横跨全组的梁（纵向取组内首尾
+// 符干末端，组内更远的音把整条梁整体外移让开），组内所有音统一符干方向（取离
+// 中线最远的那颗，平手取先出现者）并把符干伸到梁线；第 L 级梁向符头方向偏
+// (L-1)*8px；forward/backward hook 从该音符干向组内邻音伸出 min(12, gap/2)（下限 4）。
+struct SvgBeamSeg {
+    int level = 1;
+    std::string role;   // run / forward hook / backward hook
+    int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+};
+struct SvgBeamPlan {
+    std::vector<int> dir;    // 每颗音：0 不覆盖 / +1 朝下 / -1 朝上
+    std::vector<int> tipY;   // 每颗音：符干末端（0 表示不覆盖）
+    std::vector<SvgBeamSeg> segs;
+};
+
+std::string beamState(const SvgNote& n, int level) {
+    for (const auto& b : n.beams)
+        if (b.number == level) return b.state;
+    return std::string();
+}
+int tdiv(int a, int b) { return b == 0 ? 0 : a / b; }   // 向零截断，与判据同口径
+
+SvgBeamPlan planBeams(const SvgMeasure& m, const std::vector<int>& xs, int yTop) {
+    SvgBeamPlan plan;
+    const size_t N = m.notes.size();
+    plan.dir.assign(N, 0);
+    plan.tipY.assign(N, 0);
+    std::vector<int> ys(N), sys(N);
+    for (size_t i = 0; i < N; ++i) {
+        const int staff = std::max(1, m.notes[i].staff);
+        sys[i] = yTop + (staff - 1) * STAFF_GAP;
+        ys[i] = noteY(m, m.notes[i], sys[i]);
+    }
+    std::vector<size_t> ev;
+    for (size_t i = 0; i < N; ++i)
+        if (!m.notes[i].chord && !m.notes[i].beams.empty()) ev.push_back(i);
+    for (size_t e = 0; e < ev.size();) {
+        const size_t a = ev[e];
+        if (beamState(m.notes[a], 1) != "begin") { ++e; continue; }
+        std::vector<size_t> grp;
+        grp.push_back(a);
+        size_t j = e + 1;
+        const int gv = m.notes[a].voice, gst = std::max(1, m.notes[a].staff);
+        while (j < ev.size()) {
+            const size_t k = ev[j];
+            if (m.notes[k].voice != gv || std::max(1, m.notes[k].staff) != gst) break;
+            grp.push_back(k);
+            if (beamState(m.notes[k], 1) == "end") { ++j; break; }
+            ++j;
+        }
+        e = j;
+        const int sy = sys[grp[0]], midY = sy + 20;
+        size_t best = 0;
+        int bestd = std::abs(ys[grp[0]] - midY);
+        for (size_t t = 1; t < grp.size(); ++t) {
+            const int d = std::abs(ys[grp[t]] - midY);
+            if (d > bestd) { bestd = d; best = t; }
+        }
+        const bool down = ys[grp[best]] <= midY;
+        auto stemX = [&](size_t k) -> int { return xs[k] + (down ? 6 : -6); };
+        std::vector<int> tips(grp.size());
+        for (size_t t = 0; t < grp.size(); ++t)
+            tips[t] = ys[grp[t]] + (down ? BEAM_STEM : -BEAM_STEM);
+        const int x0 = stemX(grp.front()), x1 = stemX(grp.back()), span = x1 - x0;
+        auto raw = [&](int x) -> int {
+            if (span <= 0) return tips.front();
+            return tips.front() + tdiv((tips.back() - tips.front()) * (x - x0), span);
+        };
+        int shift = 0;
+        for (size_t t = 0; t < grp.size(); ++t) {
+            const int x = stemX(grp[t]);
+            const int need = down ? ((ys[grp[t]] + BEAM_STEM) - raw(x))
+                                  : (raw(x) - (ys[grp[t]] - BEAM_STEM));
+            if (need > shift) shift = need;
+        }
+        auto base = [&](int x) -> int {
+            return raw(x) + (down ? shift : -shift);
+        };
+        auto yL = [&](int L, int x) -> int {
+            return base(x) + (down ? -(L - 1) * BEAM_STEP : (L - 1) * BEAM_STEP);
+        };
+        int maxL = 0;
+        for (size_t k : grp) {
+            plan.dir[k] = down ? 1 : -1;
+            plan.tipY[k] = base(stemX(k));
+            for (const auto& bb : m.notes[k].beams)
+                maxL = std::max(maxL, bb.number);
+        }
+        for (int L = 1; L <= maxL; ++L) {
+            size_t t = 0;
+            while (t < grp.size()) {
+                const std::string st = beamState(m.notes[grp[t]], L);
+                if (st == "begin") {
+                    size_t u = t;
+                    while (u < grp.size() && beamState(m.notes[grp[u]], L) != "end") ++u;
+                    if (u >= grp.size()) u = grp.size() - 1;
+                    const int xa = stemX(grp[t]), xb = stemX(grp[u]);
+                    SvgBeamSeg sg;
+                    sg.level = L;
+                    sg.role = "run";
+                    sg.x1 = std::min(xa, xb);
+                    sg.x2 = std::max(xa, xb);
+                    sg.y1 = yL(L, sg.x1);
+                    sg.y2 = yL(L, sg.x2);
+                    plan.segs.push_back(sg);
+                    t = u + 1;
+                } else if (st == "forward hook" || st == "backward hook") {
+                    const bool fwd = (st == "forward hook");
+                    int gap = BEAM_HOOK;
+                    if (fwd && t + 1 < grp.size()) gap = std::abs(stemX(grp[t + 1]) - stemX(grp[t]));
+                    else if (!fwd && t > 0) gap = std::abs(stemX(grp[t]) - stemX(grp[t - 1]));
+                    int len = gap / 2;
+                    if (len < BEAM_HOOK_MIN) len = BEAM_HOOK_MIN;
+                    if (len > BEAM_HOOK) len = BEAM_HOOK;
+                    const int xa = stemX(grp[t]);
+                    const int xb = xa + (fwd ? len : -len);
+                    SvgBeamSeg sg;
+                    sg.level = L;
+                    sg.role = st;
+                    sg.x1 = std::min(xa, xb);
+                    sg.x2 = std::max(xa, xb);
+                    sg.y1 = yL(L, sg.x1);
+                    sg.y2 = yL(L, sg.x2);
+                    plan.segs.push_back(sg);
+                    ++t;
+                } else {
+                    ++t;
+                }
+            }
+        }
+    }
+    return plan;
+}
+
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
-              int x, int y, int staffY) {
+              int x, int y, int staffY, int stemDir = 0, int beamTipY = 0) {
     const bool hollow = (n.type == "whole" || n.type == "half");
     o << "<ellipse class=\"notehead\" cx=\"" << x << "\" cy=\"" << y
       << "\" rx=\"6\" ry=\"4\" transform=\"rotate(-20 " << x << " " << y
@@ -680,17 +821,19 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     if (y >= staffY + 50)
         for (int ly = staffY + 50; ly <= y; ly += LINE_STEP)
             line(o, "ledger", x - 10, ly, x + 10, ly);
+    const bool down = stemDir ? (stemDir > 0) : stemDown(y, staffY);
     if (n.type != "whole") {
         // 符干朝下贴符头右侧，朝上贴左侧——与符头方向一致是五线谱基本要求。
-        if (stemDown(y, staffY)) line(o, "stem", x + 6, y, x + 6, y + 34);
-        else line(o, "stem", x - 6, y, x - 6, y - 34);
+        // 连梁组内由梁方向统一覆盖，并把符干伸到梁线（beamTipY）。
+        if (down) line(o, "stem", x + 6, y, x + 6, beamTipY ? beamTipY : y + 34);
+        else line(o, "stem", x - 6, y, x - 6, beamTipY ? beamTipY : y - 34);
     }
     const int flags = flagCount(n);
     if (flags > 0) drawFlags(o, n, x, y, staffY, flags);
     if (n.dot) dotMark(o, x + 14, dotSpaceY(y, staffY));
     if (n.alter == 1) label(o, "accidental", x - 20, y + 5, "#", 15);
     else if (n.alter == -1) label(o, "accidental", x - 20, y + 5, "b", 15);
-    drawArticulations(o, n, x, y, staffY);
+    drawArticulations(o, n, x, y, down);
     if (!n.lyric.empty()) label(o, "lyric", x - 6, staffY + 62, n.lyric, 13);
     else if (n.lyricExtend) label(o, "lyric", x - 4, staffY + 62, "—", 13);
     (void)m;
@@ -824,7 +967,9 @@ std::string render(const std::vector<SvgPart>& parts) {
                 const long total = measureTicks(m);
                 std::map<int, long> pen, lastX;
                 const int usable = MEAS_W - 110;
-                for (const auto& n : m.notes) {
+                std::vector<int> nxv(m.notes.size());
+                for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                    const auto& n = m.notes[ni];
                     int nx = x + 96;
                     if (n.chord) {
                         auto li = lastX.find(n.voice);
@@ -834,20 +979,17 @@ std::string render(const std::vector<SvgPart>& parts) {
                         pen[n.voice] += n.duration;
                         lastX[n.voice] = nx;
                     }
+                    nxv[ni] = nx;
+                }
+                const SvgBeamPlan beamPlan = planBeams(m, nxv, yTop);
+                for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                    const auto& n = m.notes[ni];
+                    const int nx = nxv[ni];
                     const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
                     const int ny = noteY(m, n, sy);
                     if (n.rest) drawRest(o, n, nx, ny, sy);
-                    else drawNote(o, m, n, nx, ny, sy);
-
-                    // 每条 <beam> 画一段，SVG 的 beam 数 == XML 的 beam 数。
-                    // 长度固定取 22px：判据数的是段数，不靠肉眼估长短。
-                    for (const auto& b : n.beams) {
-                        const int nextX = nx + 22;
-                        // 连梁落在符干末端一侧：符干朝下则在符头下方，朝上则在上方。
-                        const int by = ny + (stemDown(ny, sy) ? 1 : -1) *
-                                       (b.state == "end" ? 30 : 34);
-                        line(o, "beam", std::min(nx, nextX), by, std::max(nx, nextX), by, 4);
-                    }
+                    else drawNote(o, m, n, nx, ny, sy,
+                                  beamPlan.dir[ni], beamPlan.tipY[ni]);
                     // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
                     // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
                     // 一条零长度弧线并把真正的上一段连音线吞掉（#87 同类）。
@@ -891,6 +1033,12 @@ std::string render(const std::vector<SvgPart>& parts) {
                         st.relY = ny - sy;
                         slurs[std::make_pair(n.voice, sv.number)] = st;
                     }
+                }
+                for (const auto& sg : beamPlan.segs) {
+                    o << "<line class=\"beam\" data-level=\"" << sg.level
+                      << "\" data-role=\"" << sg.role << "\" x1=\"" << sg.x1
+                      << "\" y1=\"" << sg.y1 << "\" x2=\"" << sg.x2
+                      << "\" y2=\"" << sg.y2 << "\" stroke-width=\"4\"/>\n";
                 }
                 const int bottom = yTop + (m.staves - 1) * STAFF_GAP + 40;
                 line(o, "barline", x + MEAS_W, yTop, x + MEAS_W, bottom,

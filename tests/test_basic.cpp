@@ -16585,7 +16585,13 @@ int main() {
         const std::string hs = renderStaffSvg(hand);
         check(!hs.empty(), "手写 MusicXML 子集能出谱");
         check(countOf(hs, "class=\"notehead\"") == 2, "两个符头");
-        check(countOf(hs, "class=\"beam\"") == 2, "两条 <beam> 各画一段");
+        // v1.312.0 起 <beam> 的 begin/end 状态连成一条横跨全组的梁（#124）：
+        // 两颗八分 x=246/271（符干 x=240/265），符干朝上末端 76/71。
+        check(countOf(hs, "class=\"beam\"") == 1 &&
+              hs.find("data-level=\"1\" data-role=\"run\" "
+                      "x1=\"240\" y1=\"76\" x2=\"265\" y2=\"71\"") !=
+                  std::string::npos,
+              "两个 <beam> 状态连成一条横跨组首尾符干的梁");
         check(countOf(hs, "class=\"tie\"") == 1, "一对 tie 画出一条弧线");
         check(countOf(hs, "class=\"lyric\"") == 1, "歌词挂到对应音符下");
         check(countOf(hs, "class=\"harmony\"") == 1 && countOf(hs, "class=\"rest\"") == 1,
@@ -17081,7 +17087,92 @@ int main() {
               tieCross.find("d=\"M876 124 Q927 138 978 124\"") != std::string::npos &&
               tieCross.find("d=\"M234 314 Q240 328 246 314\"") != std::string::npos,
               "跨谱行延音线在行末画到右边界内 12px、下一行从记谱区左端续接成第二段");
-        check(renderStaffSvg("<score-partwise>broken") .empty(),
+        // v1.312.0：连梁（#124）。旧版每个 <beam> 画一条固定 [nx, nx+22] 的水平
+        // 短线：组内各音互不相连、多级梁叠在同一条 y、钩形梁不认、和弦重复写
+        // 的 beam 叠画、混向组里梁落到符干另一侧。坐标同 v1.310/311 用例
+        // （y_top=60、C4=110、D4=105、G4=90、A4=85、C5=75；符干朝上贴 x-6、
+        // 末端 y-34；多级梁向符头方向偏 8px）。
+        auto bn = [](const char* step, const char* octv, int dur,
+                     const std::string& beams, bool chord = false) {
+            return std::string("<note>") + (chord ? "<chord/>" : "") +
+                   "<pitch><step>" + step + "</step><octave>" + octv +
+                   "</octave></pitch><duration>" + std::to_string(dur) +
+                   "</duration><voice>1</voice><type>eighth</type>" +
+                   beams + "</note>";
+        };
+        const std::string bBegin = "<beam number=\"1\">begin</beam>";
+        const std::string bCont = "<beam number=\"1\">continue</beam>";
+        const std::string bEnd = "<beam number=\"1\">end</beam>";
+        const std::string beamGrp = renderStaffSvg(
+            slHead + bn("C", "4", 240, bBegin) + bn("C", "4", 240, bCont) +
+            bn("D", "4", 240, bEnd) + slTail);
+        check(countOf(beamGrp, "class=\"beam\"") == 1 &&
+              beamGrp.find("data-level=\"1\" data-role=\"run\" "
+                           "x1=\"240\" y1=\"76\" x2=\"306\" y2=\"71\"") !=
+                  std::string::npos,
+              "3 个 <beam> 状态连成 1 条横跨组首尾符干的斜梁（不再各画 22px 短线）");
+        const std::string beam16 = renderStaffSvg(
+            slHead +
+            bn("C", "4", 120, "<beam number=\"1\">begin</beam>"
+                              "<beam number=\"2\">begin</beam>") +
+            bn("D", "4", 120, "<beam number=\"1\">end</beam>"
+                              "<beam number=\"2\">end</beam>") + slTail);
+        check(countOf(beam16, "class=\"beam\"") == 2 &&
+              beam16.find("data-level=\"1\" data-role=\"run\" "
+                          "x1=\"240\" y1=\"76\" x2=\"290\" y2=\"71\"") !=
+                  std::string::npos &&
+              beam16.find("data-level=\"2\" data-role=\"run\" "
+                          "x1=\"240\" y1=\"84\" x2=\"290\" y2=\"79\"") !=
+                  std::string::npos,
+              "十六分音符第 2 级梁向符头方向偏 8px，不再与第 1 级梁叠在同一 y");
+        const std::string beamHook = renderStaffSvg(
+            slHead +
+            bn("C", "4", 120, "<beam number=\"1\">begin</beam>"
+                              "<beam number=\"2\">forward hook</beam>") +
+            bn("C", "4", 240, bCont) +
+            bn("C", "4", 120, "<beam number=\"1\">end</beam>"
+                              "<beam number=\"2\">backward hook</beam>") + slTail);
+        check(countOf(beamHook, "class=\"beam\"") == 3 &&
+              beamHook.find("data-level=\"2\" data-role=\"forward hook\" "
+                            "x1=\"240\" y1=\"84\" x2=\"252\" y2=\"84\"") !=
+                  std::string::npos &&
+              beamHook.find("data-level=\"2\" data-role=\"backward hook\" "
+                            "x1=\"303\" y1=\"84\" x2=\"315\" y2=\"84\"") !=
+                  std::string::npos,
+              "16-8-16 的次梁两端各成钩形：forward 向右 12px、backward 向左 12px");
+        const std::string beamMixed = renderStaffSvg(
+            slHead + bn("A", "4", 240, bBegin) + bn("C", "5", 240, bEnd) + slTail);
+        check(countOf(beamMixed, "class=\"beam\"") == 1 &&
+              beamMixed.find("data-level=\"1\" data-role=\"run\" "
+                             "x1=\"240\" y1=\"51\" x2=\"290\" y2=\"41\"") !=
+                  std::string::npos &&
+              beamMixed.find("<line class=\"stem\" x1=\"240\" y1=\"85\" "
+                             "x2=\"240\" y2=\"51\" stroke-width=\"1\"/>") !=
+                  std::string::npos &&
+              beamMixed.find("<line class=\"stem\" x1=\"290\" y1=\"75\" "
+                             "x2=\"290\" y2=\"41\" stroke-width=\"1\"/>") !=
+                  std::string::npos,
+              "A4+C5 混向组按离中线最远者统一符干：平手取 A4 → 两颗都朝上、符干伸到梁线");
+        const std::string beamChord2 = renderStaffSvg(
+            slHead + bn("C", "4", 240, bBegin) +
+            bn("E", "4", 240, bBegin, true) + bn("D", "4", 240, bEnd) + slTail);
+        check(countOf(beamChord2, "class=\"beam\"") == 1 &&
+              beamChord2.find("data-level=\"1\" data-role=\"run\" "
+                              "x1=\"240\" y1=\"76\" x2=\"290\" y2=\"71\"") !=
+                  std::string::npos,
+              "和弦成员重复写的 <beam> 合并进主音事件，只画一条梁");
+        const std::string beamClear = renderStaffSvg(
+            slHead + bn("C", "4", 240, bBegin) + bn("G", "4", 240, bCont) +
+            bn("C", "4", 240, bEnd) + slTail);
+        check(countOf(beamClear, "class=\"beam\"") == 1 &&
+              beamClear.find("data-level=\"1\" data-role=\"run\" "
+                             "x1=\"240\" y1=\"56\" x2=\"306\" y2=\"56\"") !=
+                  std::string::npos &&
+              beamClear.find("<line class=\"stem\" x1=\"273\" y1=\"90\" "
+                             "x2=\"273\" y2=\"56\" stroke-width=\"1\"/>") !=
+                  std::string::npos,
+              "组内 G4 更高时整条梁外移到 y=56 让开它，不从符干中间穿过");
+        check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }
 
