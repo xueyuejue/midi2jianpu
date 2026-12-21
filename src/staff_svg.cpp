@@ -189,6 +189,14 @@ struct SvgBeam {
     int number = 1;
     std::string state;
 };
+// 连音线（#122）：一条 slur 用 number 区分（嵌套时 1/2），placement 记
+// above/below。旧版只压成 slurStart/slurStop 两个 bool 再按 voice 单键存，
+// 同声部多条嵌套会互相覆盖、换行就清空。
+struct SvgSlur {
+    std::string type;       // start / stop
+    int number = 1;
+    std::string placement;  // above / below / ""（未写则按符干与歌词推）
+};
 struct SvgNote {
     bool rest = false, chord = false, grace = false;
     std::string step;
@@ -198,7 +206,7 @@ struct SvgNote {
     bool dot = false;
     int voice = 1, staff = 1;
     bool tieStart = false, tieEnd = false;
-    bool slurStart = false, slurStop = false;
+    std::vector<SvgSlur> slurs;
     std::vector<std::string> articulations;
     std::vector<SvgBeam> beams;
     std::string lyric;
@@ -367,8 +375,11 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
                 }
                 if (const Node* no = first(*nn, "notations")) {
                     for (const Node* sl : all(*no, "slur")) {
-                        if (attr(*sl, "type") == "start") n.slurStart = true;
-                        if (attr(*sl, "type") == "stop") n.slurStop = true;
+                        SvgSlur ev;
+                        ev.type = attr(*sl, "type");
+                        ev.number = attrInt(*sl, "number", 1);
+                        ev.placement = attr(*sl, "placement");
+                        if (!ev.type.empty()) n.slurs.push_back(ev);
                     }
                     // 一个音可以同时带多个演奏法记号（如断奏 + 重音），旧版用
                     // 单个 string 每次覆盖，只留下最后一个（#120）。这里按 XML
@@ -408,6 +419,9 @@ const int PART_H = 150;
 const int STAFF_GAP = 64;
 const int SYSTEM_GAP = 40;
 const int LINE_STEP = 10;
+const int SLUR_GAP = 20;    // 弧线端点离符头 20px
+const int SLUR_ARCH = 16;   // 控制点在两端更外一侧再外移 16px
+const int SLUR_EDGE = 12;   // 跨谱行续接弧离小节边界 12px
 
 int stepIndex(const std::string& s) {
     if (s == "C") return 0;
@@ -576,6 +590,39 @@ void drawFlags(std::ostringstream& o, const SvgNote& n, int x, int y,
     o << "\"/>\n";
 }
 
+// 连音线（#122）。旧版固定画在符头上方 y-20、控制点只拿起音的 y1-36：
+// 不看符干方向（7 处素材起音符干全朝上，弧线直接从符干中间穿过去），
+// 起止不等高时弧顶也被拉歪；起止只存两个 bool、已开列表只按 voice 作键，
+// 同声部两条 number 不同的嵌套 slur 互相覆盖；换谱行清空列表，跨行 slur
+// 只剩一段 nx-24 的幽灵弧。
+struct SvgSlurOpen {
+    int side = -1;      // -1 上方 / +1 下方
+    int staff = 1;      // 起音所在谱表（跨行按相对顶线的高度续上）
+    int lx = 0, ly = 0; // 当前段起点（起音符头或跨行续接点）
+    int relY = 0;       // ly 相对本谱表顶线的偏移
+};
+
+// 落哪侧：placement 显式指定优先；起音带歌词（正文或 extend 都在 <lyric>
+// 下）时下侧被歌词占住、一律上方；否则落在符干对侧（符干朝下→上方）。
+int slurSide(const SvgNote& n, const std::string& placement, int y, int staffY) {
+    if (placement == "above") return -1;
+    if (placement == "below") return 1;
+    if (!n.lyric.empty() || n.lyricExtend) return -1;
+    return stemDown(y, staffY) ? -1 : 1;
+}
+
+// 一段弧：两端各外移 SLUR_GAP，控制点按两端更外的一侧再外移 SLUR_ARCH，
+// 横向取两端正中——起止不等高时弧顶也在正中，不再只按起音高度。
+void drawSlurSeg(std::ostringstream& o, int x1, int y1, int x2, int y2, int side) {
+    const int ay = y1 + side * SLUR_GAP;
+    const int by = y2 + side * SLUR_GAP;
+    const int qx = (x1 + x2) / 2;
+    const int qy = (side < 0) ? (std::min(ay, by) - SLUR_ARCH)
+                              : (std::max(ay, by) + SLUR_ARCH);
+    o << "<path class=\"slur\" d=\"M" << x1 << " " << ay << " Q" << qx << " "
+      << qy << " " << x2 << " " << by << "\"/>\n";
+}
+
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
               int x, int y, int staffY) {
     const bool hollow = (n.type == "whole" || n.type == "half");
@@ -654,14 +701,23 @@ std::string render(const std::vector<SvgPart>& parts) {
       << H << "\" fill=\"#fff\"/>\n"
       << "<g class=\"score\" fill=\"#111\" stroke=\"#111\">\n";
 
+    // 跨谱行未闭合的连音线（按 part 记，键为 (voice, slur number)）。
+    std::vector<std::map<std::pair<int, int>, SvgSlurOpen>> slurOpen(parts.size());
+
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
             // 连音线 / 乐句弧线的起点游标活在本行谱内；跨谱行时 stop 画一段
             // 可见的续接弧，而不是整条丢掉（判据仍按 stop 数独立数）。
-            std::map<int, std::pair<int, int>> tieAt, slurAt;
+            std::map<int, std::pair<int, int>> tieAt;
             const int blockY = TOP + sys * blockH + (int)pi * PART_H;
             const int yTop = blockY + 20;
+            auto& slurs = slurOpen[pi];
+            for (auto& kv : slurs) {
+                const int syNew = yTop + (kv.second.staff - 1) * STAFF_GAP;
+                kv.second.lx = LEFT + LABEL + 96 - SLUR_EDGE;
+                kv.second.ly = syNew + kv.second.relY;
+            }
             label(o, "partname", LEFT, blockY + 26, p.name, 13);
             // 谱号 / 调号 / 拍号按乐谱惯例只在「本行首小节」以及「记号发生
             // 变化的小节」画，不能每小节重复贴一遍。游标活在本行本声部内：
@@ -758,22 +814,45 @@ std::string render(const std::vector<SvgPart>& parts) {
                         if (it != tieAt.end()) tieAt.erase(it);
                     }
                     if (n.tieStart) tieAt[n.voice] = {nx, ny};
-                    if (n.slurStop) {
-                        auto it = slurAt.find(n.voice);
-                        const int x1 = (it == slurAt.end()) ? nx - 24 : it->second.first;
-                        const int y1 = (it == slurAt.end()) ? ny : it->second.second;
-                        o << "<path class=\"slur\" d=\"M" << x1 << " " << (y1 - 20)
-                          << " Q" << ((x1 + nx) / 2) << " " << (y1 - 36)
-                          << " " << nx << " " << (ny - 20) << "\"/>\n";
-                        if (it != slurAt.end()) slurAt.erase(it);
+                    // 连音线按 (voice, number) 配对：先消费 stop 再登记 start；
+                    // 无起音的孤立 stop 不画幽灵弧（旧版会补一段 nx-24 短弧）。
+                    for (const auto& sv : n.slurs) {
+                        if (sv.type != "stop") continue;
+                        auto it = slurs.find(std::make_pair(n.voice, sv.number));
+                        if (it == slurs.end()) continue;
+                        drawSlurSeg(o, it->second.lx, it->second.ly, nx, ny,
+                                    it->second.side);
+                        slurs.erase(it);
                     }
-                    if (n.slurStart) slurAt[n.voice] = {nx, ny};
+                    for (const auto& sv : n.slurs) {
+                        if (sv.type != "start") continue;
+                        SvgSlurOpen st;
+                        st.side = slurSide(n, sv.placement, ny, sy);
+                        st.staff = std::max(1, n.staff);
+                        st.lx = nx;
+                        st.ly = ny;
+                        st.relY = ny - sy;
+                        slurs[std::make_pair(n.voice, sv.number)] = st;
+                    }
                 }
                 const int bottom = yTop + (m.staves - 1) * STAFF_GAP + 40;
                 line(o, "barline", x + MEAS_W, yTop, x + MEAS_W, bottom,
                      mi + 1 == bars ? 3 : 1);
                 if (mi + 1 == bars) line(o, "barline", x + MEAS_W - 5, yTop,
                                          x + MEAS_W - 5, bottom, 1);
+            }
+            // 行末仍未闭合的连音线：画一段到本行右边界，跨行带到下一行续上。
+            int colsHere = (int)p.measures.size() - sys * BARS_PER_SYSTEM;
+            if (colsHere > BARS_PER_SYSTEM) colsHere = BARS_PER_SYSTEM;
+            if (colsHere > 0) {
+                const int edgeX = LEFT + LABEL + colsHere * MEAS_W - SLUR_EDGE;
+                for (auto& kv : slurs) {
+                    drawSlurSeg(o, kv.second.lx, kv.second.ly, edgeX,
+                                kv.second.ly, kv.second.side);
+                    kv.second.lx = edgeX;
+                    kv.second.relY = kv.second.ly -
+                        (yTop + (kv.second.staff - 1) * STAFF_GAP);
+                }
             }
         }
     }

@@ -16930,6 +16930,107 @@ int main() {
         check(fl.find("q12 -5 7 -13") != std::string::npos,
               "符干朝下（C5）的符尾挂在下方末端、朝右上方弯");
 
+        // v1.310.0：连音线（#122）。旧版固定画在符头上方 y-20、控制点只按
+        // 起音 y1-36（两音符干朝上时弧线从符干中间穿过，7 处素材 6 处弧顶偏
+        // 高）；只存两个 bool、按 voice 单键，嵌套 number 互相覆盖；换行清空。
+        // 下面三份 XML 都是两颗四分音（C4=110、D4=105，x=246/296，谱表
+        // y_top=60）。带歌词/无歌词/placement 各核一次落侧与弧顶。
+        const std::string slHead =
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><divisions>480</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>";
+        const std::string slTail = "</measure></part></score-partwise>";
+        const std::string c4Lyr =
+            "<note><pitch><step>C</step><octave>4</octave></pitch>"
+            "<duration>480</duration><voice>1</voice><type>quarter</type>"
+            "<lyric><syllabic>begin</syllabic><text>a</text></lyric>"
+            "<notations><slur type=\"start\" number=\"1\"/></notations></note>";
+        const std::string d4Lyr =
+            "<note><pitch><step>D</step><octave>4</octave></pitch>"
+            "<duration>480</duration><voice>1</voice><type>quarter</type>"
+            "<lyric><extend/></lyric>"
+            "<notations><slur type=\"stop\" number=\"1\"/></notations></note>";
+        const std::string c4Free =
+            "<note><pitch><step>C</step><octave>4</octave></pitch>"
+            "<duration>480</duration><voice>1</voice><type>quarter</type>"
+            "<notations><slur type=\"start\" number=\"1\"/></notations></note>";
+        const std::string d4Free =
+            "<note><pitch><step>D</step><octave>4</octave></pitch>"
+            "<duration>480</duration><voice>1</voice><type>quarter</type>"
+            "<notations><slur type=\"stop\" number=\"1\"/></notations></note>";
+        const std::string slLyr = renderStaffSvg(slHead + c4Lyr + d4Lyr + slTail);
+        check(countOf(slLyr, "class=\"slur\"") == 1 &&
+              slLyr.find("d=\"M246 90 Q271 69 296 85\"") != std::string::npos,
+              "带歌词起音的连音线在符头上方 20px、弧顶按两端更低侧再外移 16px 且居中");
+        const std::string slFree = renderStaffSvg(slHead + c4Free + d4Free + slTail);
+        check(slFree.find("d=\"M246 130 Q271 146 296 125\"") != std::string::npos,
+              "无歌词、符干朝上的音，连音线落在符头下方（不再压住符干）");
+        const std::string c4Up =
+            "<note><pitch><step>C</step><octave>4</octave></pitch>"
+            "<duration>480</duration><voice>1</voice><type>quarter</type>"
+            "<lyric><syllabic>begin</syllabic><text>a</text></lyric>"
+            "<notations><slur type=\"start\" number=\"1\" placement=\"above\"/>"
+            "</notations></note>";
+        const std::string c4Down =
+            "<note><pitch><step>C</step><octave>4</octave></pitch>"
+            "<duration>480</duration><voice>1</voice><type>quarter</type>"
+            "<notations><slur type=\"start\" number=\"1\" placement=\"below\"/>"
+            "</notations></note>";
+        check(renderStaffSvg(slHead + c4Up + d4Lyr + slTail)
+                  .find("d=\"M246 90 Q271 69 296 85\"") != std::string::npos &&
+              renderStaffSvg(slHead + c4Down + d4Free + slTail)
+                  .find("d=\"M246 130 Q271 146 296 125\"") != std::string::npos,
+              "placement=above/below 显式指定压过「带歌词一律上方」与符干对侧规则");
+        // 嵌套：同声部 number 1（C4→F4）与 number 2（D4→E4）并行，内圈先合拢。
+        auto qn = [](const char* step, const char* slurXml) {
+            return std::string("<note><pitch><step>") + step +
+                   "</step><octave>4</octave></pitch><duration>480</duration>"
+                   "<voice>1</voice><type>quarter</type>" + slurXml + "</note>";
+        };
+        const std::string slNest = renderStaffSvg(
+            slHead + qn("C", "<notations><slur type=\"start\" number=\"1\"/></notations>") +
+            qn("D", "<notations><slur type=\"start\" number=\"2\"/></notations>") +
+            qn("E", "<notations><slur type=\"stop\" number=\"2\"/></notations>") +
+            qn("F", "<notations><slur type=\"stop\" number=\"1\"/></notations>") + slTail);
+        const size_t nInner = slNest.find("d=\"M271 125 Q283 141 296 120\"");
+        const size_t nOuter = slNest.find("d=\"M246 130 Q283 146 321 115\"");
+        check(countOf(slNest, "class=\"slur\"") == 2 && nInner != std::string::npos &&
+              nOuter != std::string::npos && nInner < nOuter,
+              "同声部两条嵌套连音线按 number 各自配对成弧、内圈先输出");
+        // 孤立 stop：无起音不画幽灵弧（旧版补一段 nx-24 短弧）。
+        const std::string slOrphan = renderStaffSvg(
+            slHead + d4Free + slTail);
+        check(countOf(slOrphan, "class=\"slur\"") == 0,
+              "只有 stop 没有 start 的孤立连音线不画幽灵弧");
+        // 跨小节（同一行）：m1 的 C4 起弧到 m2 的 D4（x=456）收尾。
+        const std::string slCrossM = renderStaffSvg(
+            slHead + c4Free +
+            "<note><rest/><duration>480</duration><voice>1</voice>"
+            "<type>quarter</type></note></measure>"
+            "<measure number=\"2\">" + d4Free + "</measure>"
+            "</part></score-partwise>");
+        check(countOf(slCrossM, "class=\"slur\"") == 1 &&
+              slCrossM.find("d=\"M246 130 Q351 146 456 125\"") != std::string::npos,
+              "跨小节连音线按第二小节符头 x=456 收尾、弧顶仍在正中");
+        // 跨谱行：第 4 小节 C4 起弧，第 5 小节（第二行 y_top=250）D4 收弧。
+        const std::string slCrossS = renderStaffSvg(
+            slHead +
+            "<note><rest/><duration>1920</duration><voice>1</voice><type>whole</type>"
+            "</note></measure><measure number=\"2\">"
+            "<note><rest/><duration>1920</duration><voice>1</voice><type>whole</type>"
+            "</note></measure><measure number=\"3\">"
+            "<note><rest/><duration>1920</duration><voice>1</voice><type>whole</type>"
+            "</note></measure><measure number=\"4\">" + c4Free + "</measure>"
+            "<measure number=\"5\">" + d4Free + "</measure></part></score-partwise>");
+        const std::string xsOut = "d=\"M876 130 Q927 146 978 130\"";
+        const std::string xsIn = "d=\"M234 320 Q240 336 246 315\"";
+        check(countOf(slCrossS, "class=\"slur\"") == 2 &&
+              slCrossS.find(xsOut) != std::string::npos &&
+              slCrossS.find(xsIn) != std::string::npos &&
+              slCrossS.find(xsOut) < slCrossS.find(xsIn),
+              "跨谱行连音线在行末画到右边界内 12px、下一行从记谱区左端续接成第二段");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }

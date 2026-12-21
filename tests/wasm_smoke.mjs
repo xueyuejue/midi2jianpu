@@ -7108,6 +7108,41 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.310.0：连音线（#122）----
+// 旧版固定画在符头上方 y-20、控制点只按起音 y1-36。karaoke.mid 3 条（起音
+// 都带歌词 → 上方）、meter.mid 2 条，WASM 与 CLI 同源，逐条核弧顶坐标。
+{
+  const slurPath = path.join(FIXTURES, 'karaoke.mid');
+  if (existsSync(slurPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(slurPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgS = g.call('midi2jianpu_staff_svg', -1, 1);
+    const slurD = [...svgS.matchAll(/<path class="slur" d="([^"]+)"/g)].map(m => m[1]);
+    check(slurD.length === 3 && slurD[0] === 'M246 90 Q258 69 271 85'
+          && slurD[1] === 'M296 80 Q308 59 321 75'
+          && slurD[2] === 'M506 60 Q518 39 531 55',
+      'WASM SVG 的 3 条连音线弧顶按两端更低侧外移 16px（不再固定起音 y-36）',
+      slurD.join(' | '));
+    check(!/Q258 74|Q308 64|Q518 44/.test(svgS),
+      'WASM SVG 不再出现旧版固定控制点 y=起音 y-36 的连音线');
+  }
+  const meterPath = path.join(FIXTURES, 'meter.mid');
+  if (existsSync(meterPath)) {
+    const g2 = makeCaller(mod);
+    g2.setMidi(new Uint8Array(readFileSync(meterPath)));
+    g2.setLyrics('');
+    g2.setUseMidiLyrics(1);
+    const svgS2 = g2.call('midi2jianpu_staff_svg', -1, 1);
+    const slurD2 = [...svgS2.matchAll(/<path class="slur" d="([^"]+)"/g)].map(m => m[1]);
+    check(slurD2.length === 2 && slurD2[0] === 'M246 90 Q258 74 271 90'
+          && slurD2[1] === 'M666 80 Q682 59 699 75',
+      'WASM SVG 的 meter.mid 两条连音线：等高保持对称、不等高弧顶按止音抬高',
+      slurD2.join(' | '));
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

@@ -30,6 +30,7 @@ from check_staff_svg import ledger_position_errors  # v1.306 加线判据
 from check_staff_svg import dot_position_errors  # v1.307 附点判据
 from check_staff_svg import artic_position_errors  # v1.308 演奏法判据
 from check_staff_svg import flag_position_errors  # v1.309 符尾判据
+from check_staff_svg import slur_position_errors  # v1.310 连音线判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8658,6 +8659,47 @@ def main():
           "全量素材 142 颗无梁短音 ⇒ 142 个符尾元素 / 232 条符尾（三方对账）",
           "need=%d elem=%d bars=%d/%d bad=%s"
           % (need_n, elem_n, flagbars_n, bars_n, bad_n[:3]))
+
+    # v1.310.0：连音线（#122）。旧版固定画在符头上方 y-20、控制点只按起音
+    # y1-36（7 条里 6 条弧顶偏高，起音符干朝上时从符干中间穿过）；只按 voice
+    # 存、嵌套 number 互相覆盖；换行清空只剩 nx-24 幽灵弧。130 份素材里只有
+    # karaoke(3)/meter(2)/modulation(2) 共 7 条，逐份按布局口径对账。
+    slur_files = {"karaoke.mid": 3, "meter.mid": 2, "modulation.mid": 2}
+    slur_tot, slur_bad = 0, []
+    for fn in sorted(glob.glob(os.path.join(FIXTURES, "*.mid"))):
+        xs = os.path.join(tmp, "slur_all.xml")
+        ss = os.path.join(tmp, "slur_all.svg")
+        rcs, _, _ = run(exe, fn, "--musicxml", xs, "--svg", ss)
+        if rcs != 0 or not os.path.exists(xs) or not os.path.exists(ss):
+            slur_bad.append((os.path.basename(fn), "rc=%d" % rcs))
+            continue
+        rxs = ET.fromstring(open(xs, encoding="utf-8").read())
+        rss = ET.fromstring(open(ss, encoding="utf-8").read())
+        paths = [e for e in rss.iter() if e.get("class") == "slur"]
+        want = slur_files.get(os.path.basename(fn), 0)
+        if len(paths) != want:
+            slur_bad.append((os.path.basename(fn), "条数 %d/%d" % (len(paths), want)))
+        slur_tot += len(paths)
+        es = slur_position_errors(rxs, rss)
+        if es:
+            slur_bad.append((os.path.basename(fn), str(es[:1])))
+    check(not slur_bad and slur_tot == 7,
+          "全量素材 7 条连音线逐段落位、弧顶与落侧对账（karaoke 3 / meter 2 / modulation 2）",
+          "tot=%d bad=%s" % (slur_tot, slur_bad[:2]))
+    mid199p = os.path.join(FIXTURES, "karaoke.mid")
+    x199p = os.path.join(tmp, "slur_a.xml")
+    s199p = os.path.join(tmp, "slur_a.svg")
+    rc199p, _, se199p = run(exe, mid199p, "--musicxml", x199p, "--svg", s199p)
+    check(rc199p == 0, "连音线素材 SVG 导出成功", se199p[-200:])
+    if rc199p == 0:
+        txt199p = open(s199p, encoding="utf-8").read()
+        check('d="M246 90 Q258 69 271 85"' in txt199p and
+              'd="M296 80 Q308 59 321 75"' in txt199p and
+              'd="M506 60 Q518 39 531 55"' in txt199p,
+              "karaoke 的 3 条连音线弧顶按两端更低侧再外移 16px（不再拿起音 y1-36）")
+        check("Q258 74" not in txt199p and "Q308 64" not in txt199p and
+              "Q518 44" not in txt199p,
+              "旧版固定控制点 y=起音 y-36 的路径不再出现")
 
     if failures:
         print(f"失败 {len(failures)} 项")

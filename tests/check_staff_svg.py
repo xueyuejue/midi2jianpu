@@ -76,6 +76,15 @@ v1.309.0 起增加「符尾」关系判据（#121）：SVG 一直只画符干不
 路径子段数、起点是否在符干末端、逐条间距 8px、朝符头方向排开、且始终在符干
 右侧并朝符头弯（不随符干镜像到左侧）。
 
+v1.310.0 起增加「连音线 slur」关系判据（#122）：旧版 slur 固定画在符头上方
+y-20、控制点只按起音 y1 往上 36，不看符干方向也不认 placement（7 处素材起音
+符干全朝上，弧线从符干中间穿过）；已开列表只按 voice 当键，同声部 number 不同
+的两条嵌套 slur 互相覆盖，外圈退化成 nx-24 的幽灵弧；换谱行就清空，跨行 slur
+同样只剩幽灵弧。判据镜像布局口径（谱行 → part → 小节 → 音，x 按声部已走时值
+占比）还原每段弧的起止音头，逐段核对端点外移 20px、控制点居中且再外移 16px、
+落侧为符干对侧（起音带歌词一律上方、placement 显式指定优先）；跨行续接按
+12px 离边分段，孤立 stop 不画幽灵弧。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -135,6 +144,10 @@ _ARTIC_ORNAMENT_SKIP = ("wavy-line", "accidental-mark")
 # 符尾条数（#121）：名义时值决定条数，三连音只缩时长不改条数；带 <beam> 由连梁代替。
 _FLAG_COUNT = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}
 _FLAG_STEP = 8
+# 连音线几何（#122，见 staff_svg.cpp 的 SLUR_GAP / SLUR_ARCH / SLUR_EDGE）：
+# 端点离符头 20px，控制点在两端更外一侧再外移 16px，跨行续接离小节边 12px。
+_LEFT, _LABEL, _MEAS_W = 40, 110, 210
+_SLUR_GAP, _SLUR_ARCH, _SLUR_EDGE = 20, 16, 12
 
 
 def _clef_state_by_part(xml_root):
@@ -648,6 +661,205 @@ def flag_position_errors(xml_root, svg_root):
     return errs
 
 
+def _note_voice(note):
+    v = note.findtext("voice")
+    try:
+        iv = int(v) if v else 1
+    except ValueError:
+        iv = 1
+    return iv if iv > 0 else 1
+
+
+def _measure_ticks(meas):
+    """与 staff_svg.cpp 的 measureTicks 同口径：各声部非和弦音 duration 之和取最大。"""
+    by_voice = {}
+    for note in meas.findall("note"):
+        if note.find("chord") is not None:
+            continue
+        try:
+            dur = int(note.findtext("duration", "0") or 0)
+        except ValueError:
+            dur = 0
+        v = _note_voice(note)
+        by_voice[v] = by_voice.get(v, 0) + dur
+    best = max(by_voice.values()) if by_voice else 0
+    return best if best > 0 else 1
+
+
+def _slur_events(note):
+    """该音符首个 <notations> 下的 slur 事件（文档顺序）：[(type, number, placement)]。"""
+    no = note.find("notations")
+    if no is None:
+        return []
+    ev = []
+    for sl in no.findall("slur"):
+        typ = sl.get("type") or ""
+        if not typ:
+            continue
+        try:
+            num = int(sl.get("number") or 1)
+        except ValueError:
+            num = 1
+        ev.append((typ, num, sl.get("placement") or ""))
+    return ev
+
+
+def _slur_side(note, ny, sy, placement):
+    """弧线落侧：-1 上方 / +1 下方。placement 显式指定优先；起音带 <lyric>
+    （正文或 extend 都在它下面）时下侧被歌词占住、一律上方；否则符干对侧
+    （符干朝下即 ny<=sy+20 → 上方；朝上 → 下方）。"""
+    if placement == "above":
+        return -1
+    if placement == "below":
+        return 1
+    if note.find("lyric") is not None:
+        return -1
+    return -1 if ny <= sy + 20 else 1
+
+
+def _slur_geom(x1, y1, x2, y2, side):
+    """一段弧的六个输出值 (x1, y1, qx, qy, x2, y2)：两端各离符头 20px，控制点
+    按两端外移后更外的一侧再外移 16px，横向取两端中点（起止不等高也居中）。"""
+    ay = y1 + side * _SLUR_GAP
+    by = y2 + side * _SLUR_GAP
+    qx = int((x1 + x2) / 2)
+    qy = (min(ay, by) - _SLUR_ARCH) if side < 0 else (max(ay, by) + _SLUR_ARCH)
+    return (x1, ay, qx, qy, x2, by)
+
+
+def _expected_slurs(xml_root):
+    """按渲染顺序（谱行 → part → 行内小节 → 音）还原每段弧：
+    (kind, x1, y1, x2, y2, side)，kind ∈ pair/out。
+
+    与 staff_svg.cpp 同口径：每行 4 小节；音符 x = 小节原点 x+96 + 声部已走
+    时值占 (MEAS_W-110) 的比例（和弦沿用同声部上一颗的 x）；弧线按
+    (voice, number) 配对，同一颗音先消费 stop 再登记 start；行末仍未闭合的
+    弧线画到本行右边界（离边 12px），下一行从记谱区左端（x+96-12）续上、
+    高度按相对本谱表顶线的偏移还原；无起音的孤立 stop 不画幽灵弧。
+    """
+    parts = xml_root.findall("part")
+    if not parts:
+        return []
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+    out = []
+    open_sl = [dict() for _ in parts]
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            sl = open_sl[pi]
+            for st in sl.values():
+                st["lx"] = _LEFT + _LABEL + 96 - _SLUR_EDGE
+                st["ly"] = (y_top + (st["staff"] - 1) * _STAFF_GAP + st["rel"])
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                for note in meas.findall("note"):
+                    voice = _note_voice(note)
+                    is_chord = note.find("chord") is not None
+                    try:
+                        dur = int(note.findtext("duration", "0") or 0)
+                    except ValueError:
+                        dur = 0
+                    if is_chord:
+                        nx = last_x.get(voice, x0 + 96)
+                    else:
+                        nx = x0 + 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    stel = note.find("staff")
+                    staff = int(stel.text) if stel is not None and stel.text else 1
+                    if staff < 1:
+                        staff = 1
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    if note.find("rest") is not None:
+                        ty = note.findtext("type", "quarter") or "quarter"
+                        ny = sy + {"whole": 18, "half": 16}.get(ty, 20)
+                    else:
+                        pit = note.find("pitch")
+                        step = pit.findtext("step", "C") if pit is not None else "C"
+                        try:
+                            octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
+                        except ValueError:
+                            octv = 4
+                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                        ny = sy + 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    events = _slur_events(note)
+                    for typ, num, place in events:
+                        if typ != "stop":
+                            continue
+                        st = sl.pop((voice, num), None)
+                        if st is None:
+                            continue        # 孤立 stop 不编造幽灵弧
+                        out.append(("pair", st["lx"], st["ly"], nx, ny, st["side"]))
+                    for typ, num, place in events:
+                        if typ != "start":
+                            continue
+                        sl[(voice, num)] = {
+                            "side": _slur_side(note, ny, sy, place),
+                            "staff": staff,
+                            "lx": nx, "ly": ny, "rel": ny - sy,
+                        }
+            cols_here = min(BARS_PER_SYSTEM, max(0, len(measures) - sys * BARS_PER_SYSTEM))
+            if cols_here > 0:
+                edge_x = _LEFT + _LABEL + cols_here * _MEAS_W - _SLUR_EDGE
+                for key in sorted(sl):
+                    st = sl[key]
+                    out.append(("out", st["lx"], st["ly"], edge_x, st["ly"], st["side"]))
+                    st["lx"] = edge_x
+                    st["rel"] = st["ly"] - (y_top + (st["staff"] - 1) * _STAFF_GAP)
+    return out
+
+
+def slur_position_errors(xml_root, svg_root):
+    """连音线（#122）：段数、每段端点、控制点弧顶与落侧。
+
+    A 段数与按 XML 语义推出的段数相同（嵌套 number、跨小节、跨谱行续接全算；
+      孤立 stop 不画）；
+    B 端点恰好是起/止符头坐标各外移 20px（再按落侧翻到上方或下方）；
+    C 控制点横向在两端正中、纵向在两端更外一侧再外移 16px（不再只按起音
+      高度、也不再固定画在符头上方穿过符干）；
+    D 落侧：placement 显式指定优先；起音带歌词一律上方；否则符干对侧。
+    """
+    expected = _expected_slurs(xml_root)
+    actual = []
+    bad_paths = []
+    for el in svg_root.iter():
+        if el.get("class") != "slur":
+            continue
+        d = (el.get("d") or "").strip()
+        m = re.fullmatch(r"M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)", d)
+        if m is None:
+            bad_paths.append(d)
+        else:
+            actual.append(tuple(int(v) for v in m.groups()))
+    if not expected and not actual and not bad_paths:
+        return []       # 合成 SVG 无连音线：本判据只管有连音线的产物
+    if len(expected) != len(actual) + len(bad_paths):
+        return [("连音线段数", len(expected), len(actual) + len(bad_paths))]
+    if bad_paths:
+        return [("连音线路径格式 M x y Q qx qy x2 y2", "六整数",
+                 bad_paths[0][:40])]
+    errs = []
+    for i, ((kind, x1, y1, x2, y2, side), got) in enumerate(zip(expected, actual)):
+        want = _slur_geom(x1, y1, x2, y2, side)
+        if got != want:
+            errs.append(("连音线第 %d 段（%s，%s）" % (
+                i + 1, kind, "上方" if side < 0 else "下方"), want, got))
+    return errs
+
+
 def stem_direction_errors(xml_root, svg_root):
     """返回 [(说明, 期望, 实际)]：单谱表素材里符干方向与音高位置是否矛盾。
 
@@ -965,6 +1177,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(dot_position_errors(xml_root, svg_root))
     errs.extend(artic_position_errors(xml_root, svg_root))
     errs.extend(flag_position_errors(xml_root, svg_root))
+    errs.extend(slur_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -1422,6 +1635,128 @@ def self_test():
         'd="M252 104q12 -5 7 -13"/>', cy=70, stem=("252", "70", "104"))
     check(flag_position_errors(flag_xml("eighth"), down_svg) == [],
           "符干朝下时符尾挂在下方末端、朝右上弯也算对")
+    # 连音线（#122）。合成素材按布局口径手算坐标：一行 4 小节、谱表顶线
+    # y_top=60（_STAFF_TOP 40 + 20），高音谱表底线 E4=sy+40，每音级 5px；
+    # C4=110、D4=105、E4=100、F4=95、C5=75、D5=70。一小节两颗四分音（各 480、
+    # total 960、可用 100px）→ x=246、296；四颗 → x=246、271、296、321。
+    def slur_xml(body, parts_body=None):
+        return ET.fromstring(
+            '<score-partwise><part id="P1">%s</part></score-partwise>'
+            % (body if parts_body is None else parts_body))
+
+    def slur_meas(inner, num="1"):
+        return ('<measure number="%s"><attributes><staves>1</staves>'
+                '<clef><sign>G</sign><line>2</line></clef></attributes>%s'
+                '</measure>' % (num, inner))
+
+    def slur_note(step, octv, dur, slur="", lyric="", typ="quarter"):
+        sl = "<notations>%s</notations>" % slur if slur else ""
+        return ("<note><pitch><step>%s</step><octave>%s</octave></pitch>"
+                "<duration>%s</duration><voice>1</voice><type>%s</type>%s%s"
+                "</note>" % (step, octv, dur, typ, lyric, sl))
+
+    def slur_svg(paths):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+            % "".join('<path class="slur" d="%s"/>' % d for d in paths))
+
+    lyr_a = "<lyric><syllabic>begin</syllabic><text>a</text></lyric>"
+    lyr_x = "<lyric><extend/></lyric>"
+    c4_lyr = slur_xml(slur_meas(
+        slur_note("C", 4, 480, '<slur type="start" number="1"/>', lyr_a) +
+        slur_note("D", 4, 480, '<slur type="stop" number="1"/>', lyr_x)))
+    good_up = "M246 90 Q271 69 296 85"
+    check(slur_position_errors(c4_lyr, slur_svg([good_up])) == [],
+          "带歌词起音的连音线一律在符头上方 20px、弧顶再外移 16px 且居中")
+    old_fix = "M246 90 Q271 74 296 85"
+    e = slur_position_errors(c4_lyr, slur_svg([old_fix]))
+    check(len(e) == 1 and "第 1 段" in e[0][0] and "上方" in e[0][0],
+          "旧版固定控制点 y=起音 y-36（不随止音高度、弧顶偏高）被点名")
+    check(len(slur_position_errors(c4_lyr, slur_svg([]))) == 1,
+          "整条连音线漏画（段数 1/0）被点名")
+    old_above_cross = "M246 90 Q271 74 296 85"
+    two_lyr = slur_xml(slur_meas(
+        slur_note("C", 4, 480, '<slur type="start" number="1"/>', lyr_a) +
+        slur_note("D", 4, 480, '<slur type="stop" number="1"/>')))
+    two_good = slur_svg(["M246 90 Q271 69 296 85"])
+    check(slur_position_errors(two_lyr, two_good) == [],
+          "歌词起音在上方且弧顶落在两端更低一侧（止音 D4 更高→控制点按 D4）")
+    check(len(slur_position_errors(two_lyr, slur_svg([old_above_cross]))) == 1,
+          "旧版两音弧仍用起音高度定弧顶、压到符干被点名")
+    c4_nolyr = slur_xml(slur_meas(
+        slur_note("C", 4, 480, '<slur type="start" number="1"/>') +
+        slur_note("D", 4, 480, '<slur type="stop" number="1"/>')))
+    below_good = "M246 130 Q271 146 296 125"
+    check(slur_position_errors(c4_nolyr, slur_svg([below_good])) == [],
+          "无歌词、符干朝上（C4=110>80）→ 连音线落在符头下方，弧顶再往下 16px")
+    e = slur_position_errors(c4_nolyr, slur_svg([good_up]))
+    check(len(e) == 1 and "下方" in e[0][0],
+          "符干朝上却把弧线画在上方（压住符干）被点名")
+    c5_nolyr = slur_xml(slur_meas(
+        slur_note("C", 5, 480, '<slur type="start" number="1"/>') +
+        slur_note("D", 5, 480, '<slur type="stop" number="1"/>')))
+    check(slur_position_errors(c5_nolyr, slur_svg(["M246 55 Q271 34 296 50"])) == [],
+          "符干朝下（C5=75<=80）无歌词 → 连音线在上方")
+    below_force = slur_xml(slur_meas(
+        slur_note("C", 4, 480, '<slur type="start" number="1" placement="below"/>', lyr_a) +
+        slur_note("D", 4, 480, '<slur type="stop" number="1"/>', lyr_x)))
+    check(slur_position_errors(below_force, slur_svg([below_good])) == [],
+          "placement=below 压过「带歌词一律上方」，弧线落在下方")
+    above_force = slur_xml(slur_meas(
+        slur_note("C", 4, 480, '<slur type="start" number="1" placement="above"/>') +
+        slur_note("D", 4, 480, '<slur type="stop" number="1"/>')))
+    check(slur_position_errors(above_force, slur_svg([good_up])) == [],
+          "placement=above 压过符干对侧，符干朝上也画在上方")
+    nest_xml = slur_xml(slur_meas(
+        slur_note("C", 4, 480, '<slur type="start" number="1"/>') +
+        slur_note("D", 4, 480, '<slur type="start" number="2"/>') +
+        slur_note("E", 4, 480, '<slur type="stop" number="2"/>') +
+        slur_note("F", 4, 480, '<slur type="stop" number="1"/>')))
+    nest_good = ["M271 125 Q283 141 296 120", "M246 130 Q283 146 321 115"]
+    check(slur_position_errors(nest_xml, slur_svg(nest_good)) == [],
+          "同声部两条嵌套连音线（number 1/2）按号配对、内圈先合拢")
+    e = slur_position_errors(nest_xml, slur_svg([nest_good[0]]))
+    check(len(e) == 1 and "段数" in e[0][0],
+          "只按 voice 当键让外圈（number 1）被覆盖丢段，被段数点名")
+    e = slur_position_errors(nest_xml, slur_svg([nest_good[1], nest_good[0]]))
+    check(len(e) == 2,
+          "嵌套两段输出顺序颠倒（外圈先于内圈）被逐段点名")
+    orphan = slur_xml(slur_meas(
+        slur_note("D", 4, 480, '<slur type="stop" number="1"/>')))
+    check(slur_position_errors(orphan, slur_svg([])) == [],
+          "孤立 stop（无起音）按规范不画幽灵弧")
+    e = slur_position_errors(orphan, slur_svg(["M222 85 Q234 69 246 85"]))
+    check(len(e) == 1 and "段数" in e[0][0],
+          "旧版对孤立 stop 编造的 nx-24 短弧被段数点名")
+    cross_meas = slur_xml(slur_meas(
+        slur_note("C", 4, 480, '<slur type="start" number="1"/>'), "1") +
+        slur_meas(slur_note("D", 4, 480, '<slur type="stop" number="1"/>'), "2"))
+    check(slur_position_errors(cross_meas, slur_svg(["M246 130 Q351 146 456 125"])) == [],
+          "跨小节连音线按第二小节符头 x=456 收尾、弧顶仍在正中")
+    five = "".join(slur_meas(slur_note("C", 4, 1920, typ="whole"), str(i)) for i in range(1, 4))
+    five += slur_meas(slur_note("C", 4, 480, '<slur type="start" number="1"/>'), "4")
+    five2 = slur_meas(slur_note("D", 4, 480, '<slur type="stop" number="1"/>'), "5")
+    cross_sys = slur_xml(five + five2)
+    xs_good = ["M876 130 Q927 146 978 130", "M234 320 Q240 336 246 315"]
+    check(slur_position_errors(cross_sys, slur_svg(xs_good)) == [],
+          "跨谱行连音线：行末画到右边界 12px 内、下一行从记谱区左端续上按谱表相对高度还原")
+    e = slur_position_errors(cross_sys, slur_svg(["M222 275 Q234 259 246 275"]))
+    check(len(e) == 1 and "段数" in e[0][0],
+          "旧版换行清空列表只画 nx-24 幽灵弧（段数 2/1）被点名")
+    nine = "".join(slur_meas(slur_note("C", 4, 1920, typ="whole"), str(i)) for i in range(1, 4))
+    nine += slur_meas(slur_note("C", 4, 480, '<slur type="start" number="1"/>'), "4")
+    nine += "".join(slur_meas(slur_note("C", 4, 1920, typ="whole"), str(i))
+                    for i in range(5, 9))
+    nine += slur_meas(slur_note("D", 4, 480, '<slur type="stop" number="1"/>'), "9")
+    three_sys = slur_xml(nine)
+    ts_good = ["M876 130 Q927 146 978 130",
+               "M234 320 Q606 336 978 320",
+               "M234 510 Q240 526 246 505"]
+    check(slur_position_errors(three_sys, slur_svg(ts_good)) == [],
+          "跨三行连音线：中间行整段续接（左端到右边界）、末行落到止音符头")
+    e = slur_position_errors(three_sys, slur_svg([ts_good[0], ts_good[2]]))
+    check(len(e) == 1 and "段数" in e[0][0],
+          "跨三行少画中间续接段（段数 3/2）被点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 5,
           "判据表本身非空且覆盖五类符号")
     print("自测 %d 项，失败 %d 项" % (total, failed))
