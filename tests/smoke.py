@@ -26,6 +26,7 @@ from check_staff_svg import stem_direction_errors  # v1.301 符干方向关系�
 from check_staff_svg import notehead_position_errors  # v1.302 符头落位判据
 from check_staff_svg import rest_position_errors  # v1.303 休止符落位判据
 from check_staff_svg import keysig_position_errors  # v1.305 调号落位判据
+from check_staff_svg import ledger_position_errors  # v1.306 加线判据
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -8515,6 +8516,27 @@ def main():
         check(580 in ky199k and 592 not in ky199k,
               "低音谱表升号按低音线间落位（580，不照搬高音 592）",
               str(ky199k))
+
+    # v1.306.0：加线只画到符头压住的加线为止。高音谱表的 G5（顶线上方第一间）
+    # 与 D4（底线下第一间）不压线，旧版用 y-5 / y+5 的余量各多补一条假加线。
+    # absurd_meter.mid 第一小节 C5/C4/D4/E4/F4 里 C4 真的压线（y=110），D4 不该补。
+    mid199l = os.path.join(FIXTURES, "absurd_meter.mid")
+    x199l = os.path.join(tmp, "ledger_a.xml")
+    s199l = os.path.join(tmp, "ledger_a.svg")
+    rc199l, _, se199l = run(exe, mid199l, "--musicxml", x199l, "--svg", s199l)
+    check(rc199l == 0, "加线素材 SVG 导出成功", se199l[-200:])
+    if rc199l == 0:
+        rx199l = ET.fromstring(open(x199l, encoding="utf-8").read())
+        rs199l = ET.fromstring(open(s199l, encoding="utf-8").read())
+        ll199l = [e for e in rs199l.iter() if e.get("class") == "ledger"]
+        check(len(ll199l) > 0, "素材确实画出加线（不做零样本空转）",
+              "%d 条" % len(ll199l))
+        lp199l = ledger_position_errors(rx199l, rs199l)
+        check(not lp199l, "加线只画到符头所在加线为止（%d 处异常）" % len(lp199l),
+              str(lp199l[:2]))
+        ly199l = [int(float(e.get("y1"))) for e in ll199l]
+        check(ly199l == [110],
+              "D4 不再多画假加线（全曲只留 C4 的 1 条 y=110）", str(ly199l))
 
     if failures:
         print(f"失败 {len(failures)} 项")

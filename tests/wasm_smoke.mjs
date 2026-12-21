@@ -7006,6 +7006,22 @@ check(!t142.includes('3(7 )'),
       '调号按高音/低音谱表线间落位（非螺旋乱排）',
       `keys=${ky.join(',')}`);
   }
+  // v1.306.0：加线只画到符头压住的加线为止。absurd_meter.mid 第一小节
+  // C5/C4/D4/E4/F4 里 D4 悬在底线下第一间，旧版用 y+5 余量多画一条 y=110
+  // 的假加线（C4 自身的 y=110 是真的），全曲加线从 2 条回到 1 条。
+  const ledgerPath = path.join(FIXTURES, 'absurd_meter.mid');
+  if (existsSync(ledgerPath)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(ledgerPath)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgL = g.call('midi2jianpu_staff_svg', -1, 1);
+    const ly = [...svgL.matchAll(/<line class="ledger"[^>]*y1="(-?\d+)"/g)]
+      .map(m => +m[1]);
+    check(ly.length === 1 && ly[0] === 110,
+      '加线只画到符头压住的加线（D4 不再多画假加线，仅 C4 一条 y=110）',
+      `ledgerY=${ly.join(',')}`);
+  }
 }
 
 if (failures.length) {

@@ -46,6 +46,12 @@ v1.305.0 起增加「调号落位」关系判据（#117）：drawKey 早先按 i
 (part, measure, sys, staff, clef, fifths) 还原每个升降号应落的线/间，
 逐颗核对符号与绝对 y 坐标。
 
+v1.306.0 起增加「加线」关系判据（#118）：符头悬在谱表外第一间（高音谱表
+G5=sy-5、D4=sy+45）并不压任何加线，不该补线；v1.305 的循环把「盖住符头」
+写成 y-5 / y+5 的余量，118 份素材共多画 374 条假加线（漏画 0 条）。期望值
+按每颗符头的 (staff, clef, pitch) 推出的 sy/cy 逐条生成，SVG 侧按 notehead
+文档顺序归属 ledger，逐颗对账。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -444,6 +450,76 @@ def keysig_position_errors(xml_root, svg_root):
     return errs
 
 
+def ledger_position_errors(xml_root, svg_root):
+    """返回 [(说明, 期望加线 ys, 实际加线 ys)]：加线是否只画到符头压住为止。
+
+    音符悬在谱表外第一间（高音谱表 G5=sy-5、D4=sy+45）不压任何加线，不需要
+    补线；只有符头压到加线或更远，才把范围内每条加线都画出来。v1.305 的
+    循环用 y-5 / y+5 的余量当「盖住符头」，118 份素材共多画 374 条假加线
+    （#118）。期望值从 XML 的 (part, measure, sys, staff, clef, pitch) 还原
+    sy 与 cy 后逐条推导；SVG 侧按 notehead 文档顺序归属 ledger，逐颗对账。
+    """
+    parts = xml_root.findall("part")
+    if not parts:
+        return []
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    max_bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+
+    expected = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            measures = part.findall("measure")
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                staves, clef1 = state[pi][mi]
+                for note in measures[mi].findall("note"):
+                    if note.find("rest") is not None:
+                        continue
+                    pit = note.find("pitch")
+                    if pit is None:
+                        continue
+                    step = pit.findtext("step", "C")
+                    octave = int(pit.findtext("octave", "4"))
+                    stel = note.find("staff")
+                    staff = int(stel.text) if stel is not None and stel.text else 1
+                    dia = octave * 7 + _STEP_INDEX.get(step, 0)
+                    bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    cy = sy + 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    ys = []
+                    ly = sy - _LINE_STEP
+                    while ly >= cy:
+                        ys.append(ly)
+                        ly -= _LINE_STEP
+                    ly = sy + 50
+                    while ly <= cy:
+                        ys.append(ly)
+                        ly += _LINE_STEP
+                    expected.append(ys)
+
+    got = []
+    for el in svg_root.iter():
+        cls = el.get("class")
+        if cls == "notehead" and el.get("cy") is not None:
+            got.append([])
+        elif cls == "ledger" and got:
+            got[-1].append(int(float(el.get("y1"))))
+    if not got:
+        return []       # 合成 SVG 无带 cy 的符头：本判据只管真实产物的加线
+    if len(expected) != len(got):
+        return [("加线/符头配对数", len(expected), len(got))]
+    errs = []
+    for i, (want, have) in enumerate(zip(expected, got)):
+        if sorted(want) != sorted(have):
+            errs.append(("第 %d 颗符头加线" % (i + 1), want, have))
+    return errs
+
+
 def compare_counts(xml_root, svg_root):
     """返回 [(项目, XML 数, SVG 数)]，只列不一致的。"""
     errs = []
@@ -466,6 +542,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(notehead_position_errors(xml_root, svg_root))
     errs.extend(rest_position_errors(xml_root, svg_root))
     errs.extend(keysig_position_errors(xml_root, svg_root))
+    errs.extend(ledger_position_errors(xml_root, svg_root))
     return errs
 
 
@@ -640,6 +717,36 @@ def self_test():
         '</measure></part></score-partwise>')
     check(keysig_position_errors(grand_key, key_svg([(65, "#"), (139, "#")])) == [],
           "大谱表两行调号各按本行谱号落位（treble 65 / bass 139）")
+    # 加线关系判据（#118）：单 part 单小节 sy=60，treble 底线 E4=100。
+    # G5 悬在顶线上方第一间（cy=55）不压线 → 0 条；D4 悬在底线下第一间
+    # （cy=105）同样 0 条；A5（cy=50）压上线一条 y=50；C4（cy=110）压线
+    # 一条 y=110；C6（cy=40）要两条 y=50/40。
+    def ledger_svg(cy, ys):
+        body = '<ellipse class="notehead" cx="246" cy="%d"/>' % cy
+        for y in ys:
+            body += '<line class="ledger" x1="236" y1="%d" x2="256" y2="%d"/>' % (y, y)
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>' % body)
+
+    def one_pitch(step, octave):
+        return ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1">'
+            '<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+            '<type>quarter</type></note></measure></part></score-partwise>'
+            % (step, octave))
+
+    check(ledger_position_errors(one_pitch("G", 5), ledger_svg(55, [])) == [],
+          "G5 悬在顶线上方第一间，不画加线算对")
+    check(len(ledger_position_errors(one_pitch("G", 5), ledger_svg(55, [50]))) == 1,
+          "G5 多画一条顶线外假加线（旧版 y-5 余量）被点名")
+    check(ledger_position_errors(one_pitch("D", 4), ledger_svg(105, [])) == [],
+          "D4 悬在底线下第一间，不画加线算对")
+    check(len(ledger_position_errors(one_pitch("D", 4), ledger_svg(105, [110]))) == 1,
+          "D4 多画一条底线外假加线（旧版 y+5 余量）被点名")
+    check(ledger_position_errors(one_pitch("A", 5), ledger_svg(50, [50])) == [],
+          "压在加线上的 A5 保留一条加线（y=50）算对")
+    check(ledger_position_errors(one_pitch("C", 6), ledger_svg(40, [50, 40])) == [],
+          "C6 两条加线（y=50/40）都画对")
     two = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>2</staves></attributes></measure>'
@@ -712,7 +819,7 @@ def main():
                 bad.append((name, "严格解析", str(e)))
                 continue
             for item in compare_counts(xr, sr):
-                bad.append((name, item[0], "%d/%d" % (item[1], item[2])))
+                bad.append((name, item[0], "%s/%s" % (item[1], item[2])))
             if "<script" in svg_text or 'xmlns="http://www.w3.org/2000/svg"' not in svg_text:
                 bad.append((name, "SVG 自包含", "含脚本或缺命名空间"))
             rc2, xml_plain, svg_again = run(exe, mid,

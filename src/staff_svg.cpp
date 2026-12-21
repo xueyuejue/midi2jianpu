@@ -467,12 +467,14 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     o << "<ellipse class=\"notehead\" cx=\"" << x << "\" cy=\"" << y
       << "\" rx=\"6\" ry=\"4\" transform=\"rotate(-20 " << x << " " << y
       << ")\" fill=\"" << (hollow ? "none" : "currentColor") << "\"/>\n";
-    // 加线：谱表上下每 10px 一条，直到盖住符头。
-    if (y < staffY - 4)
-        for (int ly = staffY - LINE_STEP; ly >= y - 5; ly -= LINE_STEP)
+    // 加线：只画到符头压在的那条加线为止。符头悬在谱表外第一间（如高音谱表
+    // G5=sy-5、D4=sy+45）不压任何线，不该补加线；旧版循环写成 ly >= y-5 /
+    // ly <= y+5 的余量，把这类符头也补出一条假加线（118 份素材 374 条，#118）。
+    if (y <= staffY - LINE_STEP)
+        for (int ly = staffY - LINE_STEP; ly >= y; ly -= LINE_STEP)
             line(o, "ledger", x - 10, ly, x + 10, ly);
-    if (y > staffY + 44)
-        for (int ly = staffY + 50; ly <= y + 5; ly += LINE_STEP)
+    if (y >= staffY + 50)
+        for (int ly = staffY + 50; ly <= y; ly += LINE_STEP)
             line(o, "ledger", x - 10, ly, x + 10, ly);
     if (n.type != "whole") {
         // 符干朝下贴符头右侧，朝上贴左侧——与符头方向一致是五线谱基本要求。

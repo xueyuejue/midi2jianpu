@@ -16757,6 +16757,39 @@ int main() {
         check(keyYs(renderStaffSvg(keyGrandXml)) == std::vector<int>({65, 139}),
               "大谱表两行调号各按本行谱号落位（y=65/139）");
 
+        // v1.306.0：加线只画到符头压住的那条线，不再为谱表外第一间的音符
+        // 多补一条。旧版循环用 y-5 / y+5 的余量，G5（sy-5）与 D4（sy+45）
+        // 这类不压线的音也被补出假加线；A5/C4 的合法加线必须保留。
+        auto ledgerYs = [](const std::string& s) {
+            std::vector<int> ys;
+            size_t p = 0;
+            while ((p = s.find("<line class=\"ledger\"", p)) != std::string::npos) {
+                size_t y = s.find("y1=\"", p);
+                if (y == std::string::npos) break;
+                ys.push_back(std::atoi(s.c_str() + y + 4));
+                p = y;
+            }
+            return ys;
+        };
+        auto onePitchXml = [](const char* step, int oct) {
+            return std::string(
+                "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<note><pitch><step>") + step + "</step><octave>" +
+                std::to_string(oct) + "</octave></pitch>"
+                "<duration>480</duration><type>quarter</type></note>"
+                "</measure></part></score-partwise>";
+        };
+        check(ledgerYs(renderStaffSvg(onePitchXml("G", 5))).empty(),
+              "高音谱表 G5 悬在顶线上方第一间，不画加线");
+        check(ledgerYs(renderStaffSvg(onePitchXml("D", 4))).empty(),
+              "高音谱表 D4 悬在底线下第一间，不画加线");
+        check(ledgerYs(renderStaffSvg(onePitchXml("A", 5))) == std::vector<int>({50}),
+              "压在加线上的 A5 保留一条加线（y=50）");
+        check(ledgerYs(renderStaffSvg(onePitchXml("C", 4))) == std::vector<int>({110}),
+              "C4 下加一线保留（y=110）");
+        check(ledgerYs(renderStaffSvg(onePitchXml("C", 6))) == std::vector<int>({50, 40}),
+              "C6 两条加线都画全（y=50/40）");
+
         check(renderStaffSvg("<score-partwise>broken") .empty(),
               "未闭合的 XML 不交出半张谱");
     }
