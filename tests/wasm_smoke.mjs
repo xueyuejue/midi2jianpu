@@ -7217,6 +7217,53 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.313.0：歌词 / 和弦名 / 方向记号的落位与避让（#125）----
+// 旧版注记按固定格位排（方向 x=212+i*34、和弦 x=212+i*40）、offset 读了就丢，
+// 楔形一律 18px 水平短线；新版按 tick 落位、分行避让，歌词按符头挂靠。
+{
+  const midTempo = path.join(FIXTURES, 'midtempo.mid');
+  if (existsSync(midTempo)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(midTempo)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgM = g.call('midi2jianpu_staff_svg', -1, 1);
+    check(svgM.includes('<text class="direction" x="284" y="38" font-size="11" data-kind="tempo" data-tick="480" data-offset="480" data-row="0" data-staff="1">♩=90</text>')
+          && svgM.includes('<text class="direction" x="321" y="38" font-size="11" data-kind="tempo" data-tick="1440" data-offset="1440" data-row="0" data-staff="1">♩=60</text>')
+          && !svgM.includes('x="212" y="40"'),
+      'WASM SVG 小节中途变速按 offset 落位并依次避让（x=284/321，不再固定 x=212）',
+      (svgM.match(/class="direction"[^>]*>[^<]*/g) || []).slice(0, 4).join(' | '));
+  }
+  const trio = path.join(FIXTURES, 'voice_trio.mid');
+  if (existsSync(trio)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(trio)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgT = g.call('midi2jianpu_staff_svg', -1, 1);
+    const wedges = [...svgT.matchAll(/<path class="wedge"[^>]*\/>/g)].map(m => m[0]);
+    check(wedges.length === 3
+          && wedges[0].includes('data-wedge="crescendo" data-tick="0" data-offset="0" data-row="0" data-staff="1" fill="none" d="M332 34 L350 29 M332 34 L350 39"')
+          && wedges[1].includes('data-wedge="diminuendo" data-tick="0" data-offset="0" data-row="1" data-staff="1" fill="none" d="M263 15 L281 20 M263 25 L281 20"')
+          && !svgT.includes('>stop</text>'),
+      'WASM SVG 楔形按起音画两段斜线（渐强左窄右宽、渐弱左宽右窄），stop 不落笔',
+      wedges.slice(0, 2).join(' | '));
+  }
+  const karaoke = path.join(FIXTURES, 'karaoke.mid');
+  if (existsSync(karaoke)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(karaoke)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgK = g.call('midi2jianpu_staff_svg', -1, 1);
+    check(svgK.includes('<text class="lyric" x="240" y="122" font-size="13" data-verse="1" data-row="0">你</text>')
+          && svgK.includes('<text class="lyric" x="267" y="122" font-size="13" data-verse="1" data-row="0">—</text>')
+          && (svgK.match(/class="lyric"/g) || []).length === 8,
+      'WASM SVG 歌词挂在符头正下方（x-6）、延音补位「—」x-4，8 条歌词一条不少',
+      (svgK.match(/class="lyric"[^>]*>[^<]*/g) || []).slice(0, 4).join(' | '));
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

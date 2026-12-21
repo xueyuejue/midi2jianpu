@@ -8805,6 +8805,85 @@ def main():
               'data-level="1" data-role="run" x1="240" y1="76" x2="258" y2="71"' in t199d,
               "html_dots 和弦成员重复写的 9 个 <beam> 合并成 3 条梁，不再叠画")
 
+
+    # v1.313.0：歌词 / 和弦名 / 方向记号的落位与避让（#125）夹具抽查。
+    mid199q = os.path.join(FIXTURES, "lyric_track.mid")
+    x199q = os.path.join(tmp, "ann_lyric.xml")
+    s199q = os.path.join(tmp, "ann_lyric.svg")
+    rc199q, _, se199q = run(exe, mid199q, "--musicxml", x199q, "--svg", s199q)
+    check(rc199q == 0, "和弦转位素材 SVG 导出成功", se199q[-200:])
+    if rc199q == 0:
+        t199q = open(s199q, encoding="utf-8").read()
+        check('<text class="harmony" x="456" y="38" font-size="11" data-kind="harmony" '
+              'data-tick="0" data-offset="0" data-row="0" data-staff="1">Em7/G</text>' in t199q and
+              '<text class="harmony" x="506" y="38" font-size="11" data-kind="harmony" '
+              'data-tick="960" data-offset="960" data-row="0" data-staff="1">Am</text>' in t199q,
+              "lyric_track 第 2 小节 Am（offset 960）落在 tick 960 的 x=506，不再吸在小节头 x=462")
+    mid199m = os.path.join(FIXTURES, "midtempo.mid")
+    x199m = os.path.join(tmp, "ann_mid.xml")
+    s199m = os.path.join(tmp, "ann_mid.svg")
+    rc199m, _, se199m = run(exe, mid199m, "--musicxml", x199m, "--svg", s199m)
+    check(rc199m == 0, "小节中途变速素材 SVG 导出成功", se199m[-200:])
+    if rc199m == 0:
+        t199m = open(s199m, encoding="utf-8").read()
+        check('<text class="direction" x="246" y="38" font-size="11" data-kind="tempo" '
+              'data-tick="0" data-offset="0" data-row="0" data-staff="1">♩=120</text>' in t199m and
+              '<text class="direction" x="284" y="38" font-size="11" data-kind="tempo" '
+              'data-tick="480" data-offset="480" data-row="0" data-staff="1">♩=90</text>' in t199m and
+              '<text class="direction" x="321" y="38" font-size="11" data-kind="tempo" '
+              'data-tick="1440" data-offset="1440" data-row="0" data-staff="1">♩=60</text>' in t199m,
+              "midtempo 同小节三次变速按 offset 落 x=246/284/321 并依次避让（不再都挤在 212/246/280）")
+    mid199v = os.path.join(FIXTURES, "voice_trio.mid")
+    x199v = os.path.join(tmp, "ann_trio.xml")
+    s199v = os.path.join(tmp, "ann_trio.svg")
+    rc199v, _, se199v = run(exe, mid199v, "--musicxml", x199v, "--svg", s199v)
+    check(rc199v == 0, "同轨三声部素材 SVG 导出成功", se199v[-200:])
+    if rc199v == 0:
+        t199v = open(s199v, encoding="utf-8").read()
+        check(t199v.count('class="wedge"') == 3 and
+              '<path class="wedge" data-kind="wedge" data-wedge="crescendo" data-tick="0" '
+              'data-offset="0" data-row="0" data-staff="1" fill="none" '
+              'd="M332 34 L350 29 M332 34 L350 39"/>' in t199v and
+              '<path class="wedge" data-kind="wedge" data-wedge="diminuendo" data-tick="0" '
+              'data-offset="0" data-row="1" data-staff="1" fill="none" '
+              'd="M263 15 L281 20 M263 25 L281 20"/>' in t199v and
+              '>stop</text>' not in t199v,
+              "voice_trio 第 1 小节 11 条注记排成两行：3 个楔形按起音画「<」/「>」两段斜线、stop 不落笔")
+    mid199p = os.path.join(FIXTURES, "pentatonic.mid")
+    x199p = os.path.join(tmp, "ann_penta.xml")
+    s199p = os.path.join(tmp, "ann_penta.svg")
+    rc199p, _, se199p = run(exe, mid199p, "--musicxml", x199p, "--svg", s199p)
+    check(rc199p == 0, "五声素材 SVG 导出成功", se199p[-200:])
+    if rc199p == 0:
+        t199p = open(s199p, encoding="utf-8").read()
+        check('<text class="direction" x="246" y="10" font-size="11" data-kind="words" '
+              'data-tick="0" data-offset="0" data-row="2" data-staff="1">G 徵调式（宫音 C）</text>' in t199p and
+              t199p.count('class="lyric"') == 32 and
+              '<text class="lyric" x="240" y="122" font-size="13" data-verse="1" data-row="0">春</text>' in t199p,
+              "pentatonic 第 1 小节 4 条注记排成三行（宫音词在 row2 y=10），32 条歌词挂在对应符头正下方")
+    mid199s = os.path.join(FIXTURES, "staff_switch.mid")
+    x199s = os.path.join(tmp, "ann_staff.xml")
+    s199s = os.path.join(tmp, "ann_staff.svg")
+    rc199s, _, se199s = run(exe, mid199s, "--musicxml", x199s, "--svg", s199s)
+    check(rc199s == 0, "大谱表换谱表素材 SVG 导出成功", se199s[-200:])
+    if rc199s == 0:
+        t199s = open(s199s, encoding="utf-8").read()
+        check('<text class="direction" x="456" y="38" font-size="11" data-kind="dynamics" '
+              'data-tick="0" data-offset="0" data-row="0" data-staff="2">ff</text>' in t199s and
+              '<text class="direction" x="926" y="38" font-size="11" data-kind="dynamics" '
+              'data-tick="960" data-offset="960" data-row="0" data-staff="2">ff</text>' in t199s,
+              "staff_switch 第二谱表方向记号保留 data-staff=2，带 offset 的力度落在 x=926")
+    mid199k = os.path.join(FIXTURES, "karaoke.mid")
+    x199k = os.path.join(tmp, "ann_kara.xml")
+    s199k = os.path.join(tmp, "ann_kara.svg")
+    rc199k, _, se199k = run(exe, mid199k, "--musicxml", x199k, "--svg", s199k)
+    check(rc199k == 0, "卡拉 OK 歌词素材 SVG 导出成功", se199k[-200:])
+    if rc199k == 0:
+        t199k = open(s199k, encoding="utf-8").read()
+        check('<text class="lyric" x="267" y="122" font-size="13" data-verse="1" data-row="0">—</text>' in t199k and
+              t199k.count('class="lyric"') == 8,
+              "karaoke 延音补位「—」偏左 4px（x=267）挂在对应符头下，8 条歌词一条不少")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

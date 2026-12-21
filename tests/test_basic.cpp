@@ -17172,6 +17172,110 @@ int main() {
                              "x2=\"273\" y2=\"56\" stroke-width=\"1\"/>") !=
                   std::string::npos,
               "组内 G4 更高时整条梁外移到 y=56 让开它，不从符干中间穿过");
+        // v1.313.0：歌词 / 和弦名 / 方向记号的落位与避让（#125）。
+        // 坐标口径同 v1.310~312 用例：y_top=60、小节 x0=150、4/4 四颗四分音
+        // 的锚点 x=246/271/296/346；注记第 0 行基线 y=38、多一行上移 14px。
+        auto q4 = [](const char* step, const std::string& extra = "") {
+            return std::string("<note><pitch><step>") + step +
+                   "</step><octave>4</octave></pitch><duration>480</duration>"
+                   "<voice>1</voice><type>quarter</type>" + extra + "</note>";
+        };
+        const std::string hAnn = renderStaffSvg(
+            slHead +
+            "<harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>" +
+            q4("C") +
+            "<harmony><root><root-step>G</root-step></root><kind>major</kind></harmony>" +
+            q4("D") +
+            "<harmony><root><root-step>A</root-step></root><kind>minor</kind>"
+            "<offset>960</offset></harmony>" +
+            q4("E") + q4("F") + slTail);
+        check(countOf(hAnn, "class=\"harmony\"") == 3 &&
+              hAnn.find("<text class=\"harmony\" x=\"246\" y=\"38\" font-size=\"11\" "
+                        "data-kind=\"harmony\" data-tick=\"0\" data-offset=\"0\" "
+                        "data-row=\"0\" data-staff=\"1\">C major</text>") !=
+                  std::string::npos &&
+              hAnn.find("x=\"298\" y=\"38\"") != std::string::npos &&
+              hAnn.find("<text class=\"harmony\" x=\"346\" y=\"24\" font-size=\"11\" "
+                        "data-kind=\"harmony\" data-tick=\"1920\" data-offset=\"960\" "
+                        "data-row=\"1\" data-staff=\"1\">A minor</text>") !=
+                  std::string::npos,
+              "和弦名按 tick 落 x：锚点冲突右移 3px、<offset> 计入 tick、行尾换行到第 1 行");
+        const std::string dAnn = renderStaffSvg(
+            slHead +
+            "<direction placement=\"above\"><direction-type><metronome>"
+            "<beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome>"
+            "</direction-type></direction>"
+            "<direction placement=\"above\"><direction-type>"
+            "<wedge type=\"crescendo\" number=\"1\"/></direction-type></direction>"
+            "<direction placement=\"above\"><direction-type>"
+            "<wedge type=\"stop\" number=\"1\"/></direction-type></direction>" +
+            q4("C") +
+            "<direction placement=\"above\"><direction-type><dynamics><p/></dynamics>"
+            "</direction-type><offset>480</offset></direction>" +
+            q4("D") +
+            "<direction placement=\"above\"><direction-type><words>Outro</words>"
+            "</direction-type></direction>" +
+            q4("E") + q4("F") + slTail);
+        check(countOf(dAnn, "class=\"wedge\"") == 1 &&
+              dAnn.find("<path class=\"wedge\" data-kind=\"wedge\" "
+                        "data-wedge=\"crescendo\" data-tick=\"0\" data-offset=\"0\" "
+                        "data-row=\"0\" data-staff=\"1\" fill=\"none\" "
+                        "d=\"M284 34 L302 29 M284 34 L302 39\"/>") !=
+                  std::string::npos,
+              "楔形记号按起音落「<」两段斜线，stop 只收束不落笔（旧版 24 条水平短线）");
+        check(dAnn.find("<text class=\"direction\" x=\"305\" y=\"38\" font-size=\"11\" "
+                        "data-kind=\"dynamics\" data-tick=\"960\" data-offset=\"480\" "
+                        "data-row=\"0\" data-staff=\"1\">p</text>") != std::string::npos &&
+              dAnn.find("<text class=\"direction\" x=\"315\" y=\"38\" font-size=\"11\" "
+                        "data-kind=\"words\" data-tick=\"960\" data-offset=\"0\" "
+                        "data-row=\"0\" data-staff=\"1\">Outro</text>") != std::string::npos,
+              "方向记号按拍位依次避让：力度(offset 480→tick 960)与词排在速度/楔形之后");
+        const std::string lAnn = renderStaffSvg(
+            slHead +
+            q4("C", "<lyric number=\"1\"><text>春</text></lyric>"
+                    "<lyric number=\"2\"><text>spring</text></lyric>") +
+            q4("D", "<lyric number=\"1\"><extend/></lyric>") + slTail);
+        check(countOf(lAnn, "class=\"lyric\"") == 3 &&
+              lAnn.find("<text class=\"lyric\" x=\"240\" y=\"122\" font-size=\"13\" "
+                        "data-verse=\"1\" data-row=\"0\">春</text>") != std::string::npos &&
+              lAnn.find("<text class=\"lyric\" x=\"240\" y=\"136\" font-size=\"13\" "
+                        "data-verse=\"2\" data-row=\"1\">spring</text>") != std::string::npos &&
+              lAnn.find("<text class=\"lyric\" x=\"292\" y=\"122\" font-size=\"13\" "
+                        "data-verse=\"1\" data-row=\"0\">—</text>") != std::string::npos,
+              "歌词挂在符头正下方：多段按 number 分行(下移 14px)、extend 补位「—」x-4");
+        const std::string rAnn = renderStaffSvg(
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+            "<attributes><divisions>480</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef>"
+            "<clef number=\"2\"><sign>F</sign><line>4</line></clef>"
+            "<staves>2</staves></attributes>"
+            "<direction placement=\"above\"><direction-type><dynamics><ff/></dynamics>"
+            "</direction-type><staff>2</staff></direction>"
+            "<note><rest/><duration>480</duration><voice>1</voice><type>quarter</type>"
+            "<lyric><text>啊</text></lyric></note>" + slTail);
+        check(rAnn.find("<text class=\"direction\" x=\"246\" y=\"38\" font-size=\"11\" "
+                        "data-kind=\"dynamics\" data-tick=\"0\" data-offset=\"0\" "
+                        "data-row=\"0\" data-staff=\"2\">ff</text>") != std::string::npos &&
+              rAnn.find("<text class=\"lyric\" x=\"240\" y=\"122\" font-size=\"13\" "
+                        "data-verse=\"1\" data-row=\"0\">啊</text>") != std::string::npos,
+              "第二谱表方向记号保留 data-staff=2；休止符上挂的歌词不再丢");
+        auto longWord = [](const std::string& w) {
+            return "<direction placement=\"above\"><direction-type><words>" + w +
+                   "</words></direction-type></direction>";
+        };
+        const std::string many = renderStaffSvg(
+            slHead + longWord("AAAAAAAAAAAAAAAAAA") + longWord("BBBBBBBBBBBBBBBBBB") +
+            longWord("CCCCCCCCCCCCCCCCCC") + longWord("DDDDDDDDDDDDDDDDDD") +
+            q4("C") + slTail);
+        check(many.find("<text class=\"direction\" x=\"246\" y=\"9\" font-size=\"11\" "
+                        "data-kind=\"words\" data-tick=\"0\" data-offset=\"0\" "
+                        "data-row=\"3\" data-staff=\"1\">DDDDDDDDDDDDDDDDDD</text>") !=
+                  std::string::npos &&
+              many.find("<line class=\"staff\" x1=\"150\" y1=\"73\" x2=\"360\" y2=\"73\" "
+                        "stroke-width=\"1\"/>") != std::string::npos &&
+              many.find("height=\"283\"") != std::string::npos,
+              "四行长注记把系统整体下移 13px（yTop=73、第 4 行 y=9），字顶不被页面裁切");
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

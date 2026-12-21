@@ -197,6 +197,15 @@ struct SvgSlur {
     int number = 1;
     std::string placement;  // above / below / ""（未写则按符干与歌词推）
 };
+// 歌词（v1.313.0）：一个音可挂多条 <lyric>（多段歌词按 number 分行）。
+// 旧版 SvgNote 只存一条 string：同音多条 <lyric> 后一条覆盖前一条，前一段
+// 整段丢失；且只有 text / extend 两个字段，分不出第几段。
+struct SvgLyric {
+    std::string text;   // <text>；为空且带 <extend/> 的是延音补位（画「—」）
+    bool extend = false;
+    int number = 1;     // <lyric number="N">
+    int row = 0;        // 本小节里该段歌词的行号（按 number 首次出现顺序）
+};
 struct SvgNote {
     bool rest = false, chord = false, grace = false;
     std::string step;
@@ -209,13 +218,34 @@ struct SvgNote {
     std::vector<SvgSlur> slurs;
     std::vector<std::string> articulations;
     std::vector<SvgBeam> beams;
-    std::string lyric;
-    bool lyricExtend = false;
+    std::vector<SvgLyric> lyrics;
 };
-struct SvgDir {
-    long offset = 0;
-    std::string kind;   // words / tempo / dynamics / wedge
-    std::string text;
+// 小节注记（v1.313.0）：和弦名与方向记号统一成带拍位的注记。旧版
+// harmonies 只存文字、<direction> 读了 <offset> 就丢，所有注记按「本节
+// 第几个」排固定格位（方向 x+62+(i%4)*34、和弦 x+62+hi*40），与音符拍位
+// 无关：小节中途的和弦/变速记号被画到小节头、offset 完全失效、四个以上
+// 注记叠在谱表顶端。现在 tick = 小节游标（非和弦非倚音音符时值累计，
+// 遇 <backup>/<forward> 倒退/前进）+ <offset>，供按拍位落 x 与分行避让。
+enum class AnnKind { Harmony, Words, Tempo, Dynamics, Wedge };
+const char* annKindName(AnnKind k) {
+    switch (k) {
+        case AnnKind::Harmony: return "harmony";
+        case AnnKind::Words: return "words";
+        case AnnKind::Tempo: return "tempo";
+        case AnnKind::Dynamics: return "dynamics";
+        case AnnKind::Wedge: return "wedge";
+    }
+    return "words";
+}
+struct SvgAnn {
+    AnnKind kind = AnnKind::Words;
+    long tick = 0;          // 小节内 tick（已计入 <offset>，下限 0）
+    long offset = 0;        // 原始 <offset>（divisions）
+    int order = 0;          // 小节内文档顺序（同 tick 时保持 XML 顺序）
+    int staff = 1;          // <direction>/<harmony> 的 <staff>（缺省 1）
+    std::string wedgeType;  // crescendo / diminuendo / stop
+    int wedgeNumber = 1;
+    std::string text;       // 显示文字（wedge 为空）
 };
 struct SvgMeasure {
     int number = 0;
@@ -223,8 +253,7 @@ struct SvgMeasure {
     std::string clef1 = "G", clef2 = "F";
     int clef1Line = 2, clef2Line = 4;
     std::vector<SvgNote> notes;
-    std::vector<SvgDir> dirs;
-    std::vector<std::string> harmonies;
+    std::vector<SvgAnn> anns;
 };
 struct SvgPart {
     std::string id, name;
@@ -313,33 +342,80 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
                     }
                 }
             }
-            for (const Node* dr : all(*mn, "direction")) {
-                SvgDir d;
-                if (const Node* off = first(*dr, "offset"))
-                    d.offset = std::strtol(text(off).c_str(), nullptr, 10);
-                if (const Node* dt = first(*dr, "direction-type")) {
-                    if (const Node* w = first(*dt, "words")) {
-                        d.kind = "words"; d.text = text(w);
-                    } else if (const Node* met = first(*dt, "metronome")) {
-                        d.kind = "tempo";
-                        const Node* pm = first(*met, "per-minute");
-                        d.text = "♩=" + text(pm);
-                    } else if (const Node* dy = first(*dt, "dynamics")) {
-                        d.kind = "dynamics";
-                        for (const auto& k : dy->kids) {
-                            if (!k.kids.empty() || k.name.empty()) continue;
-                            d.text = k.name; break;
-                        }
-                    } else if (const Node* wg = first(*dt, "wedge")) {
-                        d.kind = "wedge";
-                        d.text = attr(*wg, "type") == "crescendo" ? "<" : ">";
-                    }
+            // 小节游标（v1.313.0）：MusicXML 子元素顺序即时间顺序——<note>
+            // （非和弦、非倚音）走过自己的 duration，<backup>/<forward> 倒退
+            // / 前进，注记的 tick 取它出现时的游标 + <offset>。
+            long cursor = 0;
+            std::map<int, int> verseRow;   // lyric number -> 本小节行号
+            for (const Node& k : mn->kids) {
+                if (k.name == "backup" || k.name == "forward") {
+                    const Node* du = first(k, "duration");
+                    long v = du ? std::strtol(text(du).c_str(), nullptr, 10) : 0;
+                    if (v < 0) v = 0;
+                    if (k.name == "backup") cursor = (cursor > v) ? cursor - v : 0;
+                    else cursor += v;
+                    continue;
                 }
-                if (!d.kind.empty()) m.dirs.push_back(d);
-            }
-            for (const Node* h : all(*mn, "harmony"))
-                m.harmonies.push_back(harmonyText(*h));
-            for (const Node* nn : all(*mn, "note")) {
+                if (k.name == "direction") {
+                    const Node* off = first(k, "offset");
+                    const long offset = off ? std::strtol(text(off).c_str(), nullptr, 10) : 0;
+                    int staff = 1;
+                    if (const Node* st = first(k, "staff")) {
+                        const int v = std::atoi(text(st).c_str());
+                        if (v > 0) staff = v;
+                    }
+                    const long tick = std::max(0L, cursor + offset);
+                    for (const Node* dt : all(k, "direction-type")) {
+                        for (const Node& el : dt->kids) {
+                            if (el.name.empty()) continue;
+                            SvgAnn a;
+                            a.tick = tick; a.offset = offset; a.staff = staff;
+                            if (el.name == "words") {
+                                a.kind = AnnKind::Words; a.text = el.text;
+                            } else if (el.name == "metronome") {
+                                a.kind = AnnKind::Tempo;
+                                a.text = "♩=" + text(first(el, "per-minute"));
+                            } else if (el.name == "dynamics") {
+                                bool found = false;
+                                for (const auto& dy : el.kids) {
+                                    if (dy.name.empty()) continue;
+                                    a.kind = AnnKind::Dynamics; a.text = dy.name;
+                                    found = true; break;
+                                }
+                                if (!found) continue;
+                            } else if (el.name == "wedge") {
+                                a.kind = AnnKind::Wedge;
+                                a.wedgeType = attr(el, "type");
+                                if (a.wedgeType.empty()) continue;
+                                a.wedgeNumber = attrInt(el, "number", 1);
+                            } else {
+                                continue;
+                            }
+                            a.order = (int)m.anns.size();
+                            m.anns.push_back(a);
+                        }
+                    }
+                    continue;
+                }
+                if (k.name == "harmony") {
+                    const Node* off = first(k, "offset");
+                    const long offset = off ? std::strtol(text(off).c_str(), nullptr, 10) : 0;
+                    int staff = 1;
+                    if (const Node* st = first(k, "staff")) {
+                        const int v = std::atoi(text(st).c_str());
+                        if (v > 0) staff = v;
+                    }
+                    SvgAnn a;
+                    a.kind = AnnKind::Harmony;
+                    a.tick = std::max(0L, cursor + offset);
+                    a.offset = offset; a.staff = staff;
+                    a.text = harmonyText(k);
+                    a.order = (int)m.anns.size();
+                    m.anns.push_back(a);
+                    continue;
+                }
+                if (k.name != "note") continue;
+                const Node* nn = &k;
                 SvgNote n;
                 n.rest = first(*nn, "rest") != nullptr;
                 n.chord = first(*nn, "chord") != nullptr;
@@ -412,9 +488,21 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
                                 n.articulations.push_back(k.name);
                 }
                 for (const Node* ly : all(*nn, "lyric")) {
-                    if (const Node* tx = first(*ly, "text")) n.lyric = text(tx);
-                    if (first(*ly, "extend")) n.lyricExtend = true;
+                    SvgLyric l;
+                    if (const Node* tx = first(*ly, "text")) l.text = text(tx);
+                    l.extend = first(*ly, "extend") != nullptr;
+                    l.number = attrInt(*ly, "number", 1);
+                    if (l.text.empty() && !l.extend) continue;
+                    auto it = verseRow.find(l.number);
+                    if (it == verseRow.end()) {
+                        l.row = (int)verseRow.size();
+                        verseRow[l.number] = l.row;
+                    } else {
+                        l.row = it->second;
+                    }
+                    n.lyrics.push_back(l);
                 }
+                if (!n.chord && !n.grace) cursor += n.duration;
                 m.notes.push_back(n);
             }
             p.measures.push_back(m);
@@ -446,6 +534,32 @@ const int BEAM_HOOK_MIN = 4;
 const int SLUR_GAP = 20;    // 弧线端点离符头 20px
 const int SLUR_ARCH = 16;   // 控制点在两端更外一侧再外移 16px
 const int SLUR_EDGE = 12;   // 跨谱行续接弧离小节边界 12px
+// 歌词 / 注记的纵向与横向几何（v1.313.0）：
+// 歌词第一行基线离谱表顶线 62px，多段歌词每段下移 14px；
+// 注记第 0 行基线离谱表顶线 22px，每多一行上移 14px；同一行相邻注记最小
+// 间隙 3px、行右边界 = 小节宽 - 2；楔形记号宽 18px、开口半高 5px。
+const int LYRIC_BASE = 62;
+const int LYRIC_ROW_STEP = 14;
+const int ANN_BASE = 22;
+const int ANN_ROW_STEP = 14;
+const int ANN_GAP = 3;
+const int ANN_RIGHT = MEAS_W - 2;
+const int WEDGE_W = 18;
+const int WEDGE_H = 5;
+
+// 歌词绘制（v1.313.0）：文字在符头正下方偏左 6px（x-6），只有 <extend/> 没有
+// <text> 的延音补位画「—」并偏左 4px；每段一行（data-verse = number，
+// data-row = 行号）。休止符上的歌词也走这里（旧版只在 drawNote 里画）。
+void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY) {
+    for (const auto& ly : n.lyrics) {
+        const int y = staffY + LYRIC_BASE + ly.row * LYRIC_ROW_STEP;
+        const bool dash = ly.text.empty() && ly.extend;
+        o << "<text class=\"lyric\" x=\"" << (dash ? x - 4 : x - 6) << "\" y=\""
+          << y << "\" font-size=\"13\" data-verse=\"" << ly.number
+          << "\" data-row=\"" << ly.row << "\">"
+          << (dash ? std::string("—") : xmlEscape(ly.text)) << "</text>\n";
+    }
+}
 
 int stepIndex(const std::string& s) {
     if (s == "C") return 0;
@@ -496,6 +610,16 @@ void label(std::ostringstream& o, const char* cls, int x, int y,
            const std::string& s, int size = 12) {
     o << "<text class=\"" << cls << "\" x=\"" << x << "\" y=\"" << y
       << "\" font-size=\"" << size << "\">" << xmlEscape(s) << "</text>\n";
+}
+// 注记文字（和弦名 / 方向记号）：带 data-kind / data-tick / data-offset /
+// data-row / data-staff，供检查器按 XML 逐条核对落位与分行（v1.313.0）。
+void labelAnn(std::ostringstream& o, const char* cls, int x, int y,
+              const SvgAnn& a, int row) {
+    o << "<text class=\"" << cls << "\" x=\"" << x << "\" y=\"" << y
+      << "\" font-size=\"11\" data-kind=\"" << annKindName(a.kind)
+      << "\" data-tick=\"" << a.tick << "\" data-offset=\"" << a.offset
+      << "\" data-row=\"" << row << "\" data-staff=\"" << a.staff
+      << "\">" << xmlEscape(a.text) << "</text>\n";
 }
 
 void dotMark(std::ostringstream& o, int cx, int cy) {
@@ -630,7 +754,7 @@ struct SvgSlurOpen {
 int slurSide(const SvgNote& n, const std::string& placement, int y, int staffY) {
     if (placement == "above") return -1;
     if (placement == "below") return 1;
-    if (!n.lyric.empty() || n.lyricExtend) return -1;
+    if (!n.lyrics.empty()) return -1;
     return stemDown(y, staffY) ? -1 : 1;
 }
 
@@ -834,8 +958,6 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     if (n.alter == 1) label(o, "accidental", x - 20, y + 5, "#", 15);
     else if (n.alter == -1) label(o, "accidental", x - 20, y + 5, "b", 15);
     drawArticulations(o, n, x, y, down);
-    if (!n.lyric.empty()) label(o, "lyric", x - 6, staffY + 62, n.lyric, 13);
-    else if (n.lyricExtend) label(o, "lyric", x - 4, staffY + 62, "—", 13);
     (void)m;
 }
 
@@ -869,13 +991,115 @@ long measureTicks(const SvgMeasure& m) {
     return best > 0 ? best : 1;
 }
 
+// 注记宽度估算（v1.313.0，与 tests/check_staff_svg.py 的 _utf8_width 同口径）：
+// CJK / 全角区（码点 >= U+2E80）每字 11px，其余每字符 7px；楔形记号定宽 18px。
+int utf8Width(const std::string& s) {
+    int w = 0;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        int cp = c, len = 1;
+        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
+        for (int k = 1; k < len && i + (size_t)k < s.size(); ++k)
+            cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
+        w += (cp >= 0x2E80) ? 11 : 7;
+        i += (size_t)len;
+    }
+    return w;
+}
+int annWidth(const SvgAnn& a) {
+    return a.kind == AnnKind::Wedge ? WEDGE_W : utf8Width(a.text);
+}
+
+struct AnnPlace {
+    int row = -1;   // -1 = 不画（楔形 stop 只收束不落笔）
+    int xrel = 0;   // 相对小节原点的 x
+    int width = 0;
+};
+
+// 小节注记排布（v1.313.0）：两套独立行带——和弦名占最贴近谱表的下方行带，
+// 方向记号排在它上面（混排会让和弦名与速度记号挤在同一行）。
+// 同一行带内按文档顺序（tick 递增，同 tick 保持 XML 顺序）左到右摆：
+// 锚点 = 96 + tick*100/total（与音符同一公式，同拍位的注记正好落在符头 x
+// 上）；与左侧已占右边界冲突时右移到「已占右边界 + ANN_GAP」，超过行右
+// 边界（ANN_RIGHT）换下一行；新行的首个注记从自己的锚点起排（锚点已贴近
+// 小节右缘、注定放不下也留在这一行，不再往更上一行挤成无限循环）。
+// 返回本小节用到的行数（0 = 无注记）。
+int layoutMeasure(const SvgMeasure& m, std::vector<AnnPlace>& out) {
+    out.assign(m.anns.size(), AnnPlace());
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    auto runLane = [&](bool harmony, int base) -> int {
+        std::map<int, int> right;   // 行号 -> 本行已用到的最右 x（相对小节原点）
+        int top = base;
+        for (size_t i = 0; i < m.anns.size(); ++i) {
+            const SvgAnn& a = m.anns[i];
+            if ((a.kind == AnnKind::Harmony) != harmony) continue;
+            if (a.kind == AnnKind::Wedge && a.wedgeType == "stop") continue;
+            const long tk = std::min(a.tick, total);
+            const int anchor = 96 + (int)(tk * usable / total);
+            const int w = annWidth(a);
+            int r = base;
+            int x = anchor;
+            for (;;) {
+                auto it = right.find(r);
+                if (it == right.end()) { x = anchor; break; }
+                x = std::max(anchor, it->second + ANN_GAP);
+                if (x + w <= ANN_RIGHT) break;
+                ++r;
+            }
+            right[r] = x + w;
+            if (r + 1 > top) top = r + 1;
+            out[i].row = r;
+            out[i].xrel = x;
+            out[i].width = w;
+        }
+        return top;
+    };
+    const int hRows = runLane(true, 0);
+    const int dRows = runLane(false, hRows);
+    return std::max(hRows, dRows);
+}
+
+// 系统上方多行注记的留白（v1.313.0）：第 r 行基线 = yTop - 22 - r*14，
+// 11px 字顶约再上 9px；系统上方可用高度 = 块内 20 + 顶部/系统间距 40 = 60px，
+// 只够 3 行。第 4 行起把整行系统下移 need = (rows-1)*14 + 22 + 9 - 60。
+int sysExtraForRows(int rows) {
+    if (rows <= 1) return 0;
+    const int need = (rows - 1) * ANN_ROW_STEP + ANN_BASE + 9 - 60;
+    return need > 0 ? need : 0;
+}
+
 std::string render(const std::vector<SvgPart>& parts) {
     int bars = 0;
     for (const auto& p : parts) bars = std::max(bars, (int)p.measures.size());
     const int systems = std::max(1, (bars + BARS_PER_SYSTEM - 1) / BARS_PER_SYSTEM);
     const int blockH = (int)parts.size() * PART_H + SYSTEM_GAP;
+    // 注记预排（v1.313.0）：每小节先按拍位落 x 并分行；系统上方行数决定
+    // 该系统整体下移多少（所有 y 由 blockY 派生，一处生效）。预排与绘制
+    // 共用同一份 layoutMeasure，不会各算一套。
+    std::vector<std::vector<std::vector<AnnPlace>>> annPlace(parts.size());
+    std::vector<int> sysRows(systems, 0);
+    for (size_t pi = 0; pi < parts.size(); ++pi) {
+        const SvgPart& p = parts[pi];
+        annPlace[pi].resize(p.measures.size());
+        for (size_t mi = 0; mi < p.measures.size(); ++mi) {
+            const int rows = layoutMeasure(p.measures[mi], annPlace[pi][mi]);
+            const int sys = (int)(mi / BARS_PER_SYSTEM);
+            if (sys < systems) sysRows[sys] = std::max(sysRows[sys], rows);
+        }
+    }
+    // 每个系统下移「自身及之前各系统所需留白」之和：系统 s 的顶部离上
+    // 一系统块底 = SYSTEM_GAP + 本系统所需留白，上一系统内容不会被压。
+    std::vector<int> sysShift(systems, 0);
+    int extraTotal = 0;
+    for (int s = 0; s < systems; ++s) {
+        extraTotal += sysExtraForRows(sysRows[s]);
+        sysShift[s] = extraTotal;
+    }
     const int W = LEFT + LABEL + BARS_PER_SYSTEM * MEAS_W + LEFT;
-    const int H = TOP + systems * blockH + TOP;
+    const int H = TOP + systems * blockH + extraTotal + TOP;
 
     std::ostringstream o;
     o << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -894,7 +1118,7 @@ std::string render(const std::vector<SvgPart>& parts) {
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
-            const int blockY = TOP + sys * blockH + (int)pi * PART_H;
+            const int blockY = TOP + sys * blockH + sysShift[sys] + (int)pi * PART_H;
             const int yTop = blockY + 20;
             auto& slurs = slurOpen[pi];
             auto& ties = tieOpen[pi];
@@ -950,19 +1174,37 @@ std::string render(const std::vector<SvgPart>& parts) {
                 lastFifths = m.fifths; lastBeats = m.beats; lastBeatType = m.beatType;
                 lastClef1 = m.clef1; lastClef2 = m.clef2;
 
-                // 方向记号按小节起点排布；offset 大的顺延一格，只影响观感，
-                // 计数与文字本身都来自 XML，不在这里重新判定。
-                int dcol = 0;
-                for (const auto& d : m.dirs) {
-                    const int dx = x + 62 + (dcol++ % 4) * 34;
-                    if (d.kind == "wedge")
-                        line(o, "wedge", dx, yTop - 16, dx + 18, yTop - 16, 2);
-                    else
-                        label(o, "direction", dx, yTop - 20, d.text, 11);
+                // 注记（和弦名 / 方向记号）：按拍位落 x、按行号向上排开；
+                // 和弦名占最贴近谱表的行带，方向记号在其上（v1.313.0）。
+                for (size_t ai = 0; ai < m.anns.size(); ++ai) {
+                    const AnnPlace& pl = annPlace[pi][mi][ai];
+                    if (pl.row < 0) continue;
+                    const SvgAnn& a = m.anns[ai];
+                    const int ax = x + pl.xrel;
+                    const int ay = yTop - ANN_BASE - pl.row * ANN_ROW_STEP;
+                    if (a.kind == AnnKind::Wedge) {
+                        // 渐强「<」左窄右宽、渐弱「>」左宽右窄；中轴在基线
+                        // 上方 4px（与 11px 文字视觉居中），开口半高 5px。
+                        const int my = ay - 4;
+                        o << "<path class=\"wedge\" data-kind=\"wedge\" data-wedge=\""
+                          << a.wedgeType << "\" data-tick=\"" << a.tick
+                          << "\" data-offset=\"" << a.offset << "\" data-row=\""
+                          << pl.row << "\" data-staff=\"" << a.staff
+                          << "\" fill=\"none\" d=\"";
+                        if (a.wedgeType == "crescendo")
+                            o << "M" << ax << " " << my << " L" << (ax + WEDGE_W)
+                              << " " << (my - WEDGE_H) << " M" << ax << " " << my
+                              << " L" << (ax + WEDGE_W) << " " << (my + WEDGE_H);
+                        else
+                            o << "M" << ax << " " << (my - WEDGE_H) << " L"
+                              << (ax + WEDGE_W) << " " << my << " M" << ax << " "
+                              << (my + WEDGE_H) << " L" << (ax + WEDGE_W) << " " << my;
+                        o << "\"/>\n";
+                    } else {
+                        labelAnn(o, a.kind == AnnKind::Harmony ? "harmony" : "direction",
+                                 ax, ay, a, pl.row);
+                    }
                 }
-                for (size_t hi = 0; hi < m.harmonies.size(); ++hi)
-                    label(o, "harmony", x + 62 + (int)hi * 40, yTop - 34,
-                          m.harmonies[hi], 11);
 
                 const long total = measureTicks(m);
                 std::map<int, long> pen, lastX;
@@ -990,6 +1232,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                     if (n.rest) drawRest(o, n, nx, ny, sy);
                     else drawNote(o, m, n, nx, ny, sy,
                                   beamPlan.dir[ni], beamPlan.tipY[ni]);
+                    drawLyrics(o, n, nx, sy);
                     // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
                     // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
                     // 一条零长度弧线并把真正的上一段连音线吞掉（#87 同类）。

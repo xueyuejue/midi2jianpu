@@ -7,7 +7,8 @@
   * 符头 == XML <pitch>
   * 休止符 == XML <rest/>
   * 歌词 == XML <lyric>（含 extend 的破折号也算一格）
-  * 和弦名 == XML <harmony>
+  * 和弦名 == XML <harmony>、方向记号 == XML <direction> 的 words / tempo /
+    dynamics（楔形按起音计，stop 不落笔）
   * 连梁段：按 XML <beam> 的 begin/continue/end 成组还原每条梁线（v1.312.0，
     不再按 <beam> 元素个数一一对应，见 #124）
   * 延音线 == XML <tie type="stop">（跨谱行的行末续接段另计，见 #123）
@@ -105,6 +106,21 @@ backward hook 不认、和弦重复写的 beam 叠画、混向组里梁落在符
 向符头方向偏 (L-1)*8px；forward/backward hook 从该音符干向组内邻音伸出
 min(12, 邻距/2)（下限 4）；每颗音的和弦重复 beam 合并为一个事件，不重复画段。
 
+v1.313.0 起增加「歌词落位」与「注记落位/避让」关系判据（#125）：歌词此前
+只在 compare_counts 数个数，不看是否挂在对应音符正下方；一个音多条
+<lyric>（多段歌词）只留最后一条；休止符上的歌词丢失。和弦名与方向记号
+更糟：<harmony> 只存字符串、<direction> 的 <offset> 读了就丢，所有注记按
+「本节第几个」排固定格位（方向 x+62+(i%4)*34、和弦 x+62+hi*40），小节中途
+的和弦名/变速记号被画到小节头、offset 完全失效、四个以上注记叠在谱表顶端
+甚至画到页面外，楔形记号一律画成 18px 水平短线且 stop 也落笔、渐弱与 stop
+不可分。现在判据镜像小节游标（<note> 走 duration、<backup>/<forward> 增减、
+注记 tick = 游标 + <offset>）、两套行带（和弦名占贴近谱表的行带、方向记号
+在其上）的贪心分行与 14px 行距，逐条核对 class / data-kind / data-tick /
+data-offset / data-row / data-staff / 文字 / x / y（楔形按两段斜线 path），
+并核同行不叠画（间距 >= 宽度 + 3px）；歌词逐条核对挂在对应符头下方
+（文字 x-6、extend 独占补位「—」x-4、基线 staffY+62、多段按 number 分行
+每行下移 14px）；第 4 行起系统整体下移 (rows-1)*14 - 29px 的留白也一并核。
+
 用法：
     python3 tests/check_staff_svg.py [exe]
     python3 tests/check_staff_svg.py --self-test
@@ -175,6 +191,15 @@ _TIE_GAP, _TIE_ARCH, _TIE_EDGE = 14, 14, 12
 # 连梁几何（#124，见 staff_svg.cpp 的 BEAM_STEM / BEAM_STEP / BEAM_HOOK）：
 # 符干默认 34px，多级梁每层朝符头偏 8px，钩形梁取邻距一半并夹在 4..12px。
 _BEAM_STEM, _BEAM_STEP, _BEAM_HOOK, _BEAM_HOOK_MIN = 34, 8, 12, 4
+# 歌词 / 注记几何（#125，见 staff_svg.cpp 的 LYRIC_* / ANN_* / WEDGE_*）：
+# 歌词第一行基线离谱表顶线 62px、每多一段下移 14px；注记第 0 行基线离谱
+# 表顶线 22px、每多一行上移 14px；同行最小间隙 3px、行右边界 = 小节宽 - 2；
+# 楔形记号宽 18px、开口半高 5px（中线在基线 -4px）；系统上方 60px 只够 3 行，
+# 第 4 行起整系统下移 (rows-1)*14 + 22 + 9 - 60。
+_LYRIC_BASE, _LYRIC_ROW_STEP = 62, 14
+_ANN_BASE, _ANN_ROW_STEP, _ANN_GAP, _ANN_RIGHT = 22, 14, 3, _MEAS_W - 2
+_WEDGE_W, _WEDGE_H = 18, 5
+_ANN_TOP_ROOM = 60
 
 
 def _clef_state_by_part(xml_root):
@@ -218,7 +243,7 @@ def notehead_position_errors(xml_root, svg_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -275,7 +300,7 @@ def rest_position_errors(xml_root, svg_root):
     expected = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             measures = part.findall("measure")
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
@@ -330,7 +355,7 @@ def dot_position_errors(xml_root, svg_root):
     expected = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             measures = part.findall("measure")
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
@@ -776,7 +801,7 @@ def _expected_slurs(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             sl = open_sl[pi]
             for st in sl.values():
                 st["lx"] = _LEFT + _LABEL + 96 - _SLUR_EDGE
@@ -972,7 +997,7 @@ def _expected_ties(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             tt = open_t[pi]
             for st in tt.values():
                 st["lx"] = _LEFT + _LABEL + 96 - _TIE_EDGE
@@ -1121,7 +1146,7 @@ def _beam_analysis(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -1361,7 +1386,7 @@ def stem_direction_errors(xml_root, svg_root):
             measures = part.findall("measure")
             for mi in range(sys * BARS_PER_SYSTEM,
                             min((sys + 1) * BARS_PER_SYSTEM, len(measures))):
-                y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+                y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
                 for note in measures[mi].findall("note"):
                     if note.find("rest") is not None:
                         continue
@@ -1503,7 +1528,7 @@ def expected_key_sigs(xml_root):
     out = []
     for sys in range(systems):
         for pi, eff in enumerate(effs):
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             at_line_start = True
             last = None
             for col in range(BARS_PER_SYSTEM):
@@ -1574,7 +1599,7 @@ def ledger_position_errors(xml_root, svg_root):
     expected = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
-            y_top = _STAFF_TOP + sys * block_h + pi * _PART_H + 20
+            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
             measures = part.findall("measure")
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
@@ -1624,6 +1649,432 @@ def ledger_position_errors(xml_root, svg_root):
     return errs
 
 
+def _int_child(node, tag, fallback=0):
+    v = node.findtext(tag)
+    if v is None or v == "":
+        return fallback
+    try:
+        return int(v)
+    except ValueError:
+        return fallback
+
+
+def _attr_int(node, key, fallback=0):
+    v = node.get(key)
+    if v is None or v == "":
+        return fallback
+    try:
+        return int(v)
+    except ValueError:
+        return fallback
+
+
+def _staff_of(node):
+    """<staff> 子元素：缺省 1，非数字 / <=0 也退回 1（与 staff_svg.cpp 同口径）。"""
+    v = _int_child(node, "staff", 1)
+    return v if v > 0 else 1
+
+
+def _dur_text(node, tag="duration"):
+    v = node.findtext(tag)
+    if v is None or v == "":
+        return 0
+    try:
+        return int(v)
+    except ValueError:
+        return 0
+
+
+def _utf8_width(s):
+    """与 staff_svg.cpp 的 utf8Width 同口径：码点 >= U+2E80 每字 11px，其余 7px。"""
+    w = 0
+    for ch in s:
+        w += 11 if ord(ch) >= 0x2E80 else 7
+    return w
+
+
+def _harmony_text(h):
+    """与 staff_svg.cpp 的 harmonyText 同口径：根音 + 升降号 + kind（有
+    text 属性优先，否则「 空格 + kind 元素文本」）+ /低音（含低音升降号）。"""
+    out = ""
+    root = h.find("root")
+    if root is not None:
+        st = root.find("root-step")
+        if st is not None:
+            out += st.text or ""
+        al = root.find("root-alter")
+        if al is not None and al.text == "1":
+            out += "#"
+        elif al is not None and al.text == "-1":
+            out += "b"
+    kind = h.find("kind")
+    if kind is not None:
+        t = kind.get("text")
+        if t:
+            out += t
+        else:
+            out += " " + (kind.text or "")
+    bass = h.find("bass")
+    if bass is not None:
+        bs = bass.find("bass-step")
+        if bs is not None:
+            out += "/" + (bs.text or "")
+        ba = bass.find("bass-alter")
+        if ba is not None and ba.text == "1":
+            out += "#"
+        elif ba is not None and ba.text == "-1":
+            out += "b"
+    return out
+
+
+def _measure_anns(meas):
+    """按 XML 文档顺序还原小节注记（与 staff_svg.cpp 的解析同口径）。
+    tick = 小节游标 + <offset>：游标随非和弦非倚音 <note> 走过 duration，
+    <backup> 倒退（不低于 0）、<forward> 前进；<direction> 的每个
+    <direction-type> 子元素各出一条（words / metronome / dynamics / wedge，
+    楔形带 type 与 number），<harmony> 取 harmonyText。"""
+    cur = 0
+    anns = []
+
+    def push(d):
+        d["tick"] = max(0, d["tick"])
+        d["order"] = len(anns)
+        anns.append(d)
+
+    for el in list(meas):
+        tag = el.tag
+        if tag == "note":
+            if el.find("chord") is None and el.find("grace") is None:
+                cur += _dur_text(el)
+        elif tag == "backup":
+            cur = max(0, cur - max(0, _dur_text(el)))
+        elif tag == "forward":
+            cur += max(0, _dur_text(el))
+        elif tag == "harmony":
+            off = _dur_text(el, "offset")
+            push(dict(kind="harmony", tick=cur + off, offset=off,
+                      staff=_staff_of(el), text=_harmony_text(el)))
+        elif tag == "direction":
+            off = _dur_text(el, "offset")
+            staff = _staff_of(el)
+            for dt in el.findall("direction-type"):
+                for c in list(dt):
+                    d = None
+                    if c.tag == "words":
+                        d = dict(kind="words", text=c.text or "")
+                    elif c.tag == "metronome":
+                        pm = c.findtext("per-minute")
+                        d = dict(kind="tempo", text="♩=" + (pm or ""))
+                    elif c.tag == "dynamics":
+                        for k in list(c):
+                            d = dict(kind="dynamics", text=k.tag)
+                            break
+                    elif c.tag == "wedge":
+                        typ = c.get("type") or ""
+                        if typ:
+                            d = dict(kind="wedge", text="", wedge_type=typ,
+                                     number=_attr_int(c, "number", 1))
+                    if d is None:
+                        continue
+                    d.update(tick=cur + off, offset=off, staff=staff)
+                    push(d)
+    return anns
+
+
+def _ann_width(a):
+    if a["kind"] == "wedge":
+        return _WEDGE_W
+    return _utf8_width(a["text"])
+
+
+def _layout_measure(meas):
+    """镜像 staff_svg.cpp 的 layoutMeasure：返回 (places, rows)。
+    places 与 _measure_anns 同序（dict(row, xrel, width)，row=-1 是不画的
+    楔形 stop）。两套独立行带：和弦名占贴近谱表的下方行带，方向记号在其上；
+    行内从左到右摆：锚点 = 96 + min(tick, total)*100//total，与同行已占右
+    边界冲突时右移到 right + 3，超过行右边界（_ANN_RIGHT）换下一行；新行
+    首个注记从自己的锚点起排（锚点贴右缘、注定放不下也留在本行）。"""
+    anns = _measure_anns(meas)
+    total = _measure_ticks(meas)
+    places = [dict(row=-1, xrel=0, width=_ann_width(a)) for a in anns]
+
+    def run_lane(harmony, base):
+        right = {}
+        top = base
+        for i, a in enumerate(anns):
+            if (a["kind"] == "harmony") != harmony:
+                continue
+            if a["kind"] == "wedge" and a.get("wedge_type") == "stop":
+                continue
+            tk = min(a["tick"], total)
+            anchor = 96 + (tk * (_MEAS_W - 110)) // total
+            w = places[i]["width"]
+            r = base
+            while True:
+                if r not in right:
+                    x = anchor
+                    break
+                x = max(anchor, right[r] + _ANN_GAP)
+                if x + w <= _ANN_RIGHT:
+                    break
+                r += 1
+            right[r] = x + w
+            if r + 1 > top:
+                top = r + 1
+            places[i]["row"] = r
+            places[i]["xrel"] = x
+        return top
+
+    h_rows = run_lane(True, 0)
+    d_rows = run_lane(False, h_rows)
+    return places, max(h_rows, d_rows)
+
+
+_SYS_EXTRA_CACHE = {}
+
+
+def _sys_extra(xml_root):
+    """每个系统为多行注记额外下移的像素（含自身及之前各系统的累计值）。
+    第 r 行基线 = yTop - 22 - r*14，11px 字顶约再上 9px；系统上方可用
+    20 + 40 = 60px，第 4 行起 need = (rows-1)*14 + 22 + 9 - 60。"""
+    key = id(xml_root)
+    hit = _SYS_EXTRA_CACHE.get(key)
+    if hit is not None and hit[0] is xml_root:
+        return hit[1]
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    rows = [0] * systems
+    for part in parts:
+        for mi, meas in enumerate(part.findall("measure")):
+            sys = mi // BARS_PER_SYSTEM
+            if sys >= systems:
+                continue
+            _, r = _layout_measure(meas)
+            if r > rows[sys]:
+                rows[sys] = r
+    shift = []
+    acc = 0
+    for s in range(systems):
+        need = 0
+        if rows[s] > 1:
+            need = ((rows[s] - 1) * _ANN_ROW_STEP + _ANN_BASE + 9 - _ANN_TOP_ROOM)
+        acc += max(0, need)
+        shift.append(acc)
+    _SYS_EXTRA_CACHE[key] = (xml_root, shift)
+    return shift
+
+
+def _expected_annotations(xml_root):
+    """按渲染顺序（谱行 → part → 行内小节 → 注记文档顺序）还原每个落笔的
+    注记：dict(cls, kind, wedge_type, tick, offset, row, staff, x, y, width,
+    text, group)。cls ∈ harmony / direction / wedge；楔形 stop 不落笔。"""
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    shift = _sys_extra(xml_root)
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    out = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                places, _ = _layout_measure(meas)
+                for a, pl in zip(_measure_anns(meas), places):
+                    if pl["row"] < 0:
+                        continue
+                    cls = ("harmony" if a["kind"] == "harmony"
+                           else ("wedge" if a["kind"] == "wedge" else "direction"))
+                    out.append(dict(
+                        cls=cls, kind=a["kind"], wedge_type=a.get("wedge_type", ""),
+                        tick=a["tick"], offset=a["offset"], row=pl["row"],
+                        staff=a["staff"], x=x0 + pl["xrel"],
+                        y=y_top - _ANN_BASE - pl["row"] * _ANN_ROW_STEP,
+                        width=pl["width"], text=a["text"], group=(sys, pi, mi)))
+    return out
+
+
+def _wedge_d(e):
+    """楔形记号的 path d：中轴 = y - 4；渐强「<」左窄右宽、其余左宽右窄。"""
+    x, my = e["x"], e["y"] - 4
+    if e["wedge_type"] == "crescendo":
+        return "M%d %d L%d %d M%d %d L%d %d" % (
+            x, my, x + _WEDGE_W, my - _WEDGE_H, x, my, x + _WEDGE_W, my + _WEDGE_H)
+    return "M%d %d L%d %d M%d %d L%d %d" % (
+        x, my - _WEDGE_H, x + _WEDGE_W, my, x, my + _WEDGE_H, x + _WEDGE_W, my)
+
+
+def annotation_position_errors(xml_root, svg_root):
+    """和弦名 / 方向记号的落位与避让判据（#125，v1.313.0）。
+    逐条核对：文档顺序、class、data-kind / data-tick / data-offset /
+    data-row / data-staff、x / y（楔形按两段斜线 path 的 d）、文字内容；
+    同行相邻注记间距 >= 宽度 + 3px（不叠画）；楔形 stop 不落笔。"""
+    exp = _expected_annotations(xml_root)
+    got = [el for el in svg_root.iter()
+           if (el.get("class") or "") in ("harmony", "direction", "wedge")]
+    errs = []
+    for i in range(max(len(exp), len(got))):
+        if i >= len(exp):
+            errs.append(("多出的注记", got[i].get("x") or got[i].get("d"),
+                         "XML 无对应"))
+            continue
+        if i >= len(got):
+            errs.append(("第 %d 条注记漏画" % (i + 1), exp[i]["kind"],
+                         exp[i]["text"]))
+            continue
+        e, el = exp[i], got[i]
+        if (el.get("class") or "") != e["cls"]:
+            errs.append(("第 %d 条注记类别" % (i + 1), e["cls"], el.get("class")))
+            continue
+        if el.get("data-kind") != e["kind"]:
+            errs.append(("第 %d 条注记 data-kind" % (i + 1), e["kind"],
+                         el.get("data-kind")))
+        for attr, want in (("data-tick", e["tick"]), ("data-offset", e["offset"]),
+                           ("data-row", e["row"]), ("data-staff", e["staff"])):
+            if el.get(attr) != str(want):
+                errs.append(("第 %d 条注记 %s" % (i + 1, attr), want,
+                             el.get(attr)))
+        if e["cls"] == "wedge":
+            if el.get("data-wedge") != e["wedge_type"]:
+                errs.append(("第 %d 条楔形方向" % (i + 1), e["wedge_type"],
+                             el.get("data-wedge")))
+            if el.get("d") != _wedge_d(e):
+                errs.append(("第 %d 条楔形坐标" % (i + 1), _wedge_d(e),
+                             el.get("d")))
+        else:
+            if el.get("x") != str(e["x"]) or el.get("y") != str(e["y"]):
+                errs.append(("第 %d 条注记坐标" % (i + 1), (e["x"], e["y"]),
+                             (el.get("x"), el.get("y"))))
+            if (el.text or "") != e["text"]:
+                errs.append(("第 %d 条注记文字" % (i + 1), e["text"],
+                             el.text or ""))
+    # 同行不叠画：按实际画出的元素坐标核——同一小节同一行相邻注记的间距
+    # 必须 >= 前一条宽度 + 3px（宽度取该位置期望注记的估算宽度）。
+    by_row = {}
+    for i, e in enumerate(exp):
+        if i >= len(got):
+            break
+        el = got[i]
+        x = None
+        if e["cls"] == "wedge":
+            d = el.get("d") or ""
+            if d.startswith("M"):
+                try:
+                    x = int(d.split()[0][1:])
+                except (ValueError, IndexError):
+                    x = None
+        else:
+            try:
+                x = int(el.get("x"))
+            except (TypeError, ValueError):
+                x = None
+        if x is None:
+            continue
+        by_row.setdefault((e["group"], e["row"]), []).append(
+            (x, e["width"], e["text"]))
+    for items in by_row.values():
+        for a, b in zip(items, items[1:]):
+            if b[0] < a[0] + a[1] + _ANN_GAP:
+                errs.append(("同行注记重叠", (a[2], a[0], a[1]), (b[2], b[0])))
+    return errs
+
+
+def _expected_lyrics(xml_root):
+    """按渲染顺序（谱行 → part → 行内小节 → 音）还原每个歌词元素：
+    dict(x, y, verse, row, text, group)。文字在符头下方偏左 6px（x-6），
+    <extend/> 独占的延音补位画「—」偏左 4px（x-4）；第一行基线 staffY+62，
+    多段 <lyric> 按 number 在本小节首次出现的顺序分行、每行下移 14px。"""
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    shift = _sys_extra(xml_root)
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    out = []
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                verse_row = {}
+                for note in meas.findall("note"):
+                    vnode = note.find("voice")
+                    if vnode is None:
+                        voice = 1
+                    else:
+                        try:
+                            voice = int(vnode.text) if vnode.text else 0
+                        except ValueError:
+                            voice = 0
+                    dur = _dur_text(note)
+                    if note.find("chord") is not None:
+                        nx = last_x.get(voice, x0 + 96)
+                    else:
+                        nx = x0 + 96 + (pen.get(voice, 0) * usable) // total
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    staff = _staff_of(note)
+                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    for ly in note.findall("lyric"):
+                        txt = ly.findtext("text") or ""
+                        ext = ly.find("extend") is not None
+                        if not txt and not ext:
+                            continue
+                        num = _attr_int(ly, "number", 1)
+                        if num not in verse_row:
+                            verse_row[num] = len(verse_row)
+                        row = verse_row[num]
+                        y = sy + _LYRIC_BASE + row * _LYRIC_ROW_STEP
+                        out.append(dict(
+                            x=nx - (6 if txt else 4), y=y, verse=num, row=row,
+                            text=txt if txt else "—", group=(sys, pi, mi)))
+    return out
+
+
+def lyric_position_errors(xml_root, svg_root):
+    """歌词落位判据（#125，v1.313.0）：每条歌词必须挂在对应音符正下方，
+    核对坐标、文字、data-verse / data-row 与文档顺序（多一段分一行）。"""
+    exp = _expected_lyrics(xml_root)
+    got = [el for el in svg_root.iter()
+           if (el.get("class") or "") == "lyric"]
+    errs = []
+    for i in range(max(len(exp), len(got))):
+        if i >= len(exp):
+            errs.append(("多出的歌词", (got[i].get("x"), got[i].get("y")),
+                         got[i].text or ""))
+            continue
+        if i >= len(got):
+            errs.append(("第 %d 条歌词漏画" % (i + 1), exp[i]["text"],
+                         exp[i]["x"]))
+            continue
+        e, el = exp[i], got[i]
+        if el.get("x") != str(e["x"]) or el.get("y") != str(e["y"]):
+            errs.append(("第 %d 条歌词坐标" % (i + 1), (e["x"], e["y"]),
+                         (el.get("x"), el.get("y"))))
+        if (el.text or "") != e["text"]:
+            errs.append(("第 %d 条歌词文字" % (i + 1), e["text"], el.text or ""))
+        if el.get("data-verse") != str(e["verse"]):
+            errs.append(("第 %d 条歌词 data-verse" % (i + 1), e["verse"],
+                         el.get("data-verse")))
+        if el.get("data-row") != str(e["row"]):
+            errs.append(("第 %d 条歌词 data-row" % (i + 1), e["row"],
+                         el.get("data-row")))
+    return errs
+
+
 def compare_counts(xml_root, svg_root):
     """返回 [(项目, XML 数, SVG 数)]，只列不一致的。"""
     errs = []
@@ -1659,6 +2110,16 @@ def compare_counts(xml_root, svg_root):
     errs.extend(flag_position_errors(xml_root, svg_root))
     errs.extend(slur_position_errors(xml_root, svg_root))
     errs.extend(beam_position_errors(xml_root, svg_root))
+    errs.extend(lyric_position_errors(xml_root, svg_root))
+    errs.extend(annotation_position_errors(xml_root, svg_root))
+    # 方向记号（words / tempo / dynamics）与楔形记号不属 PAIRS：一个
+    # <direction> 可带多个 <direction-type>，楔形 stop 只收束不落笔。
+    anns = _expected_annotations(xml_root)
+    for cls in ("direction", "wedge"):
+        want = sum(1 for e in anns if e["cls"] == cls)
+        got = len(svg_root.findall('.//*[@class="%s"]' % cls))
+        if want != got:
+            errs.append((cls, want, got))
     return errs
 
 
@@ -1677,15 +2138,20 @@ def self_test():
     xml = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><staves>1</staves></attributes>'
-        '<note><pitch><step>C</step><octave>4</octave></pitch></note>'
+        '<note><pitch><step>C</step><octave>4</octave></pitch>'
+        '<lyric number="1"><text>春</text></lyric></note>'
         '<note><rest/></note><harmony/>'
-        '<tie type="stop"/><lyric><text>春</text></lyric>'
+        '<tie type="stop"/>'
         "</measure></part></score-partwise>")
     good = ET.fromstring(
         '<svg xmlns="http://www.w3.org/2000/svg">'
         '<g><ellipse class="notehead"/><path class="rest"/>'
-        '<text class="harmony"/><path class="tie"/>'
-        '<text class="lyric"/><line class="staff"/><line class="staff"/>'
+        '<text class="harmony" x="246" y="38" font-size="11" data-kind="harmony"'
+        ' data-tick="0" data-offset="0" data-row="0" data-staff="1"></text>'
+        '<path class="tie"/>'
+        '<text class="lyric" x="240" y="122" font-size="13" data-verse="1"'
+        ' data-row="0">春</text>'
+        '<line class="staff"/><line class="staff"/>'
         '<line class="staff"/><line class="staff"/><line class="staff"/>'
         '<text class="clef"/><text class="timesig"/><text class="timesig"/>'
         '</g></svg>')
@@ -1701,7 +2167,8 @@ def self_test():
     check(any(x[0] == "tie" for x in compare_counts(xml, missing)),
           "少一条延音线被点名，不放过")
     blank = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')
-    check(len(compare_counts(xml, blank)) == len(PAIRS) + 4,
+    # 4 类 PAIRS + tie / staff / clef / timesig 4 项 + 歌词/和弦注记落位 2 项 = 10
+    check(len(compare_counts(xml, blank)) == len(PAIRS) + 6,
           "空 SVG 的每一类符号都报缺失（不空转）")
     # 符干方向关系判据：单 part 单小节时 sy = TOP+0+0+20 = 60，
     # 中线 = sy+20 = 80。cy=70（中线上方）应朝下 y2>y1；
@@ -2468,6 +2935,187 @@ def self_test():
     check(len(beam_position_errors(beam_ch, beam_svg(
         [(1, "run", 240, 76, 290, 71), (1, "run", 240, 76, 290, 71)]))) == 1,
           "旧版按 3 个 <beam> 元素叠画 3 条梁被段数点名")
+    # ---- v1.313.0：歌词落位（#125）----
+    # 4/4 两颗四分音 C4/D4：y_top=60、符头 x=246/271；文字「春」x=240、
+    # extend 独占补位「—」x=267（均 x 偏左对齐），基线 staffY+62=122。
+    def qn_xml(step, extra=""):
+        return ('<note><pitch><step>%s</step><octave>4</octave></pitch>'
+                '<duration>480</duration><voice>1</voice><type>quarter</type>%s'
+                '</note>' % (step, extra))
+    ly_head = ('<score-partwise><part id="P1"><measure number="1">'
+               '<attributes><divisions>480</divisions></attributes>')
+
+    def lyr_svg(items):
+        body = "".join(
+            '<text class="lyric" x="%s" y="%s" font-size="13" data-verse="%s"'
+            ' data-row="%s">%s</text>' % it for it in items)
+        return ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g>' +
+                             body + '</g></svg>')
+
+    ly_xml = ET.fromstring(
+        ly_head + qn_xml("C", '<lyric number="1"><text>春</text></lyric>') +
+        qn_xml("D", '<lyric number="1"><extend/></lyric>') +
+        "</measure></part></score-partwise>")
+    check(lyric_position_errors(ly_xml, lyr_svg([
+        ("240", "122", "1", "0", "春"), ("292", "122", "1", "0", "—")])) == [],
+        "歌词挂在对应符头正下方：文字 x-6、extend 补位「—」x-4、基线 staffY+62")
+    check(len(lyric_position_errors(ly_xml, lyr_svg([
+        ("246", "122", "1", "0", "春"), ("292", "122", "1", "0", "—")]))) == 1,
+        "歌词不在符头正下方（x 错位）被点名")
+    check(len(lyric_position_errors(ly_xml, lyr_svg([
+        ("240", "102", "1", "0", "春"), ("292", "122", "1", "0", "—")]))) == 1,
+        "歌词基线不在 staffY+62 被点名")
+    check(len(lyric_position_errors(ly_xml, lyr_svg([
+        ("240", "122", "1", "0", "春"), ("290", "122", "1", "0", "—")]))) == 1,
+        "延音补位「—」按文字口径画成 x-6 被点名")
+    check(len(lyric_position_errors(ly_xml, lyr_svg([
+        ("240", "122", "1", "0", "春")]))) == 1,
+        "漏画一条延音补位被点名")
+    lv_xml = ET.fromstring(
+        ly_head + qn_xml("C", '<lyric number="1"><text>春</text></lyric>'
+                              '<lyric number="2"><text>spring</text></lyric>') +
+        "</measure></part></score-partwise>")
+    check(lyric_position_errors(lv_xml, lyr_svg([
+        ("240", "122", "1", "0", "春"),
+        ("240", "136", "2", "1", "spring")])) == [],
+        "同音两段歌词按 number 各占一行（第二行下移 14px）")
+    check(len(lyric_position_errors(lv_xml, lyr_svg([
+        ("240", "122", "1", "0", "春"),
+        ("240", "122", "2", "0", "spring")]))) >= 1,
+        "两段歌词挤在同一行（旧版只留最后一条）被点名")
+    # ---- v1.313.0：和弦名 / 方向记号落位与避让（#125）----
+    # 4/4 四颗四分音（x0=150，tick 0/480/960/1920 → 锚点 x=246/271/296/346）：
+    # C major(49) 占 246..295；G major 锚点 271 冲突右移到 298..347；A minor
+    # 带 offset 960（tick 1920）锚点 346 冲突（350+49 > 358）换第 1 行 x=346。
+    ha_xml = ET.fromstring(
+        ly_head +
+        '<harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>' +
+        qn_xml("C") +
+        '<harmony><root><root-step>G</root-step></root><kind>major</kind></harmony>' +
+        qn_xml("D") +
+        '<harmony><root><root-step>A</root-step></root>'
+        '<kind>minor</kind><offset>960</offset></harmony>' +
+        qn_xml("E") + qn_xml("F") +
+        "</measure></part></score-partwise>")
+    ha_exp = _expected_annotations(ha_xml)
+    check([(e["text"], e["x"], e["y"], e["row"], e["tick"], e["offset"])
+           for e in ha_exp] ==
+          [("C major", 246, 38, 0, 0, 0), ("G major", 298, 38, 0, 480, 0),
+           ("A minor", 346, 24, 1, 1920, 960)],
+          "和弦名按 tick 落 x：锚点冲突右移 3px、offset 计入 tick、行尾换行")
+
+    def anns_to_svg(exp, tweak=None):
+        body = []
+        for i, e in enumerate(exp):
+            e = dict(e)
+            if tweak:
+                tweak(i, e)
+            if e["cls"] == "wedge":
+                body.append(
+                    '<path class="wedge" fill="none" d="%s" data-kind="wedge"'
+                    ' data-wedge="%s" data-tick="%d" data-offset="%d"'
+                    ' data-row="%d" data-staff="%d"/>' % (
+                        _wedge_d(e), e["wedge_type"], e["tick"], e["offset"],
+                        e["row"], e["staff"]))
+            else:
+                txt = (e["text"].replace("&", "&amp;").replace("<", "&lt;")
+                       .replace(">", "&gt;"))
+                body.append(
+                    '<text class="%s" x="%d" y="%d" font-size="11"'
+                    ' data-kind="%s" data-tick="%d" data-offset="%d"'
+                    ' data-row="%d" data-staff="%d">%s</text>' % (
+                        e["cls"], e["x"], e["y"], e["kind"], e["tick"],
+                        e["offset"], e["row"], e["staff"], txt))
+        return ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g>' +
+                             "".join(body) + "</g></svg>")
+
+    check(annotation_position_errors(ha_xml, anns_to_svg(ha_exp)) == [],
+          "和弦名按拍位落位、冲突右移、行尾换行全套坐标与属性对账通过")
+    check(len(annotation_position_errors(ha_xml, anns_to_svg(
+        ha_exp, lambda i, e: e.update(x=212 + i * 40) if i >= 0 else None))) >= 3,
+        "旧版固定格位 x=212+i*40 被逐条点名（不同拍位同一格）")
+    check(len(annotation_position_errors(ha_xml, anns_to_svg(
+        ha_exp, lambda i, e: e.update(x=296) if i == 2 else None))) >= 1,
+        "忽略 <offset>（A minor 画到 tick 960 的 x=296）被点名")
+    check(len(annotation_position_errors(ha_xml, anns_to_svg(
+        ha_exp, lambda i, e: e.update(tick=960) if i == 2 else None))) >= 1,
+        "data-tick 与 XML 拍位不符被点名")
+    check(len(annotation_position_errors(ha_xml, anns_to_svg(
+        ha_exp, lambda i, e: e.update(x=246) if i == 1 else None))) >= 2,
+        "两条注记叠在同一 x（未避让）被坐标与重叠双点名")
+    check(len(annotation_position_errors(ha_xml, anns_to_svg(
+        ha_exp, lambda i, e: e.update(y=38) if i == 2 else None))) >= 1,
+        "换行注记仍在第 0 行 y（未向上错行）被点名")
+    # 方向记号：词 / 速度 / 力度按 tick 落位，楔形按起音落「<」/「>」、stop 不落笔。
+    # 序列：tempo(0)、wedge crescendo(0)、wedge stop(0)、note C、dynamics p
+    # 带 offset 480（tick 960）、note D、words Outro（tick 960）、note E/F。
+    wd_xml = ET.fromstring(
+        ly_head +
+        '<direction placement="above"><direction-type><metronome>'
+        '<beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome>'
+        '</direction-type><sound tempo="120"/></direction>'
+        '<direction placement="above"><direction-type>'
+        '<wedge type="crescendo" number="1"/></direction-type></direction>'
+        '<direction placement="above"><direction-type>'
+        '<wedge type="stop" number="1"/></direction-type></direction>' +
+        qn_xml("C") +
+        '<direction placement="above"><direction-type><dynamics><p/></dynamics>'
+        '</direction-type><offset>480</offset></direction>' +
+        qn_xml("D") +
+        '<direction placement="above"><direction-type><words>Outro</words>'
+        '</direction-type></direction>' +
+        qn_xml("E") + qn_xml("F") +
+        "</measure></part></score-partwise>")
+    wd_exp = _expected_annotations(wd_xml)
+    check([(e["cls"], e["kind"], e["tick"], e["offset"], e["x"], e["y"], e["text"])
+           for e in wd_exp] ==
+          [("direction", "tempo", 0, 0, 246, 38, "♩=120"),
+           ("wedge", "wedge", 0, 0, 284, 38, ""),
+           ("direction", "dynamics", 960, 480, 305, 38, "p"),
+           ("direction", "words", 960, 0, 315, 38, "Outro")],
+          "方向记号按拍位落位：速度/楔形/力度(offset)/词依次避让成一行，楔形 stop 不落笔")
+    check(annotation_position_errors(wd_xml, anns_to_svg(wd_exp)) == [],
+          "方向记号（含楔形两段斜线）全套坐标与属性对账通过")
+    check(_wedge_d(wd_exp[1]) == "M284 34 L302 29 M284 34 L302 39",
+          "渐强记号是左窄右宽的两段斜线（宽 18、开口半高 5、中线在基线 -4）")
+    check(len(annotation_position_errors(wd_xml, anns_to_svg(
+        wd_exp, lambda i, e: e.update(x=212 + i * 34) if i >= 0 else None))) >= 4,
+        "旧版方向固定格位 x=212+i*34 被逐条点名")
+    check(len(annotation_position_errors(wd_xml, anns_to_svg(
+        wd_exp, lambda i, e: e.update(x=271) if i == 2 else None))) >= 1,
+        "力度记号忽略 <offset>（画到 tick 480 的 x=271）被点名")
+    bad_stop = anns_to_svg(wd_exp)
+    bad_stop[0].append(ET.fromstring(
+        '<text class="direction" x="212" y="40" font-size="11">stop</text>'))
+    check(len(annotation_position_errors(wd_xml, bad_stop)) >= 1,
+        "楔形 stop 也落笔（旧版画成「>」水平线）被条数点名")
+    # 大谱表第二谱表的方向记号保留 data-staff 归属。
+    st2_xml = ET.fromstring(
+        ly_head + '<direction placement="above"><direction-type><dynamics>'
+        '<ff/></dynamics></direction-type><staff>2</staff></direction>' +
+        qn_xml("C") + "</measure></part></score-partwise>")
+    st2_exp = _expected_annotations(st2_xml)
+    check(len(st2_exp) == 1 and st2_exp[0]["staff"] == 2 and
+          st2_exp[0]["x"] == 246,
+          "大谱表第二谱表的方向记号保留 <staff> 归属（data-staff=2）")
+    # 四行注记：每行一个字宽 18*7=126 > 小节可用宽度 112，各占一行（行 0..3）；
+    # 系统整体下移 13px（y_top=73），行 y = 51 / 37 / 23 / 9（字顶贴页面顶）。
+    wide = ('<direction placement="above"><direction-type><words>%s</words>'
+            '</direction-type></direction>')
+    rh_xml = ET.fromstring(
+        ly_head + wide % ("A" * 18) + wide % ("B" * 18) + wide % ("C" * 18) +
+        wide % ("D" * 18) + qn_xml("C") +
+        "</measure></part></score-partwise>")
+    rh_exp = _expected_annotations(rh_xml)
+    check(_sys_extra(rh_xml) == [13] and
+          [(e["row"], e["y"]) for e in rh_exp] ==
+          [(0, 51), (1, 37), (2, 23), (3, 9)],
+          "四行注记把系统整体下移 13px（字顶贴页面顶不裁切），行号向上递增")
+    check(annotation_position_errors(rh_xml, anns_to_svg(rh_exp)) == [],
+          "四行注记避让坐标与系统留白新口径一致")
+    check(len(annotation_position_errors(rh_xml, anns_to_svg(
+        rh_exp, lambda i, e: e.update(y=e["y"] + 13)))) >= 4,
+        "仍按旧版 y（不下移留白）画四行注记被逐条点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
           "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
@@ -2531,8 +3179,9 @@ def main():
         for row in bad[:25]:
             print("  - %s %s %s" % row)
         return 1
-    print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/连梁/延音线/谱线/谱号"
-          "逐份与 MusicXML 相同；XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
+    print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
+          "谱线/谱号逐份与 MusicXML 相同（歌词与注记按拍位落位、分行避让）；"
+          "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 
 
