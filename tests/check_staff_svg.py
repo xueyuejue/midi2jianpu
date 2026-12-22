@@ -1888,7 +1888,8 @@ def _layout_measure(meas):
     首个注记从自己的锚点起排（锚点贴右缘、注定放不下也留在本行）。"""
     anns = _measure_anns(meas)
     total = _measure_ticks(meas)
-    places = [dict(row=-1, xrel=0, width=_ann_width(a)) for a in anns]
+    places = [dict(row=-1, xrel=0, width=_ann_width(a),
+                   text=_fold_svg_text(a["text"])) for a in anns]
 
     def run_lane(harmony, base):
         right = {}
@@ -1910,11 +1911,19 @@ def _layout_measure(meas):
                 if x + w <= _ANN_RIGHT:
                     break
                 r += 1
+            if a["kind"] != "wedge" and x + w > _ANN_RIGHT:
+                if w <= _ANN_RIGHT - 96:
+                    x = _ANN_RIGHT - w
+                else:
+                    places[i]["text"] = _fit_text_to_width(
+                        places[i]["text"], _ANN_RIGHT - x)
+                    w = _display_width(places[i]["text"])
             right[r] = x + w
             if r + 1 > top:
                 top = r + 1
             places[i]["row"] = r
             places[i]["xrel"] = x
+            places[i]["width"] = w
         return top
 
     h_rows = run_lane(True, 0)
@@ -1988,7 +1997,7 @@ def _expected_annotations(xml_root):
                         tick=a["tick"], offset=a["offset"], row=pl["row"],
                         staff=a["staff"], x=x0 + pl["xrel"],
                         y=y_top - _ANN_BASE - pl["row"] * _ANN_ROW_STEP,
-                        width=pl["width"], text=_fold_svg_text(a["text"]),
+                        width=pl["width"], text=pl["text"],
                         group=(sys, pi, mi)))
     return out
 
@@ -2007,11 +2016,37 @@ def annotation_position_errors(xml_root, svg_root):
     """和弦名 / 方向记号的落位与避让判据（#125，v1.313.0）。
     逐条核对：文档顺序、class、data-kind / data-tick / data-offset /
     data-row / data-staff、x / y（楔形按两段斜线 path 的 d）、文字内容；
-    同行相邻注记间距 >= 宽度 + 3px（不叠画）；楔形 stop 不落笔。"""
+    同行相邻注记间距 >= 宽度 + 3px（不叠画）；楔形 stop 不落笔；
+    每条注记的画出宽度不得越过小节右边界（超宽按同一尺子截断补 …）。"""
     exp = _expected_annotations(xml_root)
     got = [el for el in svg_root.iter()
            if (el.get("class") or "") in ("harmony", "direction", "wedge")]
     errs = []
+    # 独立尺子（#129）：不靠期望自证，按 SVG 里实际画出的 x 与文字宽度
+    # 核小节点边界（楔形取固定宽），旧版原样印长文字会在这里被点名。
+    for i, el in enumerate(got):
+        if i >= len(exp):
+            continue
+        e = exp[i]
+        x0 = _LEFT + _LABEL + (e["group"][2] % 4) * _MEAS_W
+        if e["cls"] == "wedge":
+            d = el.get("d") or ""
+            if not d.startswith("M"):
+                continue
+            try:
+                x = int(d.split()[0][1:])
+            except (ValueError, IndexError):
+                continue
+            w = _WEDGE_W
+        else:
+            try:
+                x = int(el.get("x"))
+            except (TypeError, ValueError):
+                continue
+            w = _display_width(_fold_svg_text(el.text or ""))
+        if x + w > x0 + _MEAS_W:
+            errs.append(("注记越过小节右边界", el.text or "",
+                         x + w - (x0 + _MEAS_W)))
     for i in range(max(len(exp), len(got))):
         if i >= len(exp):
             errs.append(("多出的注记", got[i].get("x") or got[i].get("d"),
@@ -2322,18 +2357,22 @@ def _display_width(s):
     return sum(11 if ord(ch) >= 0x2E80 else 7 for ch in s)
 
 
-def _fit_part_name(s):
-    """谱名显示文本：控制字符折成空格；超宽按 utf8Width 口径截断并补 …。"""
-    clean = _fold_svg_text(s)
-    if _display_width(clean) <= _PART_NAME_MAX:
-        return clean
-    budget = _PART_NAME_MAX - _ELLIPSIS_W
+def _fit_text_to_width(s, max_width):
+    """共用截断尺子：按 utf8Width 口径逐字装到预算，超宽补 …。"""
+    if _display_width(s) <= max_width:
+        return s
+    budget = max_width - _ELLIPSIS_W
     out = ''
-    for ch in clean:
+    for ch in s:
         if _display_width(out) + (11 if ord(ch) >= 0x2E80 else 7) > budget:
             break
         out += ch
     return out + '…'
+
+
+def _fit_part_name(s):
+    """谱名显示文本：控制字符折成空格；超宽按 utf8Width 口径截断并补 …。"""
+    return _fit_text_to_width(_fold_svg_text(s), _PART_NAME_MAX)
 
 
 def _expected_framework(xml_root):
@@ -3367,8 +3406,8 @@ def self_test():
     check([(e["text"], e["x"], e["y"], e["row"], e["tick"], e["offset"])
            for e in ha_exp] ==
           [("C major", 246, 38, 0, 0, 0), ("G major", 298, 38, 0, 480, 0),
-           ("A minor", 346, 24, 1, 1920, 960)],
-          "和弦名按 tick 落 x：锚点冲突右移 3px、offset 计入 tick、行尾换行")
+           ("A minor", 309, 24, 1, 1920, 960)],
+          "和弦名按 tick 落 x：锚点冲突右移 3px、offset 计入 tick、行尾换行的长名左移保留全文")
 
     def anns_to_svg(exp, tweak=None):
         body = []
@@ -3711,6 +3750,37 @@ def self_test():
         _expected_annotations(ctl_ha_xml),
         lambda i, e: e.update(text="D\r7")))) >= 1,
         "旧版和弦名原样嵌入回车被点名")
+    # ---- v1.317.0：长注记按小节右边界截断（与谱名同尺子，#129）----
+    check(_fit_text_to_width("Outro", _ANN_RIGHT - 96) == "Outro",
+          "短注记维持原文，不无谓补省略号")
+    check(_fit_text_to_width("Csus4/G", 37) == "Csus…"
+          and _display_width(_fit_text_to_width("Csus4/G", 37)) <= 37,
+          "和弦名按可用宽度 37px 截断补省略号（Csus…）")
+    check(_fit_text_to_width("超长中文段落名称" * 5, 112).endswith("…")
+          and _display_width(_fit_text_to_width("超长中文段落名称" * 5, 112)) <= 112,
+          "中文长段落按 112px 上限截断补省略号")
+    long_words = "超长中文段落名称" * 5
+    long_xml = ET.fromstring(
+        ly_head + '<direction placement="above"><direction-type><words>%s'
+        '</words></direction-type></direction>' % long_words +
+        qn_xml("C") + "</measure></part></score-partwise>")
+    long_exp = _expected_annotations(long_xml)
+    check(len(long_exp) == 1 and long_exp[0]["text"] == _fit_text_to_width(long_words, 112)
+          and long_exp[0]["x"] + long_exp[0]["width"] <= 150 + _MEAS_W,
+          "长方向记词从锚点 96 起按小节右边界截断，不再越出第 1 小节")
+    check(annotation_position_errors(long_xml, anns_to_svg(long_exp)) == [],
+          "截断后的长注记全套坐标/文字/宽度对账通过")
+    check(len(annotation_position_errors(long_xml, anns_to_svg(
+        long_exp, lambda i, e: e.update(text=long_words,
+                                        width=_display_width(long_words))))) >= 2,
+          "旧版把长段落原样印出（越过小节右边界）被文字与几何双点名")
+    check(_fit_part_name("Aftertouch Vocal") == _fit_text_to_width(
+        "Aftertouch Vocal", _PART_NAME_MAX),
+        "谱名与注记共用同一截断函数，不再各写一套")
+    # 四行注记仍各占一行（不因截断而合并），只是文字补 … 且展示宽度收敛。
+    check(len(rh_exp) == 4 and all(e["text"].endswith("…") for e in rh_exp)
+          and all(e["width"] <= _ANN_RIGHT - 96 for e in rh_exp),
+          "四行超宽注记仍分四行，文字按同尺子截断、展示宽度不越界")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
           "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
@@ -3777,7 +3847,7 @@ def main():
     print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
           "谱线/谱号/调号/拍号/临时记号逐份与 MusicXML 相同（歌词与注记按拍位落位、"
           "分行避让；调号横排、临时记号按小节作用域落位；谱名超宽截断避让、小节号与小节线逐条对账；"
-          "SVG 文本族控制字符折空格）；"
+          "SVG 文本族控制字符折空格、长注记按小节右边界截断补省略号）；"
           "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 

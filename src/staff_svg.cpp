@@ -643,12 +643,12 @@ void label(std::ostringstream& o, const char* cls, int x, int y,
 // 注记文字（和弦名 / 方向记号）：带 data-kind / data-tick / data-offset /
 // data-row / data-staff，供检查器按 XML 逐条核对落位与分行（v1.313.0）。
 void labelAnn(std::ostringstream& o, const char* cls, int x, int y,
-              const SvgAnn& a, int row) {
+              const SvgAnn& a, int row, const std::string& text) {
     o << "<text class=\"" << cls << "\" x=\"" << x << "\" y=\"" << y
       << "\" font-size=\"11\" data-kind=\"" << annKindName(a.kind)
       << "\" data-tick=\"" << a.tick << "\" data-offset=\"" << a.offset
       << "\" data-row=\"" << row << "\" data-staff=\"" << a.staff
-      << "\">" << svgText(a.text) << "</text>\n";
+      << "\">" << svgText(text) << "</text>\n";
 }
 
 void dotMark(std::ostringstream& o, int cx, int cy) {
@@ -1129,30 +1129,26 @@ int annWidth(const SvgAnn& a) {
     return a.kind == AnnKind::Wedge ? WEDGE_W : utf8Width(a.text);
 }
 
-// 谱名显示文本（v1.315.0）：控制字符（换行/制表/ESC）在 SVG <text> 中会拆行，
-// 一律折成空格；宽度超过 PART_NAME_MAX 时按 utf8Width 口径逐字截断（保留省略号），
-// 避免长名压到第一小节的谱号/调号与小节号。
-std::string fitPartName(const std::string& s) {
-    std::string clean;
-    clean.reserve(s.size());
-    clean = foldControlChars(s);
-    if (utf8Width(clean) <= PART_NAME_MAX) return clean;
-    const int budget = PART_NAME_MAX - ELLIPSIS_W;
+// 共用截断尺子（v1.317.0）：同一 utf8Width 口径供谱名与长注记使用。
+// 超宽时逐码点装到 budget，再补省略号；控制字符在调用前已折成空格。
+std::string fitTextToWidth(const std::string& s, int maxWidth) {
+    if (utf8Width(s) <= maxWidth) return s;
+    const int budget = maxWidth - ELLIPSIS_W;
     std::string out;
     int w = 0;
-    for (size_t i = 0; i < clean.size();) {
-        const unsigned char c = (unsigned char)clean[i];
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
         size_t len = 1;
         if ((c & 0xE0) == 0xC0) len = 2;
         else if ((c & 0xF0) == 0xE0) len = 3;
         else if ((c & 0xF8) == 0xF0) len = 4;
-        if (i + len > clean.size()) len = 1;
+        if (i + len > s.size()) len = 1;
         int cp = c;
         for (size_t k = 1; k < len; ++k)
-            cp = (cp << 6) | ((unsigned char)clean[i + k] & 0x3F);
+            cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
         const int cw = (cp >= 0x2E80) ? 11 : 7;
         if (w + cw > budget) break;
-        out.append(clean, i, len);
+        out.append(s, i, len);
         w += cw;
         i += len;
     }
@@ -1160,10 +1156,18 @@ std::string fitPartName(const std::string& s) {
     return out;
 }
 
+// 谱名显示文本（v1.315.0）：控制字符（换行/制表/ESC）在 SVG <text> 中会拆行，
+// 一律折成空格；宽度超过 PART_NAME_MAX 时按 utf8Width 口径逐字截断（保留省略号），
+// 避免长名压到第一小节的谱号/调号与小节号。
+std::string fitPartName(const std::string& s) {
+    return fitTextToWidth(foldControlChars(s), PART_NAME_MAX);
+}
+
 struct AnnPlace {
     int row = -1;   // -1 = 不画（楔形 stop 只收束不落笔）
     int xrel = 0;   // 相对小节原点的 x
     int width = 0;
+    std::string text;  // 实际印出的文字（超宽按小节右边界截断并补省略号）
 };
 
 // 小节注记排布（v1.313.0）：两套独立行带——和弦名占最贴近谱表的下方行带，
@@ -1187,7 +1191,7 @@ int layoutMeasure(const SvgMeasure& m, std::vector<AnnPlace>& out) {
             if (a.kind == AnnKind::Wedge && a.wedgeType == "stop") continue;
             const long tk = std::min(a.tick, total);
             const int anchor = 96 + (int)(tk * usable / total);
-            const int w = annWidth(a);
+            int w = annWidth(a);
             int r = base;
             int x = anchor;
             for (;;) {
@@ -1196,6 +1200,20 @@ int layoutMeasure(const SvgMeasure& m, std::vector<AnnPlace>& out) {
                 x = std::max(anchor, it->second + ANN_GAP);
                 if (x + w <= ANN_RIGHT) break;
                 ++r;
+            }
+            // 空行从锚点起放不下时：宽度本身装得进小节就左移到刚好不越界，
+            // 保留全文（短和弦名）；真的超长才按剩余宽度截断补省略号。
+            // 楔形宽度固定不裁；有左邻的注记仍按原逻辑换行，不改既有避让。
+            if (a.kind != AnnKind::Wedge && x + w > ANN_RIGHT) {
+                if (w <= ANN_RIGHT - 96) {
+                    x = ANN_RIGHT - w;
+                    out[i].text = a.text;
+                } else {
+                    out[i].text = fitTextToWidth(a.text, ANN_RIGHT - x);
+                    w = utf8Width(out[i].text);
+                }
+            } else {
+                out[i].text = a.text;
             }
             right[r] = x + w;
             if (r + 1 > top) top = r + 1;
@@ -1350,7 +1368,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                         o << "\"/>\n";
                     } else {
                         labelAnn(o, a.kind == AnnKind::Harmony ? "harmony" : "direction",
-                                 ax, ay, a, pl.row);
+                                 ax, ay, a, pl.row, pl.text);
                     }
                 }
 

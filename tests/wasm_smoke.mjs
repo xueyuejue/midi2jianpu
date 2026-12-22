@@ -7380,6 +7380,37 @@ check(!t142.includes('3(7 )'),
   check(!svgC.includes('Sec\r\nA\tB'),
     'WASM SVG 不再把控制字符原样塞进 <text>');
 }
+// ---- v1.317.0：长注记按小节右边界收敛（#129）----
+{
+  const um = path.join(FIXTURES, 'utf8_marker.mid');
+  if (existsSync(um)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(um)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgU = g.call('midi2jianpu_staff_svg', -1, 1);
+    check(svgU.includes('>超长中文段落名称超…</text>')
+          && svgU.includes('>ABCDEFGHIJABCDE…</text>')
+          && svgU.includes('>副歌第一段从这里开…</text>')
+          && !svgU.includes('超长中文段落名称超长中文段落名称超长中文段落名称超长中文段落名称超长中文段落名称'),
+      'WASM SVG 三条超长方向记词按 112px 截断补省略号，不再越出小节',
+      (svgU.match(/data-kind="words"[^>]*>[^<]*/g) || []).slice(0, 3).join(' | '));
+  }
+  const pt = path.join(FIXTURES, 'parts.mid');
+  if (existsSync(pt)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(pt)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgP = g.call('midi2jianpu_staff_svg', -1, 1);
+    check(svgP.includes('<text class="harmony" x="939" y="38" font-size="11" '
+                        + 'data-kind="harmony" data-tick="1440" data-offset="0" '
+                        + 'data-row="0" data-staff="1">Csus4/G</text>')
+          && !svgP.includes('<text class="harmony" x="951"'),
+      'WASM SVG 行尾短和弦名左移到 x=939 保留全文（旧版 x=951 越界）',
+      (svgP.match(/class="harmony"[^>]*>[^<]*/g) || []).slice(-1)[0]);
+  }
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

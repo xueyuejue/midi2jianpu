@@ -17195,11 +17195,11 @@ int main() {
                         "data-row=\"0\" data-staff=\"1\">C major</text>") !=
                   std::string::npos &&
               hAnn.find("x=\"298\" y=\"38\"") != std::string::npos &&
-              hAnn.find("<text class=\"harmony\" x=\"346\" y=\"24\" font-size=\"11\" "
+              hAnn.find("<text class=\"harmony\" x=\"309\" y=\"24\" font-size=\"11\" "
                         "data-kind=\"harmony\" data-tick=\"1920\" data-offset=\"960\" "
                         "data-row=\"1\" data-staff=\"1\">A minor</text>") !=
                   std::string::npos,
-              "和弦名按 tick 落 x：锚点冲突右移 3px、<offset> 计入 tick、行尾换行到第 1 行");
+              "和弦名按 tick 落 x：锚点冲突右移 3px、<offset> 计入 tick、行尾换行的长名左移保留全文");
         const std::string dAnn = renderStaffSvg(
             slHead +
             "<direction placement=\"above\"><direction-type><metronome>"
@@ -17270,7 +17270,7 @@ int main() {
             q4("C") + slTail);
         check(many.find("<text class=\"direction\" x=\"246\" y=\"9\" font-size=\"11\" "
                         "data-kind=\"words\" data-tick=\"0\" data-offset=\"0\" "
-                        "data-row=\"3\" data-staff=\"1\">DDDDDDDDDDDDDDDDDD</text>") !=
+                        "data-row=\"3\" data-staff=\"1\">DDDDDDDDDDDDDDD…</text>") !=
                   std::string::npos &&
               many.find("<line class=\"staff\" x1=\"150\" y1=\"73\" x2=\"360\" y2=\"73\" "
                         "stroke-width=\"1\"/>") != std::string::npos &&
@@ -17401,6 +17401,50 @@ int main() {
             check(svg.find(">L M N</text>") != std::string::npos &&
                   svg.find("L\tM\nN") == std::string::npos,
                   "歌词里的 TAB/换行折成空格，SVG 不再嵌入原样控制字符");
+        }
+        // v1.317.0：长注记按小节右边界收敛（#129，短名左移保留、超长截断补 …）。
+        {
+            const std::string head =
+                "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<attributes><divisions>480</divisions></attributes>";
+            const std::string whole =
+                "<note><pitch><step>C</step><octave>4</octave></pitch>"
+                "<duration>1920</duration><voice>1</voice><type>whole</type></note>"
+                "</measure></part></score-partwise>";
+            const std::string longWords =
+                "\xe8\xb6\x85\xe9\x95\xbf\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe5\x90\x8d\xe7\xa7\xf0"
+                "\xe8\xb6\x85\xe9\x95\xbf\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe5\x90\x8d\xe7\xa7\xf0"
+                "\xe8\xb6\x85\xe9\x95\xbf\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe5\x90\x8d\xe7\xa7\xf0"
+                "\xe8\xb6\x85\xe9\x95\xbf\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe5\x90\x8d\xe7\xa7\xf0"
+                "\xe8\xb6\x85\xe9\x95\xbf\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe5\x90\x8d\xe7\xa7\xf0";
+            const std::string svgLong = renderStaffSvg(
+                head + "<direction><direction-type><words>" + longWords +
+                "</words></direction-type></direction>" + whole);
+            check(svgLong.find("<text class=\"direction\" x=\"246\" y=\"38\" font-size=\"11\" "
+                               "data-kind=\"words\" data-tick=\"0\" data-offset=\"0\" "
+                               "data-row=\"0\" data-staff=\"1\">"
+                               "\xe8\xb6\x85\xe9\x95\xbf\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe5\x90\x8d\xe7\xa7\xf0\xe8\xb6\x85\xe2\x80\xa6</text>") !=
+                      std::string::npos &&
+                  svgLong.find(longWords) == std::string::npos,
+                  "40 字方向记词按 112px 截断补省略号，不再越过小节右边界");
+            const std::string svgShort = renderStaffSvg(
+                head + "<direction><direction-type><words>Outro</words>"
+                "</direction-type></direction>" + whole);
+            check(svgShort.find("<text class=\"direction\" x=\"246\" y=\"38\" font-size=\"11\" "
+                                "data-kind=\"words\" data-tick=\"0\" data-offset=\"0\" "
+                                "data-row=\"0\" data-staff=\"1\">Outro</text>") !=
+                      std::string::npos &&
+                  svgShort.find("\xe2\x80\xa6") == std::string::npos,
+                  "短方向记词维持原文，不无谓补省略号");
+            const std::string svgChord = renderStaffSvg(
+                head + "<harmony><root><root-step>C</root-step></root>"
+                "<kind text=\"sus4/G\">sus4</kind><offset>1440</offset></harmony>" + whole);
+            check(svgChord.find("<text class=\"harmony\" x=\"309\" y=\"38\" font-size=\"11\" "
+                                "data-kind=\"harmony\" data-tick=\"1440\" data-offset=\"1440\" "
+                                "data-row=\"0\" data-staff=\"1\">Csus4/G</text>") !=
+                      std::string::npos &&
+                  svgChord.find("x=\"346\"") == std::string::npos,
+                  "行尾短和弦名左移到 x=309 保留全文（旧版 x=346 越出小节 10px）");
         }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");

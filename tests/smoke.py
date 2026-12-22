@@ -9006,6 +9006,33 @@ def main():
             check(rc2 == 0 and open(vs + ".again", "rb").read() ==
                   open(vs, "rb").read(), "折叠后的 SVG 逐字节可重现")
 
+    group("[201] v1.317.0 长注记按小节右边界收敛：短名左移保留、超长截断补省略号")
+    mid201um = os.path.join(FIXTURES, "utf8_marker.mid")
+    s201um = os.path.join(tmp, "ann_um.svg")
+    rc201um, _, se201um = run(exe, mid201um, "--svg", s201um)
+    check(rc201um == 0, "长段落名素材 SVG 导出成功", se201um[-200:])
+    if rc201um == 0:
+        t201um = open(s201um, encoding="utf-8").read()
+        check(">超长中文段落名称超…</text>" in t201um and
+              ">ABCDEFGHIJABCDE…</text>" in t201um and
+              ">副歌第一段从这里开…</text>" in t201um and
+              "超长中文段落名称超长中文段落名称超长中文段落名称超长中文段落名称超长中文段落名称" not in t201um,
+              "三条超长方向记词都按 112px 截断补 …，不再越出小节右边界")
+        rc201again, _, _ = run(exe, mid201um, "--svg", s201um + ".again")
+        check(rc201again == 0 and open(s201um + ".again", "rb").read() ==
+              open(s201um, "rb").read(), "截断后的 SVG 逐字节可重现")
+    mid201pt = os.path.join(FIXTURES, "parts.mid")
+    s201pt = os.path.join(tmp, "ann_parts.svg")
+    rc201pt, _, se201pt = run(exe, mid201pt, "--svg", s201pt)
+    check(rc201pt == 0, "行尾和弦名素材 SVG 导出成功", se201pt[-200:])
+    if rc201pt == 0:
+        t201pt = open(s201pt, encoding="utf-8").read()
+        check('<text class="harmony" x="939" y="38" font-size="11" '
+              'data-kind="harmony" data-tick="1440" data-offset="0" '
+              'data-row="0" data-staff="1">Csus4/G</text>' in t201pt and
+              '<text class="harmony" x="951"' not in t201pt,
+              "行尾短和弦名左移到 x=939 保留全文（旧版 x=951 越出小节 10px）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

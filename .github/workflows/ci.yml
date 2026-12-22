@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2558 项）
+      - name: 单元测试（2561 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -340,14 +340,14 @@ jobs:
           python3 tests/check_lyric_sync.py --self-test
           python3 tests/check_lyric_sync.py
 
-      - name: SVG 五线谱产物对账（178 项自测 + 130 份素材）
+      - name: SVG 五线谱产物对账（186 项自测 + 130 份素材）
         # SVG 只从 MusicXML 再渲染一次；逐份数 SVG 元素并与 XML 标记对账，
         # 顺带核「加 --svg 不改 XML」与「同输入逐字节同输出」。
         run: |
           python3 tests/check_staff_svg.py --self-test
           python3 tests/check_staff_svg.py build/midi2jianpu
 
-      - name: CLI 端到端冒烟（200 组）
+      - name: CLI 端到端冒烟（201 组）
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 
