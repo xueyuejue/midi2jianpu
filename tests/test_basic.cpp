@@ -17446,6 +17446,70 @@ int main() {
                   svgChord.find("x=\"346\"") == std::string::npos,
                   "行尾短和弦名左移到 x=309 保留全文（旧版 x=346 越出小节 10px）");
         }
+        // v1.318.0：歌词超宽按小节可用宽度夹回/截断（#130）。
+        {
+            const std::string head =
+                "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<attributes><divisions>480</divisions></attributes>";
+            auto noteWithLyric = [&](const char* step, const std::string& lyric) {
+                return std::string("<note><pitch><step>") + step +
+                    "</step><octave>4</octave></pitch><duration>480</duration>"
+                    "<voice>1</voice><type>quarter</type><lyric number=\"1\"><text>" +
+                    lyric + "</text></lyric></note>";
+            };
+            const std::string fat(60, 'A');
+            const std::string svgFat = renderStaffSvg(
+                head + noteWithLyric("C", fat) + "</measure></part></score-partwise>");
+            // x=156 起、196px 宽（27 个 A + …），右缘 352 <= 358。
+            check(svgFat.find("<text class=\"lyric\" x=\"156\" y=\"122\" font-size=\"13\" "
+                              "data-verse=\"1\" data-row=\"0\">"
+                              "AAAAAAAAAAAAAAAAAAAAAAAAAAA\xe2\x80\xa6</text>") !=
+                      std::string::npos &&
+                  svgFat.find(fat) == std::string::npos,
+                  "60 个 A 的长音节夹到 x=156 后按 362px 截断补省略号");
+            const std::string svgShort = renderStaffSvg(
+                head + noteWithLyric("C", "\xe6\x98\xa5") +
+                "</measure></part></score-partwise>");
+            check(svgShort.find("<text class=\"lyric\" x=\"240\" y=\"122\" font-size=\"13\" "
+                                "data-verse=\"1\" data-row=\"0\">\xe6\x98\xa5</text>") !=
+                      std::string::npos &&
+                  svgShort.find("\xe2\x80\xa6") == std::string::npos,
+                  "短歌词维持原文 x=240、不无谓补省略号");
+            const std::string svgTwo = renderStaffSvg(
+                head + noteWithLyric("A", std::string(40, 'a')) +
+                noteWithLyric("B", std::string(40, 'b')) +
+                "</measure></part></score-partwise>");
+            // 首条夹回 156 按 202px 截断成 27 个 a + …（196px，区间 [156,352)）；
+            // 次条右移放不下（352+1+280 > 358）→ 夹回 156 撞前段 → 截到前段右缘 +1
+            // （x=353），余 5px 连省略号（7px）都放不下 → 空串占位（w=0，不越界不叠字）。
+            check(svgTwo.find("<text class=\"lyric\" x=\"156\" y=\"122\" font-size=\"13\" "
+                              "data-verse=\"1\" data-row=\"0\">"
+                              "aaaaaaaaaaaaaaaaaaaaaaaaaaa\xe2\x80\xa6</text>") !=
+                      std::string::npos &&
+                  svgTwo.find("<text class=\"lyric\" x=\"353\" y=\"122\" font-size=\"13\" "
+                              "data-verse=\"1\" data-row=\"0\"></text>") !=
+                      std::string::npos &&
+                  svgTwo.find(">bbbb") == std::string::npos,
+                  "两条 280px 长歌词：首条夹回截断，次条截到前段右缘 +1 后空串占位");
+            const std::string svgEdge = renderStaffSvg(
+                head + noteWithLyric("C", "1") + noteWithLyric("D", "2") +
+                noteWithLyric("E", "3") + noteWithLyric("F", std::string(30, 'z')) +
+                "</measure></part></score-partwise>");
+            // 第 4 个符头 x=298 → 歌词起笔 292；30 个 z 宽 210px、292+210 > 358：
+            // 先只夹左缘到 maxLeft=156，右缘 292+210 仍 > 358 → 按剩余 202px 截断成
+            // 27 个 z + …（196px，右缘 352 <= 358）。
+            check(svgEdge.find("<text class=\"lyric\" x=\"298\" y=\"122\" font-size=\"13\" "
+                              "data-verse=\"1\" data-row=\"0\">"
+                              "zzzzzzz\xe2\x80\xa6</text>") !=
+                      std::string::npos && svgEdge.find(">zzzzzzzzzzzzzzzzzzzzzzzzzzzz\xe2\x80\xa6") == std::string::npos,
+                  "贴右缘第 4 颗歌词只留前段右缘后 x=298 起按 54px 截断补省略号（7 个 z + …）");
+            const std::string svgExact = renderStaffSvg(
+                head + noteWithLyric("C", std::string(50, 'q')) +
+                "</measure></part></score-partwise>");
+            check(svgExact.find(">qqqqqqqqqqqqqqqqqqqqqqqqqqq\xe2\x80\xa6</text>") !=
+                      std::string::npos,
+                  "350px 歌词夹回后不被无谓裁短（截断后仍 196px）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

@@ -565,6 +565,11 @@ const int WEDGE_H = 5;
 // 超长谱名会盖住第一小节的小节号与谱号，超限时按 utf8Width 口径截断并补 …。
 const int PART_NAME_MAX = LABEL - 8;
 const int ELLIPSIS_W = 7;
+// 歌词可用宽度（v1.318.0）：歌词从符头下方 x-6 起排，小节点右边界是
+// MEAS_W-2，可用总宽 = MEAS_W-2-6 = 362px；多段歌词各占一行、互不压字，
+// 长音节（整句英文 / 长串）原本一路画到小节外压住下一小节符头，超限时
+// 按同一把 utf8Width 尺子截断并补 …。
+const int LYRIC_MAX = MEAS_W - 8;
 // 调号 / 临时记号的横向几何（v1.314.0）：调号从 x+44 起每个符号横向排开
 // 9px（旧版 x 不前进，多个升降号全叠在同一列、5px 间距互相压字）；拍号接在
 // 调号实际宽度之后（44 + 9*|fifths| + 12，原公式已按 9px/枚预留宽度）；
@@ -576,17 +581,64 @@ const int ACC_OFF = 19;
 const int ACC_W = 9;
 const int ACC_STEP = 9;
 
+std::string fitTextToWidth(const std::string& s, int maxWidth);
+int utf8Width(const std::string& s);
+
 // 歌词绘制（v1.313.0）：文字在符头正下方偏左 6px（x-6），只有 <extend/> 没有
 // <text> 的延音补位画「—」并偏左 4px；每段一行（data-verse = number，
 // data-row = 行号）。休止符上的歌词也走这里（旧版只在 drawNote 里画）。
-void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY) {
+// 歌词落位（v1.318.0，#130）：右边界 right = 小节左缘 + MEAS_W - 2，可用总宽
+// LYRIC_MAX。每条先夹进小节可用区间：左缘 clamp 到 right - LYRIC_MAX（原文
+// 装得下时左缘不动），再按剩余宽度截断补 …（尺子与谱名/注记同一把）。再按
+// 同一行已占区间避让：与前段重叠时先试右移到前段右缘 +1；放不下就夹回
+// 可用区间左缘；仍与前段重叠才截断到前段右缘之后。ranges 按 row 记本小节
+// 已占像素区间，随渲染顺序推进（karaoke.mid 的 "Hello" 让延音「—」）。
+void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY,
+                int measureLeft,
+                std::map<int, std::vector<std::pair<int, int>>>& ranges) {
+    const int right = measureLeft + MEAS_W - 2;
+    const int maxLeft = right - LYRIC_MAX;
     for (const auto& ly : n.lyrics) {
         const int y = staffY + LYRIC_BASE + ly.row * LYRIC_ROW_STEP;
         const bool dash = ly.text.empty() && ly.extend;
-        o << "<text class=\"lyric\" x=\"" << (dash ? x - 4 : x - 6) << "\" y=\""
+        int lx = x - (dash ? 4 : 6);
+        std::string shown = dash ? std::string("—") : ly.text;
+        // 右缘越界才夹回（宽 <= 可用总宽的维持原文左缘），再按剩余宽度截断。
+        if (lx + utf8Width(shown) > right) {
+            if (lx > maxLeft) lx = maxLeft;
+            shown = fitTextToWidth(shown, right - lx);
+            // 夹回后剩余宽度仍小于省略号本身（如右缘仅余 5px）：不硬塞越界的「…」，
+            // 整条退到可用区间左缘按 LYRIC_MAX 截断，保证右缘不越界。
+            if (lx + utf8Width(shown) > right) {
+                lx = maxLeft;
+                shown = fitTextToWidth(shown, right - lx);
+            }
+        }
+        int w = utf8Width(shown);
+        auto& rs = ranges[ly.row];
+        for (size_t k = rs.size(); k-- > 0;) {
+            const int a = rs[k].first, b = rs[k].second;
+            if (lx >= b && lx + w <= right) break;   // 在前段右侧且不越界
+            if (lx + w <= a) break;                  // 在前段左侧（正常顺序）
+            // 与前段重叠：右移要「整条（截断前宽度）放得下」才右移（karaoke 的
+            // "Hello" 让「—」）；否则夹回可用区间左缘；夹回后仍撞前段就截断到
+            // 前段右缘之后。
+            if (b + 1 + w <= right) { lx = b + 1; break; }
+            lx = maxLeft;
+            if (lx < b) {
+                shown = fitTextToWidth(shown, right - (b + 1));
+                lx = b + 1;
+                w = utf8Width(shown);
+                // 前段右缘之后只剩数 px、连省略号都放不下：空串占位（不越界、不叠字）。
+                if (lx + w > right) { shown.clear(); w = 0; }
+            }
+            break;
+        }
+        rs.push_back(std::make_pair(lx, lx + w));
+        o << "<text class=\"lyric\" x=\"" << lx << "\" y=\""
           << y << "\" font-size=\"13\" data-verse=\"" << ly.number
           << "\" data-row=\"" << ly.row << "\">"
-          << (dash ? std::string("—") : svgText(ly.text)) << "</text>\n";
+          << (dash ? shown : svgText(shown)) << "</text>\n";
     }
 }
 
@@ -1395,6 +1447,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                     const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
                     nyv[ni] = noteY(m, n, sy);
                 }
+                std::map<int, std::vector<std::pair<int, int>>> lyricRanges;
                 std::vector<int> axv;
                 const std::vector<int> accv =
                     layoutAccidentals(m, nxv, nyv, axv);
@@ -1409,7 +1462,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                                   beamPlan.dir[ni], beamPlan.tipY[ni]);
                     if (!n.rest && accv[ni] != ACC_NONE)
                         drawAccidental(o, axv[ni], ny + 5, accv[ni]);
-                    drawLyrics(o, n, nx, sy);
+                    drawLyrics(o, n, nx, sy, x, lyricRanges);
                     // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
                     // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
                     // 一条零长度弧线并把真正的上一段连音线吞掉（#87 同类）。

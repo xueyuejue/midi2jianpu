@@ -9033,6 +9033,46 @@ def main():
               '<text class="harmony" x="951"' not in t201pt,
               "行尾短和弦名左移到 x=939 保留全文（旧版 x=951 越出小节 10px）")
 
+    group("[202] v1.318.0 歌词超宽：按小节可用宽度夹回/截断补省略号，不越小节右边界")
+    def vlq(n):
+        o = bytearray([n & 127]); n >>= 7
+        while n:
+            o.append((n & 127) | 128); n >>= 7
+        return bytes(reversed(o))
+    def meta(k, r):
+        return b'\xFF' + bytes([k]) + vlq(len(r)) + r
+    def evs_to_mid(evs):
+        bd = bytearray(); last = 0
+        for t, raw in evs:
+            bd += vlq(t - last) + raw; last = t
+        return (b'MThd' + struct.pack('>IHHH', 6, 0, 1, 480) +
+                b'MTrk' + struct.pack('>I', len(bd)) + bytes(bd))
+    m202 = os.path.join(tmp, "lyric_long.mid")
+    with open(m202, "wb") as f:
+        f.write(evs_to_mid([
+            (0, meta(0x03, b"LyrLong")), (0, b'\xC0\x00'),
+            (0, b'\x90\x3C\x50'), (0, meta(0x05, b"A" * 60)),
+            (480, b'\x80\x3C\x40'), (480, meta(0x2F, b'')),
+        ]))
+    s202a = os.path.join(tmp, "lyric_long.svg")
+    s202b = os.path.join(tmp, "lyric_long_two.svg")
+    rc202a, _, se202a = run(exe, m202, "--svg", s202a)
+    check(rc202a == 0, "长歌词素材 SVG 导出成功", se202a[-160:])
+    if rc202a == 0:
+        t202a = open(s202a, encoding="utf-8").read()
+        check('<text class="lyric" x="156" y="122" font-size="13" data-verse="1" '
+              'data-row="0">AAAAAAAAAAAAAAAAAAAAAAAAAAA…</text>' in t202a and
+              "A" * 60 not in t202a,
+              "60 个 A 的长音节夹到 x=156 后按 362px 截断补省略号")
+    rc202b, _, se202b = run(exe, os.path.join(FIXTURES, "karaoke.mid"), "--svg", s202b)
+    check(rc202b == 0, "karaoke SVG 导出成功", se202b[-160:])
+    if rc202b == 0:
+        t202b = open(s202b, encoding="utf-8").read()
+        # karaoke.mid 8 条歌词都短：不补省略号、不裁字；但 Hello（x=500 宽 35）后的
+        # 延音「—」右移到 536，不再压在 Hello 上。
+        check(t202b.count('class="lyric"') == 8 and "…" not in t202b and
+              'x="536" y="122"' in t202b and 'x="527"' not in t202b,
+              "短歌词素材不补省略号，同小节同行叠字右移避让（Hello 后「—」500→536）")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

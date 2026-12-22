@@ -7411,6 +7411,40 @@ check(!t142.includes('3(7 )'),
       (svgP.match(/class="harmony"[^>]*>[^<]*/g) || []).slice(-1)[0]);
   }
 }
+// ---- v1.318.0：歌词超宽按小节可用宽度夹回/截断（#130）----
+{
+  const vlq = n => { const o = [n & 0x7F]; n >>>= 7; while (n) { o.unshift((n & 0x7F) | 0x80); n >>>= 7; } return o; };
+  const meta = (t, raw) => [0xFF, t, ...vlq(raw.length), ...raw];
+  const evs = [
+    [0, meta(0x03, [...'LyrLong'].map(c => c.charCodeAt(0)))],
+    [0, [0xC0, 0x00]], [0, [0x90, 0x3C, 0x50]],
+    [0, meta(0x05, new Array(60).fill(0x41))],
+    [480, [0x80, 0x3C, 0x40]], [480, meta(0x2F, [])],
+  ];
+  const body = []; let last = 0;
+  for (const [tick, ...raw] of evs) { body.push(...vlq(tick - last), ...raw.flat()); last = tick; }
+  const hdr = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0];
+  const trk = [0x4D, 0x54, 0x72, 0x6B, (body.length >>> 24) & 255, (body.length >>> 16) & 255, (body.length >>> 8) & 255, body.length & 255];
+  const g = makeCaller(mod);
+  g.setMidi(new Uint8Array([...hdr, ...trk, ...body]));
+  g.setLyrics('');
+  const svgL = g.call('midi2jianpu_staff_svg', -1, 1);
+  check(svgL.includes('<text class="lyric" x="156" y="122" font-size="13" data-verse="1" data-row="0">AAAAAAAAAAAAAAAAAAAAAAAAAAA…</text>')
+        && !svgL.includes('A'.repeat(60)),
+    'WASM SVG 60 个 A 的长音节夹到 x=156 后按 362px 截断补省略号',
+    (svgL.match(/class="lyric"[^>]*>[^<]*/) || [''])[0]);
+  const kt = path.join(FIXTURES, 'karaoke.mid');
+  if (existsSync(kt)) {
+    const g2 = makeCaller(mod);
+    g2.setMidi(new Uint8Array(readFileSync(kt)));
+    g2.setLyrics('');
+    g2.setUseMidiLyrics(1);
+    const svgT = g2.call('midi2jianpu_staff_svg', -1, 1);
+    check((svgT.match(/class="lyric"/g) || []).length === 8 && !svgT.includes('…')
+          && svgT.includes('x="536" y="122"') && !svgT.includes('x="527"'),
+      'WASM SVG 短歌词不补省略号，Hello 后「—」右移避让（500→536）');
+  }
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

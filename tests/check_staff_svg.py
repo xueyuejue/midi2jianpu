@@ -216,6 +216,9 @@ _BEAM_STEM, _BEAM_STEP, _BEAM_HOOK, _BEAM_HOOK_MIN = 34, 8, 12, 4
 # 楔形记号宽 18px、开口半高 5px（中线在基线 -4px）；系统上方 60px 只够 3 行，
 # 第 4 行起整系统下移 (rows-1)*14 + 22 + 9 - 60。
 _LYRIC_BASE, _LYRIC_ROW_STEP = 62, 14
+# 歌词可用宽度由 _MEAS_W 派生：歌词从符头下方 x-6 起排，小节点右边界
+# MEAS_W-2，可用总宽 = MEAS_W-2-6 = 362px；超宽按同一把 utf8Width 尺子
+# 截断补 …（#130，v1.318.0）。
 _ANN_BASE, _ANN_ROW_STEP, _ANN_GAP, _ANN_RIGHT = 22, 14, 3, _MEAS_W - 2
 _WEDGE_W, _WEDGE_H = 18, 5
 _ANN_TOP_ROOM = 60
@@ -2138,6 +2141,7 @@ def _expected_lyrics(xml_root):
                 usable = _MEAS_W - 110
                 pen, last_x = {}, {}
                 verse_row = {}
+                ranges = {}
                 for note in meas.findall("note"):
                     vnode = note.find("voice")
                     if vnode is None:
@@ -2166,10 +2170,16 @@ def _expected_lyrics(xml_root):
                             verse_row[num] = len(verse_row)
                         row = verse_row[num]
                         y = sy + _LYRIC_BASE + row * _LYRIC_ROW_STEP
+                        shown = _fold_svg_text(txt if txt else "—")
+                        lx = nx - (6 if txt else 4)
+                        right = x0 + _MEAS_W - 2
+                        lx, shown = _place_lyric(
+                            shown, ext, lx, right,
+                            right - _lyric_max_width(),
+                            ranges.setdefault(row, []))
                         out.append(dict(
-                            x=nx - (6 if txt else 4), y=y, verse=num, row=row,
-                            text=_fold_svg_text(txt if txt else "—"),
-                            group=(sys, pi, mi)))
+                            x=lx, y=y, verse=num, row=row,
+                            text=shown, group=(sys, pi, mi), left=lx, raw=shown))
     return out
 
 
@@ -2201,6 +2211,27 @@ def lyric_position_errors(xml_root, svg_root):
         if el.get("data-row") != str(e["row"]):
             errs.append(("第 %d 条歌词 data-row" % (i + 1), e["row"],
                          el.get("data-row")))
+    # 独立尺子（#130）：不靠期望自证，按 SVG 实际画出的 x 与文字宽度核小节
+    # 右边界（旧版长音节一路画到小节外）；同一小节同一行相邻歌词不得叠字。
+    by_row = {}
+    for i, el in enumerate(got):
+        if i >= len(exp):
+            break
+        e = exp[i]
+        try:
+            x = int(el.get("x"))
+        except (TypeError, ValueError):
+            continue
+        w = _display_width(_fold_svg_text(el.text or ""))
+        x0 = _LEFT + _LABEL + (e["group"][2] % 4) * _MEAS_W
+        if x + w > x0 + _MEAS_W - 2:
+            errs.append(("歌词越过小节右边界", el.text or "",
+                         x + w - (x0 + _MEAS_W - 2)))
+        by_row.setdefault((e["group"], e["row"]), []).append((x, w, el.text or ""))
+    for items in by_row.values():
+        for a, b in zip(items, items[1:]):
+            if b[0] < a[0] + a[1]:
+                errs.append(("同行歌词叠字", (a[2], a[0], a[1]), (b[2], b[0])))
     return errs
 
 
@@ -2368,6 +2399,50 @@ def _fit_text_to_width(s, max_width):
             break
         out += ch
     return out + '…'
+
+
+def _lyric_max_width():
+    """歌词可用总宽（#130，v1.318.0）：MEAS_W - 2 - 6，与 staff_svg.cpp LYRIC_MAX 同口径。"""
+    return _MEAS_W - 8
+
+
+def _place_lyric(text, extend, base_x, right, max_left, ranges_row):
+    """单条歌词的期望左缘与显示文本（#130，v1.318.0）。与 staff_svg.cpp
+    drawLyrics 逐步同口径：先把越界文字夹回可用区间左缘并截断补 …，
+    再与同行已占区间避让（右移放得下整条才右移，否则夹回左缘；夹回后
+    若仍与前段重叠，即 max_left < b，则截断到前段右缘之后，lx=b+1）。
+    排完把 (lx, lx+w) 追加进 ranges_row。"""
+    shown = text if text else "—"
+    lx = base_x
+    w = _display_width(shown)
+    if lx + w > right:
+        if lx > max_left:
+            lx = max_left
+        shown = _fit_text_to_width(shown, right - lx)
+        w = _display_width(shown)
+        # 剩余宽度仍小于省略号（右缘仅余数 px）：整条退到可用区间左缘截断。
+        if lx + w > right:
+            lx = max_left
+            shown = _fit_text_to_width(shown, right - lx)
+            w = _display_width(shown)
+    for a, b in reversed(ranges_row):
+        if lx >= b or lx + w <= a:
+            continue
+        if b + 1 + w <= right:
+            lx = b + 1
+        else:
+            lx = max_left
+            if lx < b:
+                shown = _fit_text_to_width(shown, right - (b + 1))
+                lx = b + 1
+                w = _display_width(shown)
+                # 前段右缘之后只剩数 px、连省略号都放不下：空串占位。
+                if lx + w > right:
+                    shown = ""
+                    w = 0
+        break
+    ranges_row.append((lx, lx + w))
+    return lx, shown
 
 
 def _fit_part_name(s):
@@ -3781,6 +3856,105 @@ def self_test():
     check(len(rh_exp) == 4 and all(e["text"].endswith("…") for e in rh_exp)
           and all(e["width"] <= _ANN_RIGHT - 96 for e in rh_exp),
           "四行超宽注记仍分四行，文字按同尺子截断、展示宽度不越界")
+    # ---- v1.318.0：歌词超宽按小节可用宽度截断并避让（#130）----
+    check(_fit_text_to_width("春", _lyric_max_width()) == "春",
+          "短歌词维持原文，不无谓补省略号")
+    fat = "A" * 60
+    fat_xml = ET.fromstring(
+        ly_head + qn_xml("C", '<lyric number="1"><text>%s</text></lyric>' % fat) +
+        "</measure></part></score-partwise>")
+    fat_exp = _expected_lyrics(fat_xml)
+    fat_show = _fit_text_to_width(fat, _lyric_max_width())
+    check(len(fat_exp) == 1 and fat_exp[0]["text"] == fat_show
+          and fat_exp[0]["x"] == 150 + _MEAS_W - 2 - _lyric_max_width()
+          and fat_exp[0]["x"] + _display_width(fat_exp[0]["text"]) <= 150 + _MEAS_W - 2,
+          "60 个 A 的长音节左缘夹到 156 再按 202px 截断补省略号")
+    check(lyric_position_errors(fat_xml, lyr_svg([
+        (str(fat_exp[0]["x"]), "122", "1", "0", fat_exp[0]["text"])])) == [],
+          "截断后的长歌词坐标/文字对账通过")
+    check(len(lyric_position_errors(fat_xml, lyr_svg([
+        ("240", "122", "1", "0", fat)]))) >= 2,
+          "旧版原样印 60 个 A（越过小节右边界）被文字与几何双点名")
+    many = "超长歌词" * 30
+    many_xml = ET.fromstring(
+        ly_head + qn_xml("C", '<lyric number="1"><text>%s</text></lyric>' % many) +
+        "</measure></part></score-partwise>")
+    many_exp = _expected_lyrics(many_xml)
+    check(len(many_exp) == 1
+          and many_exp[0]["x"] == 156
+          and _display_width(many_exp[0]["text"]) <= _lyric_max_width()
+          and many_exp[0]["text"].endswith("…"),
+          "中文超长歌词夹回 156 后按 202px 可用总宽截断并补省略号")
+    two_xml = ET.fromstring(
+        ly_head + qn_xml("A", '<lyric number="1"><text>%s</text></lyric>' % ("a" * 40)) +
+        qn_xml("B", '<lyric number="1"><text>%s</text></lyric>' % ("b" * 40)) +
+        "</measure></part></score-partwise>")
+    two_exp = _expected_lyrics(two_xml)
+    t40 = _fit_text_to_width("a" * 40, _lyric_max_width())
+    t40b = _fit_text_to_width("b" * 40, _lyric_max_width())
+    # 次条夹回 156 后仍与前段 [156,352) 重叠（max_left < b），截断到前段右缘 +1
+    # 即 x=353，剩余 5px 连省略号（7px）都放不下 → 空串占位（w=0，不越界不叠字）。
+    check(len(two_exp) == 2
+          and two_exp[0]["x"] == 156 and two_exp[0]["text"] == t40
+          and two_exp[1]["x"] == 353 and two_exp[1]["text"] == ""
+          and two_exp[1]["x"] + _display_width(two_exp[1]["text"]) <= 358,
+          "两条 280px 长歌词：首条夹回 156 截断，次条截到前段右缘 +1 后余宽不足省略号→空串占位")
+    check(lyric_position_errors(two_xml, lyr_svg([
+        (str(two_exp[0]["x"]), "122", "1", "0", two_exp[0]["text"]),
+        (str(two_exp[1]["x"]), "122", "1", "0", two_exp[1]["text"])])) == [],
+          "两条长歌词避让后不再叠字、几何对账通过")
+    t40c = _fit_text_to_width("b" * 40, _lyric_max_width())
+    e_two = lyric_position_errors(two_xml, lyr_svg([
+        ("156", "122", "1", "0", t40), ("156", "122", "1", "0", t40c)]))
+    check(any("同行歌词叠字" in e[0] for e in e_two),
+          "两条 202px 歌词夹到同一左缘后叠字被独立几何尺子点名")
+    # 单独验证避让：前段短（Hello 宽 35，区间 [240,275)），后段 280px 长歌词宽 280
+    # 右移放不下（275+1+280 > 358）→ 夹回 156 撞前段 → 截断到 276，余宽 82px
+    # → 10 个 w + …。
+    hello_xml2 = ET.fromstring(
+        ly_head + qn_xml("C", '<lyric number="1"><text>Hello</text></lyric>') +
+        qn_xml("D", '<lyric number="1"><text>%s</text></lyric>' % ("w" * 40)) +
+        "</measure></part></score-partwise>")
+    hello_exp2 = _expected_lyrics(hello_xml2)
+    check(len(hello_exp2) == 2 and hello_exp2[0]["x"] == 240
+          and hello_exp2[0]["text"] == "Hello"
+          and hello_exp2[1]["x"] == 276
+          and hello_exp2[1]["text"] == "w" * 10 + "…"
+          and 276 + _display_width(hello_exp2[1]["text"]) <= 358,
+          "前段 Hello 不动，后段 280px 长歌词截断到前段右缘 +1 后按剩余宽度补省略号")
+    check(len(lyric_position_errors(two_xml, lyr_svg([
+        ("240", "122", "1", "0", "a" * 40), ("265", "122", "1", "0", "b" * 40)]))) >= 2,
+          "旧版两条长歌词越界叠在一起被点名")
+    # karaoke 场景：前段窄、后段长且右移放不下 → 夹回可用区间左缘
+    hello_xml = ET.fromstring(
+        ly_head + qn_xml("C", '<lyric number="1"><text>Hello</text></lyric>') +
+        qn_xml("D", '<lyric number="1"><text>%s</text></lyric>' % ("w" * 40)) +
+        "</measure></part></score-partwise>")
+    hello_exp = _expected_lyrics(hello_xml)
+    check(len(hello_exp) == 2 and hello_exp[0]["x"] == 240
+          and hello_exp[0]["text"] == "Hello"
+          and hello_exp[1]["x"] == 276
+          and hello_exp[1]["text"] == _fit_text_to_width("w" * 40, 358 - 276),
+          "前段 Hello 在原位，后段 280px 长歌词起笔 276→夹回 156 后截断不与前段叠字")
+    check(lyric_position_errors(hello_xml, lyr_svg([
+        ("240", "122", "1", "0", "Hello"),
+        (str(hello_exp[1]["x"]), "122", "1", "0", hello_exp[1]["text"])])) == [],
+          "夹回后的长歌词与前段互不叠字")
+    last_xml = ET.fromstring(
+        ly_head + qn_xml("C") + qn_xml("D") + qn_xml("E") +
+        qn_xml("F", '<lyric number="1"><text>%s</text></lyric>' % ("z" * 30)) +
+        "</measure></part></score-partwise>")
+    last_exp = _expected_lyrics(last_xml)
+    check(len(last_exp) == 1 and last_exp[0]["x"] == 156
+          and last_exp[0]["text"] == _fit_text_to_width("z" * 30, _lyric_max_width())
+          and last_exp[0]["x"] + _display_width(last_exp[0]["text"]) <= 150 + _MEAS_W - 2,
+          "符头贴右缘的 210px 歌词夹到 156 再按 202px 截断补省略号")
+    check(lyric_position_errors(last_xml, lyr_svg([
+        (str(last_exp[0]["x"]), "122", "1", "0", last_exp[0]["text"])])) == [],
+          "右缘夹回后的长歌词坐标/文字对账通过")
+    check(len(lyric_position_errors(last_xml, lyr_svg([
+        ("340", "122", "1", "0", "z" * 30)]))) >= 2,
+          "旧版贴右缘歌词原样起笔越界被点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
           "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
@@ -3847,7 +4021,7 @@ def main():
     print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
           "谱线/谱号/调号/拍号/临时记号逐份与 MusicXML 相同（歌词与注记按拍位落位、"
           "分行避让；调号横排、临时记号按小节作用域落位；谱名超宽截断避让、小节号与小节线逐条对账；"
-          "SVG 文本族控制字符折空格、长注记按小节右边界截断补省略号）；"
+          "SVG 文本族控制字符折空格、长注记按小节右边界截断补省略号、歌词超宽截断不越界）；"
           "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 
