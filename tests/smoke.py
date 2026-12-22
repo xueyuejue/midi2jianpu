@@ -8923,6 +8923,41 @@ def main():
               t199bh.count('data-acc="natural"') == 5 and
               t199bh.count('class="accidental"') == 20,
               "beam_hooks 同小节重复的升号省印、回自然的同音补还原号（15 升 + 5 还原 = 20 条）")
+    # v1.315.0：谱名超宽截断 / 小节号 / 小节线（框架族，#127）。
+    mid199hn = os.path.join(FIXTURES, "hostile_name.mid")
+    x199hn = os.path.join(tmp, "fw_hostile.xml")
+    s199hn = os.path.join(tmp, "fw_hostile.svg")
+    rc199hn, _, se199hn = run(exe, mid199hn, "--musicxml", x199hn, "--svg", s199hn)
+    check(rc199hn == 0, "恶意/超长谱名素材 SVG 导出成功", se199hn[-200:])
+    if rc199hn == 0:
+        t199hn = open(s199hn, encoding="utf-8").read()
+        pn199hn = [line for line in t199hn.splitlines() if 'class="partname"' in line]
+        check(len(pn199hn) >= 2 and
+              "Line Break" in pn199hn[0] and "\n" not in pn199hn[0] and
+              ">长长长长长长长长…</text>" in pn199hn[1],
+              "hostile_name 换行折成空格、80 个汉字截断为 8 字 + 省略号")
+    mid199hi = os.path.join(FIXTURES, "html_meta_inject.mid")
+    x199hi = os.path.join(tmp, "fw_html.xml")
+    s199hi = os.path.join(tmp, "fw_html.svg")
+    rc199hi, _, se199hi = run(exe, mid199hi, "--musicxml", x199hi, "--svg", s199hi)
+    check(rc199hi == 0, "HTML 注入谱名素材 SVG 导出成功", se199hi[-200:])
+    if rc199hi == 0:
+        t199hi = open(s199hi, encoding="utf-8").read()
+        pn199hi = t199hi.splitlines()[0] if 'class="partname"' in t199hi.splitlines()[0] else ""
+        check('<script' not in t199hi and '&lt;script&gt;alert…' in t199hi and 'A&B' not in t199hi,
+              "注入谱名被 XML 转义并截断，SVG 不含可执行 <script>")
+    mid199at = os.path.join(FIXTURES, "aftertouch.mid")
+    x199at = os.path.join(tmp, "fw_at.xml")
+    s199at = os.path.join(tmp, "fw_at.svg")
+    rc199at, _, se199at = run(exe, mid199at, "--musicxml", x199at, "--svg", s199at)
+    check(rc199at == 0, "一般谱名素材 SVG 导出成功", se199at[-200:])
+    if rc199at == 0:
+        t199at = open(s199at, encoding="utf-8").read()
+        check('class="partname" x="40" y="66" font-size="13">Aftertouch Vo…</text>' in t199at and
+              'class="measureno" x="154" y="52" font-size="10">1</text>' in t199at and
+              'class="barline" x1="360" y1="60" x2="360" y2="100" stroke-width="1"' in t199at and
+              'class="barline" x1="990" y1="60" x2="990" y2="100" stroke-width="3"' in t199at,
+              "aftertouch 超宽英文谱名截断，小节号与终线仍按 XML 落位")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

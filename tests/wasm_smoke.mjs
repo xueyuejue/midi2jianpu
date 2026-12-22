@@ -7303,6 +7303,47 @@ check(!t142.includes('3(7 )'),
       accR.join(' | '));
   }
 }
+// ---- v1.315.0：谱名超宽截断 / 小节号 / 小节线（框架族，#127）----
+{
+  const hostile = path.join(FIXTURES, 'hostile_name.mid');
+  if (existsSync(hostile)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(hostile)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgH = g.call('midi2jianpu_staff_svg', -1, 1);
+    const pns = [...svgH.matchAll(/<text class="partname"[^>]*>[^<]*<\/text>/g)].map(m => m[0]);
+    check(pns.length >= 2 && pns[0].includes('Line Break')
+          && pns[1].includes('长长长长长长长长…'),
+      'WASM SVG 换行谱名折成空格、80 汉字截断为 8 字 + 省略号',
+      pns.slice(0, 2).join(' | '));
+  }
+  const injected = path.join(FIXTURES, 'html_meta_inject.mid');
+  if (existsSync(injected)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(injected)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgI = g.call('midi2jianpu_staff_svg', -1, 1);
+    check(!svgI.includes('<script') && svgI.includes('&lt;script&gt;alert…'),
+      'WASM SVG 注入谱名 XML 转义并截断，不产可执行脚本',
+      (svgI.match(/<text class="partname"[^>]*>[^<]*/) || [''])[0]);
+  }
+  const aftertouch = path.join(FIXTURES, 'aftertouch.mid');
+  if (existsSync(aftertouch)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(aftertouch)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgA = g.call('midi2jianpu_staff_svg', -1, 1);
+    check(svgA.includes('class="partname" x="40" y="66" font-size="13">Aftertouch Vo…</text>')
+          && svgA.includes('class="measureno" x="154" y="52" font-size="10">1</text>')
+          && svgA.includes('class="barline" x1="360" y1="60" x2="360" y2="100" stroke-width="1"')
+          && svgA.includes('class="barline" x1="990" y1="60" x2="990" y2="100" stroke-width="3"'),
+      'WASM SVG 超宽英文谱名截断，小节号与终线仍按 XML 落位',
+      (svgA.match(/class="partname"[^>]*>[^<]*/) || [''])[0]);
+  }
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

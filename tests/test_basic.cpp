@@ -17334,6 +17334,55 @@ int main() {
               accRep.find("<text class=\"accidental\" x=\"227\" y=\"115\" font-size=\"15\" "
                           "data-acc=\"sharp\">#</text>") != std::string::npos,
               "同小节同音高第二次 C# 不重复印（旧版每颗都印）");
+        // v1.315.0：谱名超宽截断避让 / 小节号 / 小节线（框架族，#127）。
+        auto pnXml = [](const std::string& name, int measures = 1) {
+            std::string s =
+                "<score-partwise><part-list><score-part id=\"P1\"><part-name>" +
+                name + "</part-name></score-part></part-list>"
+                "<part id=\"P1\">";
+            for (int i = 1; i <= measures; ++i) {
+                s += "<measure number=\"" + std::to_string(i) + "\">"
+                     "<attributes><divisions>480</divisions><key><fifths>0</fifths></key>"
+                     "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                     "<clef><sign>G</sign><line>2</line></clef></attributes>"
+                     "<note><pitch><step>C</step><octave>4</octave></pitch>"
+                     "<duration>480</duration><voice>1</voice><type>quarter</type></note>"
+                     "</measure>";
+            }
+            return s + "</part></score-partwise>";
+        };
+        const std::string pnShort = renderStaffSvg(pnXml("Vocal"));
+        check(pnShort.find("<text class=\"partname\" x=\"40\" y=\"66\" font-size=\"13\">Vocal</text>") !=
+                  std::string::npos &&
+              pnShort.find("<text class=\"measureno\" x=\"154\" y=\"52\" font-size=\"10\">1</text>") !=
+                  std::string::npos &&
+              pnShort.find("<line class=\"barline\" x1=\"360\" y1=\"60\" x2=\"360\" y2=\"100\" "
+                           "stroke-width=\"3\"/>") != std::string::npos &&
+              pnShort.find("<line class=\"barline\" x1=\"355\" y1=\"60\" x2=\"355\" y2=\"100\" "
+                           "stroke-width=\"1\"/>") != std::string::npos,
+              "短谱名原样显示；小节号 x=154、终线粗 x=360 + 细 x=355 逐条落位");
+        const std::string pnLong = renderStaffSvg(pnXml("Aftertouch Vocal"));
+        check(pnLong.find("<text class=\"partname\" x=\"40\" y=\"66\" font-size=\"13\">"
+                          "Aftertouch Vo…</text>") != std::string::npos &&
+              pnLong.find("Aftertouch Vocal</text>") == std::string::npos,
+              "超宽英文谱名按 7px/字符截断并补省略号，不再压住第一小节");
+        const std::string pnCjk = renderStaffSvg(pnXml("长长长长长长长长长长长长长长长长长长长长"));
+        check(pnCjk.find(">长长长长长长长长…</text>") != std::string::npos &&
+              pnCjk.find("长长长长长长长长长长长长</text>") == std::string::npos,
+              "超宽中文谱名按 11px/字截断并补省略号");
+        const std::string pnCtrl = renderStaffSvg(pnXml("Line\nBreak"));
+        check(pnCtrl.find(">Line Break</text>") != std::string::npos &&
+              pnCtrl.find("\nBreak") == std::string::npos,
+              "谱名里的换行折成空格，不在 SVG <text> 中拆行");
+        const std::string pnTwo = renderStaffSvg(pnXml("Vocal", 2));
+        check(countOf(pnTwo, "class=\"measureno\"") == 2 &&
+              pnTwo.find("<text class=\"measureno\" x=\"364\" y=\"52\" font-size=\"10\">2</text>") !=
+                  std::string::npos &&
+              pnTwo.find("<line class=\"barline\" x1=\"360\" y1=\"60\" x2=\"360\" y2=\"100\" "
+                         "stroke-width=\"1\"/>") != std::string::npos &&
+              pnTwo.find("<line class=\"barline\" x1=\"570\" y1=\"60\" x2=\"570\" y2=\"100\" "
+                         "stroke-width=\"3\"/>") != std::string::npos,
+              "两小节：中间小节线为细线、末小节线为粗线，小节号按列右移 210px");
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

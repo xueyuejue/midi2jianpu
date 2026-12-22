@@ -546,6 +546,10 @@ const int ANN_GAP = 3;
 const int ANN_RIGHT = MEAS_W - 2;
 const int WEDGE_W = 18;
 const int WEDGE_H = 5;
+// 谱名标签可用宽度（v1.315.0）：标签区 LABEL=110，右侧留 8px 空白；
+// 超长谱名会盖住第一小节的小节号与谱号，超限时按 utf8Width 口径截断并补 …。
+const int PART_NAME_MAX = LABEL - 8;
+const int ELLIPSIS_W = 7;
 // 调号 / 临时记号的横向几何（v1.314.0）：调号从 x+44 起每个符号横向排开
 // 9px（旧版 x 不前进，多个升降号全叠在同一列、5px 间距互相压字）；拍号接在
 // 调号实际宽度之后（44 + 9*|fifths| + 12，原公式已按 9px/枚预留宽度）；
@@ -1110,6 +1114,40 @@ int annWidth(const SvgAnn& a) {
     return a.kind == AnnKind::Wedge ? WEDGE_W : utf8Width(a.text);
 }
 
+// 谱名显示文本（v1.315.0）：控制字符（换行/制表/ESC）在 SVG <text> 中会拆行，
+// 一律折成空格；宽度超过 PART_NAME_MAX 时按 utf8Width 口径逐字截断（保留省略号），
+// 避免长名压到第一小节的谱号/调号与小节号。
+std::string fitPartName(const std::string& s) {
+    std::string clean;
+    clean.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = (unsigned char)s[i];
+        clean += (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+    }
+    if (utf8Width(clean) <= PART_NAME_MAX) return clean;
+    const int budget = PART_NAME_MAX - ELLIPSIS_W;
+    std::string out;
+    int w = 0;
+    for (size_t i = 0; i < clean.size();) {
+        const unsigned char c = (unsigned char)clean[i];
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > clean.size()) len = 1;
+        int cp = c;
+        for (size_t k = 1; k < len; ++k)
+            cp = (cp << 6) | ((unsigned char)clean[i + k] & 0x3F);
+        const int cw = (cp >= 0x2E80) ? 11 : 7;
+        if (w + cw > budget) break;
+        out.append(clean, i, len);
+        w += cw;
+        i += len;
+    }
+    out += "\xE2\x80\xA6"; // …
+    return out;
+}
+
 struct AnnPlace {
     int row = -1;   // -1 = 不画（楔形 stop 只收束不落笔）
     int xrel = 0;   // 相对小节原点的 x
@@ -1230,7 +1268,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                 kv.second.lx = LEFT + LABEL + 96 - TIE_EDGE;
                 kv.second.ly = syNew + kv.second.relY;
             }
-            label(o, "partname", LEFT, blockY + 26, p.name, 13);
+            label(o, "partname", LEFT, blockY + 26, fitPartName(p.name), 13);
             // 谱号 / 调号 / 拍号按乐谱惯例只在「本行首小节」以及「记号发生
             // 变化的小节」画，不能每小节重复贴一遍。游标活在本行本声部内：
             // 换行后无任何记号也要重画首小节，中途变拍号 / 变调号 / 换谱表

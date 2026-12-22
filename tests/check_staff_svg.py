@@ -200,6 +200,9 @@ _FLAG_STEP = 8
 # 连音线几何（#122，见 staff_svg.cpp 的 SLUR_GAP / SLUR_ARCH / SLUR_EDGE）：
 # 端点离符头 20px，控制点在两端更外一侧再外移 16px，跨行续接离小节边 12px。
 _LEFT, _LABEL, _MEAS_W = 40, 110, 210
+# 谱名标签可用宽度与省略号宽度（v1.315.0，与 staff_svg.cpp 同口径）
+_PART_NAME_MAX = _LABEL - 8
+_ELLIPSIS_W = 7
 _SLUR_GAP, _SLUR_ARCH, _SLUR_EDGE = 20, 16, 12
 # 延音线几何（#123，见 staff_svg.cpp 的 TIE_GAP / TIE_ARCH / TIE_EDGE）：
 # 端点离符头 14px，控制点在两端更外一侧再外移 14px，跨行续接离小节边 12px。
@@ -2306,6 +2309,114 @@ def accidental_position_errors(xml_root, svg_root):
     return errs
 
 
+def _display_width(s):
+    """与 staff_svg.cpp 的 utf8Width 同口径：CJK/全角 11px，其余 7px。"""
+    return sum(11 if ord(ch) >= 0x2E80 else 7 for ch in s)
+
+
+def _fit_part_name(s):
+    """谱名显示文本：控制字符折成空格；超宽按 utf8Width 口径截断并补 …。"""
+    clean = ''.join(' ' if ord(ch) < 0x20 or ord(ch) == 0x7F else ch for ch in s)
+    if _display_width(clean) <= _PART_NAME_MAX:
+        return clean
+    budget = _PART_NAME_MAX - _ELLIPSIS_W
+    out = ''
+    for ch in clean:
+        if _display_width(out) + (11 if ord(ch) >= 0x2E80 else 7) > budget:
+            break
+        out += ch
+    return out + '…'
+
+
+def _expected_framework(xml_root):
+    """按渲染顺序还原谱名 / 小节号 / 小节线三族的坐标与文本。
+
+    谱名与小节号来自 <part-name> / <measure number>，小节线来自小节边界；
+    纵向 y 从 XML 的 part/measure/sys 与注记留白（_sys_extra）还原，不靠
+    最近谱线猜系统。最终小节画粗线并在左侧 5px 补一条细线（终止双线）。
+    """
+    parts = xml_root.findall("part")
+    names = {}
+    for sp in xml_root.findall(".//score-part"):
+        pn = sp.find("part-name")
+        names[sp.get("id", "")] = (pn.text or "") if pn is not None else ""
+    states = _clef_state_by_part(xml_root)
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    shift = _sys_extra(xml_root)
+    block_h = len(parts) * _PART_H + _SYS_GAP
+    out = {"partname": [], "measureno": [], "barline": []}
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            out["partname"].append(dict(
+                x=_LEFT, y=y_top + 6,
+                text=_fit_part_name(names.get(part.get("id", ""), "")),
+                group=(sys, pi)))
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                out["measureno"].append(dict(
+                    x=x0 + 4, y=y_top - 8, text=measures[mi].get("number", ""),
+                    group=(sys, pi, mi)))
+                staves = states[pi][mi][0]
+                bottom = y_top + (staves - 1) * _STAFF_GAP + 40
+                final = (mi + 1 == len(measures))
+                out["barline"].append(dict(
+                    x=x0 + _MEAS_W, y1=y_top, y2=bottom,
+                    width=3 if final else 1, group=(sys, pi, mi)))
+                if final:
+                    out["barline"].append(dict(
+                        x=x0 + _MEAS_W - 5, y1=y_top, y2=bottom,
+                        width=1, group=(sys, pi, mi)))
+    return out
+
+
+def framework_position_errors(xml_root, svg_root):
+    """谱名 / 小节号 / 小节线逐条核对（#127，v1.315.0）。
+
+    谱名核显示文本（截断与控制字符折叠）、x/y；小节号核文本与 x/y；
+    小节线核 x、上下端 y、线宽与终止双线；按 SVG 文档顺序逐条对齐。
+    """
+    exp = _expected_framework(xml_root)
+    errs = []
+    specs = (
+        ("partname", "text", lambda e: (int(e.get("x", -1)), int(e.get("y", -1)),
+                                        e.text or "")),
+        ("measureno", "measureno", lambda e: (int(e.get("x", -1)), int(e.get("y", -1)),
+                                              e.text or "")),
+        ("barline", "barline", lambda e: (int(e.get("x1", -1)), int(e.get("y1", -1)),
+                                          int(e.get("y2", -1)),
+                                          int(e.get("stroke-width", -1)))),
+    )
+    for cls, title, take in specs:
+        got = [e for e in svg_root.iter() if (e.get("class") or "") == cls]
+        want = exp[cls]
+        for i in range(max(len(want), len(got))):
+            if i >= len(want):
+                errs.append(("多出的" + title, take(got[i]), "XML 无对应"))
+                continue
+            if i >= len(got):
+                errs.append(("缺少" + title, (want[i]["group"],), "SVG 无此元素"))
+                continue
+            w = want[i]
+            if cls == "partname":
+                wx = (w["x"], w["y"], w["text"])
+                label = "谱名 x=%d y=%d %s" % wx
+            elif cls == "measureno":
+                wx = (w["x"], w["y"], w["text"])
+                label = "小节号 x=%d y=%d %s" % wx
+            else:
+                wx = (w["x"], w["y1"], w["y2"], w["width"])
+                label = "小节线 x=%d y=%d..%d w=%d" % wx
+            if take(got[i]) != wx:
+                errs.append((label, wx, take(got[i])))
+    return errs
+
+
 def compare_counts(xml_root, svg_root):
     """返回 [(项目, XML 数, SVG 数)]，只列不一致的。"""
     errs = []
@@ -2337,6 +2448,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(keysig_position_errors(xml_root, svg_root))
     errs.extend(timesig_position_errors(xml_root, svg_root))
     errs.extend(accidental_position_errors(xml_root, svg_root))
+    errs.extend(framework_position_errors(xml_root, svg_root))
     errs.extend(ledger_position_errors(xml_root, svg_root))
     errs.extend(dot_position_errors(xml_root, svg_root))
     errs.extend(artic_position_errors(xml_root, svg_root))
@@ -2389,6 +2501,10 @@ def self_test():
         '<text class="clef"/>'
         '<text class="timesig" x="206" y="80" font-size="13">4</text>'
         '<text class="timesig" x="206" y="98" font-size="13">4</text>'
+        '<text class="partname" x="40" y="66" font-size="13"></text>'
+        '<text class="measureno" x="154" y="52" font-size="10">1</text>'
+        '<line class="barline" x1="360" y1="60" x2="360" y2="100" stroke-width="3"/>'
+        '<line class="barline" x1="355" y1="60" x2="355" y2="100" stroke-width="1"/>'
         '</g></svg>')
     check(compare_counts(xml, good) == [], "符号齐全时对账通过")
     missing = ET.fromstring(
@@ -2402,8 +2518,9 @@ def self_test():
     check(any(x[0] == "tie" for x in compare_counts(xml, missing)),
           "少一条延音线被点名，不放过")
     blank = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')
-    # 4 类 PAIRS + tie / staff / clef / timesig 4 项 + 歌词/和弦注记落位 2 项 = 10
-    check(len(compare_counts(xml, blank)) == len(PAIRS) + 8,
+    # 4 类 PAIRS + tie / staff / clef / timesig 4 项 + 拍号 2 项 + 歌词/注记 2 项
+    # + 谱名 1 / 小节号 1 / 小节线 2 项 = 16
+    check(len(compare_counts(xml, blank)) == len(PAIRS) + 12,
           "空 SVG 的每一类符号都报缺失（不空转）")
     # 符干方向关系判据：单 part 单小节时 sy = TOP+0+0+20 = 60，
     # 中线 = sy+20 = 80。cy=70（中线上方）应朝下 y2>y1；
@@ -3472,6 +3589,89 @@ def self_test():
         ("227", "115", "sharp", "#"),
         ("227", "110", "sharp", "#")]))) >= 1,
         "和弦两枚叠在同一 x（未让开）被点名")
+    # ---- v1.315.0: 谱名截断 / 小节号 / 小节线（框架族） ----
+    check(_fit_part_name("Vocal") == "Vocal",
+          "短谱名原样显示，不做无谓截断")
+    check(_fit_part_name("Aftertouch Vocal").endswith("…") and
+          _display_width(_fit_part_name("Aftertouch Vocal")) <= _PART_NAME_MAX,
+          "超宽英文谱名按 7px/字符截断并补省略号（不压第一小节）")
+    check(_fit_part_name("长" * 80).endswith("…") and
+          _display_width(_fit_part_name("长" * 80)) <= _PART_NAME_MAX,
+          "超宽中文谱名按 11px/字截断并补省略号")
+    check("\n" not in _fit_part_name("Line\nBreak") and
+          " " in _fit_part_name("Line\nBreak"),
+          "谱名中的换行折成空格，不在 SVG <text> 中拆行")
+    fr_xml = ET.fromstring(
+        '<score-partwise><part-list><score-part id="P1">'
+        '<part-name>Aftertouch Vocal</part-name></score-part></part-list>'
+        '<part id="P1"><measure number="1"><attributes><staves>1</staves>'
+        '</attributes></measure></part></score-partwise>')
+    fr_exp = _expected_framework(fr_xml)
+    check([(e["text"], e["x"], e["y"]) for e in fr_exp["partname"]] ==
+          [(_fit_part_name("Aftertouch Vocal"), 40, 66)],
+          "谱名期望按截断后的显示文本落 x=40 y=66")
+    check([(e["text"], e["x"], e["y"]) for e in fr_exp["measureno"]] ==
+          [("1", 154, 52)],
+          "小节号期望取自 XML <measure number> 并落 x=154 y=52")
+    check([(e["x"], e["y1"], e["y2"], e["width"]) for e in fr_exp["barline"]] ==
+          [(360, 60, 100, 3), (355, 60, 100, 1)],
+          "终线期望为粗线 x=360 加左侧细线 x=355")
+
+    def fw_svg(mut=None):
+        el = []
+        for e in fr_exp["partname"]:
+            el.append('<text class="partname" x="%d" y="%d" font-size="13">%s</text>'
+                      % (e["x"], e["y"], e["text"]))
+        for e in fr_exp["measureno"]:
+            el.append('<text class="measureno" x="%d" y="%d" font-size="10">%s</text>'
+                      % (e["x"], e["y"], e["text"]))
+        for e in fr_exp["barline"]:
+            el.append('<line class="barline" x1="%d" y1="%d" x2="%d" y2="%d" '
+                      'stroke-width="%d"/>' % (e["x"], e["y1"], e["x"], e["y2"], e["width"]))
+        root = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g>'
+                             + "".join(el) + '</g></svg>')
+        if mut:
+            mut(root)
+        return root
+
+    def set_pn_text(r):
+        r.find('.//*[@class="partname"]').text = "Aftertouch Vocal"
+
+    def set_pn_y(r):
+        r.find('.//*[@class="partname"]').set("y", "70")
+
+    def set_mn_x(r):
+        r.find('.//*[@class="measureno"]').set("x", "150")
+
+    def set_mn_text(r):
+        r.find('.//*[@class="measureno"]').text = "2"
+
+    def thin_final(r):
+        for e in r.findall('.//*[@class="barline"]'):
+            e.set("stroke-width", "1")
+
+    def short_bar(r):
+        r.findall('.//*[@class="barline"]')[0].set("y2", "90")
+
+    def drop_thin_final(r):
+        r[0].remove(r.findall('.//*[@class="barline"]')[1])
+
+    check(framework_position_errors(fr_xml, fw_svg()) == [],
+          "谱名/小节号/小节线三族全套坐标对账通过")
+    check(len(framework_position_errors(fr_xml, fw_svg(set_pn_text))) >= 1,
+          "旧版印完整长谱名（压住第一小节）被点名")
+    check(len(framework_position_errors(fr_xml, fw_svg(set_pn_y))) >= 1,
+          "谱名 y 挪到谱表内被点名")
+    check(len(framework_position_errors(fr_xml, fw_svg(set_mn_x))) >= 1,
+          "小节号按旧版 x=150（贴小节左边界而非右移 4px）被点名")
+    check(len(framework_position_errors(fr_xml, fw_svg(set_mn_text))) >= 1,
+          "小节号文本与 XML measure number 不符被点名")
+    check(len(framework_position_errors(fr_xml, fw_svg(thin_final))) >= 1,
+          "终线画成普通单线（少粗线）被点名")
+    check(len(framework_position_errors(fr_xml, fw_svg(short_bar))) >= 1,
+          "小节线下端没盖住整个谱表被点名")
+    check(len(framework_position_errors(fr_xml, fw_svg(drop_thin_final))) >= 1,
+          "终线少了左侧细线（终止双线缺一条）被点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
           "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
@@ -3537,7 +3737,7 @@ def main():
         return 1
     print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
           "谱线/谱号/调号/拍号/临时记号逐份与 MusicXML 相同（歌词与注记按拍位落位、"
-          "分行避让；调号横排、临时记号按小节作用域落位）；"
+          "分行避让；调号横排、临时记号按小节作用域落位；谱名超宽截断避让、小节号与小节线逐条对账）；"
           "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 
