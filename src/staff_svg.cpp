@@ -57,6 +57,17 @@ std::string decodeEntities(const std::string& s) {
     return out;
 }
 
+// SVG 文本统一口径（v1.316.0）：控制字符在 <text> 里会拆行 / 变成不可见
+// 噪声；与谱名 v1.315.0 一样折成空格，再走 XML 转义。MusicXML 与 HTML
+// 走 notation::dropControlChars()（丢掉），SVG 这一端只负责自己的载体。
+std::string foldControlChars(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s)
+        out += (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+    return out;
+}
+
 std::string xmlEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -70,6 +81,10 @@ std::string xmlEscape(const std::string& s) {
         }
     }
     return out;
+}
+
+std::string svgText(const std::string& s) {
+    return xmlEscape(foldControlChars(s));
 }
 
 class XmlReader {
@@ -571,7 +586,7 @@ void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY) {
         o << "<text class=\"lyric\" x=\"" << (dash ? x - 4 : x - 6) << "\" y=\""
           << y << "\" font-size=\"13\" data-verse=\"" << ly.number
           << "\" data-row=\"" << ly.row << "\">"
-          << (dash ? std::string("—") : xmlEscape(ly.text)) << "</text>\n";
+          << (dash ? std::string("—") : svgText(ly.text)) << "</text>\n";
     }
 }
 
@@ -623,7 +638,7 @@ void line(std::ostringstream& o, const char* cls, int x1, int y1, int x2, int y2
 void label(std::ostringstream& o, const char* cls, int x, int y,
            const std::string& s, int size = 12) {
     o << "<text class=\"" << cls << "\" x=\"" << x << "\" y=\"" << y
-      << "\" font-size=\"" << size << "\">" << xmlEscape(s) << "</text>\n";
+      << "\" font-size=\"" << size << "\">" << svgText(s) << "</text>\n";
 }
 // 注记文字（和弦名 / 方向记号）：带 data-kind / data-tick / data-offset /
 // data-row / data-staff，供检查器按 XML 逐条核对落位与分行（v1.313.0）。
@@ -633,7 +648,7 @@ void labelAnn(std::ostringstream& o, const char* cls, int x, int y,
       << "\" font-size=\"11\" data-kind=\"" << annKindName(a.kind)
       << "\" data-tick=\"" << a.tick << "\" data-offset=\"" << a.offset
       << "\" data-row=\"" << row << "\" data-staff=\"" << a.staff
-      << "\">" << xmlEscape(a.text) << "</text>\n";
+      << "\">" << svgText(a.text) << "</text>\n";
 }
 
 void dotMark(std::ostringstream& o, int cx, int cy) {
@@ -1120,10 +1135,7 @@ int annWidth(const SvgAnn& a) {
 std::string fitPartName(const std::string& s) {
     std::string clean;
     clean.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        const unsigned char c = (unsigned char)s[i];
-        clean += (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
-    }
+    clean = foldControlChars(s);
     if (utf8Width(clean) <= PART_NAME_MAX) return clean;
     const int budget = PART_NAME_MAX - ELLIPSIS_W;
     std::string out;

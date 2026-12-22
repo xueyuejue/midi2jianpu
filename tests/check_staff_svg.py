@@ -1779,6 +1779,12 @@ def _utf8_width(s):
     return w
 
 
+def _fold_svg_text(s):
+    """SVG <text> 的显示口径（v1.316.0）：控制字符折成空格，与 staff_svg.cpp
+    的 foldControlChars() 同口径；XML 原文仍是原样，判据只核画出来的文本。"""
+    return ''.join(' ' if ord(ch) < 0x20 or ord(ch) == 0x7F else ch for ch in s)
+
+
 def _harmony_text(h):
     """与 staff_svg.cpp 的 harmonyText 同口径：根音 + 升降号 + kind（有
     text 属性优先，否则「 空格 + kind 元素文本」）+ /低音（含低音升降号）。"""
@@ -1982,7 +1988,8 @@ def _expected_annotations(xml_root):
                         tick=a["tick"], offset=a["offset"], row=pl["row"],
                         staff=a["staff"], x=x0 + pl["xrel"],
                         y=y_top - _ANN_BASE - pl["row"] * _ANN_ROW_STEP,
-                        width=pl["width"], text=a["text"], group=(sys, pi, mi)))
+                        width=pl["width"], text=_fold_svg_text(a["text"]),
+                        group=(sys, pi, mi)))
     return out
 
 
@@ -2126,7 +2133,8 @@ def _expected_lyrics(xml_root):
                         y = sy + _LYRIC_BASE + row * _LYRIC_ROW_STEP
                         out.append(dict(
                             x=nx - (6 if txt else 4), y=y, verse=num, row=row,
-                            text=txt if txt else "—", group=(sys, pi, mi)))
+                            text=_fold_svg_text(txt if txt else "—"),
+                            group=(sys, pi, mi)))
     return out
 
 
@@ -2316,7 +2324,7 @@ def _display_width(s):
 
 def _fit_part_name(s):
     """谱名显示文本：控制字符折成空格；超宽按 utf8Width 口径截断并补 …。"""
-    clean = ''.join(' ' if ord(ch) < 0x20 or ord(ch) == 0x7F else ch for ch in s)
+    clean = _fold_svg_text(s)
     if _display_width(clean) <= _PART_NAME_MAX:
         return clean
     budget = _PART_NAME_MAX - _ELLIPSIS_W
@@ -3672,6 +3680,37 @@ def self_test():
           "小节线下端没盖住整个谱表被点名")
     check(len(framework_position_errors(fr_xml, fw_svg(drop_thin_final))) >= 1,
           "终线少了左侧细线（终止双线缺一条）被点名")
+    # ---- v1.316.0：SVG 文本族控制字符折叠 ----
+    ctl_ly_xml = ET.fromstring(
+        ly_head + qn_xml("C", '<lyric number="1"><text>A\nB\tC\x7fD</text></lyric>') +
+        "</measure></part></score-partwise>")
+    check(lyric_position_errors(ctl_ly_xml, lyr_svg([
+        ("240", "122", "1", "0", "A B C D")])) == [],
+        "歌词里的换行/TAB/DEL 折成空格，与 SVG 显示口径一致")
+    check(len(lyric_position_errors(ctl_ly_xml, lyr_svg([
+        ("240", "122", "1", "0", "A\nB\tC\x7fD")]))) >= 1,
+        "旧版把歌词控制字符原样塞进 SVG <text> 被点名")
+    ctl_wd_xml = ET.fromstring(
+        ly_head + '<direction placement="above"><direction-type><words>'
+        'Sec\nA\tB</words></direction-type></direction>' +
+        qn_xml("C") + "</measure></part></score-partwise>")
+    check(annotation_position_errors(ctl_wd_xml, anns_to_svg(
+        _expected_annotations(ctl_wd_xml))) == [],
+        "方向记词的换行/TAB 折成空格后落位与文字均对账通过")
+    check(len(annotation_position_errors(ctl_wd_xml, anns_to_svg(
+        _expected_annotations(ctl_wd_xml),
+        lambda i, e: e.update(text="Sec\nA\tB")))) >= 1,
+        "旧版方向记词原样嵌入换行/TAB 被点名")
+    ctl_ha_xml = ET.fromstring(
+        ly_head + '<harmony><root><root-step>D</root-step></root>'
+        '<kind text="\r7">major</kind></harmony>' +
+        qn_xml("C") + "</measure></part></score-partwise>")
+    check(_expected_annotations(ctl_ha_xml)[0]["text"] == "D 7",
+          "和弦名 kind 属性里的控制字符同样折成空格")
+    check(len(annotation_position_errors(ctl_ha_xml, anns_to_svg(
+        _expected_annotations(ctl_ha_xml),
+        lambda i, e: e.update(text="D\r7")))) >= 1,
+        "旧版和弦名原样嵌入回车被点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
           "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
@@ -3737,7 +3776,8 @@ def main():
         return 1
     print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
           "谱线/谱号/调号/拍号/临时记号逐份与 MusicXML 相同（歌词与注记按拍位落位、"
-          "分行避让；调号横排、临时记号按小节作用域落位；谱名超宽截断避让、小节号与小节线逐条对账）；"
+          "分行避让；调号横排、临时记号按小节作用域落位；谱名超宽截断避让、小节号与小节线逐条对账；"
+          "SVG 文本族控制字符折空格）；"
           "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 

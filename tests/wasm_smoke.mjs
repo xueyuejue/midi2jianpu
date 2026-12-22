@@ -7344,6 +7344,42 @@ check(!t142.includes('3(7 )'),
       (svgA.match(/class="partname"[^>]*>[^<]*/) || [''])[0]);
   }
 }
+// ---- v1.316.0：SVG 文本族控制字符折空格（#128）----
+{
+  const vlq = n => {
+    const out = [n & 0x7F]; n >>>= 7;
+    while (n) { out.unshift((n & 0x7F) | 0x80); n >>>= 7; }
+    return out;
+  };
+  const meta = (type, raw) => [0xFF, type, ...vlq(raw.length), ...raw];
+  const evs = [
+    [0, meta(0x03, [...'Ctrl'].map(c => c.charCodeAt(0)))],
+    [0, meta(0x06, [0x53, 0x65, 0x63, 0x0D, 0x0A, 0x41, 0x09, 0x42])],
+    [0, 0xC0, 0x00], [0, 0x90, 0x3C, 0x50], [480, 0x80, 0x3C, 0x40],
+    [480, 0xFF, 0x2F, 0x00],
+  ];
+  const body = [];
+  let last = 0;
+  for (const [tick, ...raw0] of evs) {
+    body.push(...vlq(tick - last), ...raw0.flat()); last = tick;
+  }
+  const hdr = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0];
+  const trk = [0x4D, 0x54, 0x72, 0x6B,
+    (body.length >>> 24) & 0xFF, (body.length >>> 16) & 0xFF,
+    (body.length >>> 8) & 0xFF, body.length & 0xFF];
+  const g = makeCaller(mod);
+  mod._midi2jianpu_set_use_dynamics(1);
+  g.setMidi(new Uint8Array([...hdr, ...trk, ...body]));
+  g.setLyrics('');
+  g.setUseMidiLyrics(1);
+  const svgC = g.call('midi2jianpu_staff_svg', -1, 1);
+  check(svgC.includes('data-kind="words"') &&
+        />Sec +A B<\/text>/.test(svgC),
+    'WASM SVG 方向记词的 CRLF/TAB 折成空格',
+    (svgC.match(/data-kind="words"[^>]*>[^<]*/) || [''])[0]);
+  check(!svgC.includes('Sec\r\nA\tB'),
+    'WASM SVG 不再把控制字符原样塞进 <text>');
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

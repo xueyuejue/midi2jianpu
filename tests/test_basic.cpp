@@ -17383,6 +17383,25 @@ int main() {
               pnTwo.find("<line class=\"barline\" x1=\"570\" y1=\"60\" x2=\"570\" y2=\"100\" "
                          "stroke-width=\"3\"/>") != std::string::npos,
               "两小节：中间小节线为细线、末小节线为粗线，小节号按列右移 210px");
+        // v1.316.0：SVG 文本族控制字符在 <text> 里折成空格（不拆行、不留不可见字节）。
+        {
+            const std::string h = "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<attributes><divisions>480</divisions></attributes>"
+                "<direction><direction-type><words>W\nA\tB\x7f" "C</words></direction-type></direction>"
+                "<harmony><root><root-step>D</root-step></root><kind text=\"\r7\">major</kind></harmony>"
+                "<note><pitch><step>C</step><octave>4</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                "<lyric number=\"1\"><text>L\tM\nN</text></lyric></note>"
+                "</measure></part></score-partwise>";
+            const std::string svg = renderStaffSvg(h);
+            check(svg.find(">W A B C</text>") != std::string::npos,
+                  "方向记词里的换行/TAB/DEL 在 SVG 中折成空格");
+            check(svg.find(">D 7</text>") != std::string::npos,
+                  "和弦名 kind 属性里的回车在 SVG 中折成空格");
+            check(svg.find(">L M N</text>") != std::string::npos &&
+                  svg.find("L\tM\nN") == std::string::npos,
+                  "歌词里的 TAB/换行折成空格，SVG 不再嵌入原样控制字符");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

@@ -8958,6 +8958,54 @@ def main():
               'class="barline" x1="360" y1="60" x2="360" y2="100" stroke-width="1"' in t199at and
               'class="barline" x1="990" y1="60" x2="990" y2="100" stroke-width="3"' in t199at,
               "aftertouch 超宽英文谱名截断，小节号与终线仍按 XML 落位")
+    group("[200] v1.316.0 SVG 文本族控制字符折空格：换行/TAB 不再拆开 <text>")
+    # 0x06 marker 的原文经 MusicXML 进入 SVG；旧版把 CRLF/TAB 原样塞进
+    # <text>，浏览器里会把一条段落名拆成两行。SVG 这一端统一折成空格。
+    def _vvlq(n):
+        out = bytearray([n & 0x7F]); n >>= 7
+        while n:
+            out.append((n & 0x7F) | 0x80); n >>= 7
+        return bytes(reversed(out))
+
+    def _vmeta(kind, raw):
+        return b"\xFF" + bytes([kind]) + _vvlq(len(raw)) + raw
+
+    vev = [(0, _vmeta(0x03, b"Ctrl")),
+           (0, _vmeta(0x06, b"Sec\r\nA\tB")),
+           (0, b"\xC0\x00"),
+           (0, b"\x90\x3C\x50"),
+           (480, b"\x80\x3C\x40"),
+           (480, _vmeta(0x2F, b""))]
+    vbody = bytearray(); vlast = 0
+    for vtick, vraw in vev:
+        vbody += _vvlq(vtick - vlast) + vraw; vlast = vtick
+    vmiddle = (b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) +
+               b"MTrk" + struct.pack(">I", len(vbody)) + bytes(vbody))
+    with tempfile.TemporaryDirectory(prefix="m2j-v1316-") as td:
+        vmid = os.path.join(td, "ctrl.mid")
+        vx = os.path.join(td, "a.xml")
+        vs = os.path.join(td, "a.svg")
+        with open(vmid, "wb") as f:
+            f.write(vmiddle)
+        rc, _, err = run(exe, vmid, "--musicxml", vx)
+        check(rc == 0 and os.path.exists(vx), "控制字符样本导出 MusicXML 成功",
+              err.strip()[:120])
+        rc, _, err = run(exe, vmid, "--svg", vs)
+        check(rc == 0 and os.path.exists(vs), "控制字符样本导出 SVG 成功",
+              err.strip()[:120])
+        if rc == 0:
+            vxtext = open(vx, encoding="utf-8", errors="replace").read()
+            vstext = open(vs, encoding="utf-8", errors="replace").read()
+            check("<words>Sec" in vxtext and "A\tB</words>" in vxtext,
+                  "MusicXML 仍保留 marker 里的控制字符（源头没有被改写）")
+            check('data-kind="words"' in vstext and ">Sec  A B</text>" in vstext,
+                  "SVG 方向记词的 CRLF/TAB 折成空格")
+            check("Sec\r\nA\tB" not in vstext,
+                  "SVG 不再把控制字符原样塞进 <text>")
+            rc2, _, _ = run(exe, vmid, "--svg", vs + ".again")
+            check(rc2 == 0 and open(vs + ".again", "rb").read() ==
+                  open(vs, "rb").read(), "折叠后的 SVG 逐字节可重现")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={
