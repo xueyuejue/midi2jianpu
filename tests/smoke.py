@@ -9127,6 +9127,54 @@ def main():
         ls204b = re.findall(r'<text class="lyric" x="\d+" y="(\d+)"', t204b)
         check(len(ls204b) == 8 and set(ls204b) == {"280"},
               "CLI SVG 低音谱表朝下符干处歌词基线从 272 下移到 280")
+    group("[205] v1.321.0 超宽歌词溢出换行：同行余宽不足省略号时换到下一行，不再空串丢字")
+    # 动态造一份最小 SMF：两个四分音符各带 40 字符歌词 meta（130 份素材没有
+    # 这条形状，FIXTURES 计数保持 130）。既有 CLI 主路径，又能在 SVG 里复现
+    # 首条占满 202px、次条右缘仅余 5px 的极端叠字边界。
+    def vlq205(n):
+        out = [n & 0x7f]
+        n >>= 7
+        while n:
+            out.append((n & 0x7f) | 0x80)
+            n >>= 7
+        return bytes(reversed(out))
+
+    def meta205(typ, data):
+        return b"\x00\xff" + bytes([typ]) + vlq205(len(data)) + data
+
+    def chunk205(data):
+        return b"MTrk" + len(data).to_bytes(4, "big") + data
+
+    t0 = (meta205(0x03, b"Conductor") + meta205(0x51, b"\x07\xa1\x20") +
+          meta205(0x58, b"\x04\x18\x08\x08") + meta205(0x59, b"\x00\x00") +
+          b"\x00\xff\x2f\x00")
+    t1 = (meta205(0x03, b"Vocal") + meta205(0x05, b"a" * 40) +
+          b"\x00\x90\x3c\x5a" + vlq205(480) + b"\x80\x3c\x40" +
+          meta205(0x05, b"b" * 40) + b"\x00\x90\x3e\x5a" + vlq205(480) +
+          b"\x80\x3e\x40" + b"\x00\xff\x2f\x00")
+    m205 = os.path.join(tmp, "wide205.mid")
+    with open(m205, "wb") as f:
+        f.write(b"MThd" + (6).to_bytes(4, "big") + (1).to_bytes(2, "big") +
+                (2).to_bytes(2, "big") + (480).to_bytes(2, "big") +
+                chunk205(t0) + chunk205(t1))
+    x205 = os.path.join(tmp, "wide205.xml")
+    s205 = os.path.join(tmp, "wide205.svg")
+    rc205, _, se205 = run(exe, m205, "--musicxml", x205, "--svg", s205)
+    check(rc205 == 0, "双超宽歌词素材 MusicXML 与 SVG 导出成功", se205[-160:])
+    if rc205 == 0:
+        import xml.etree.ElementTree as ET
+        xr205 = ET.parse(x205).getroot()
+        xmls205 = [l.findtext("text") or "" for l in xr205.findall(".//lyric")]
+        check(xmls205 == ["a" * 40, "b" * 40],
+              "MusicXML 两条 40 字符歌词原文完整保留")
+        t205 = open(s205, encoding="utf-8").read()
+        ET.fromstring(t205)
+        check('<text class="lyric" x="156" y="130" font-size="13" '
+              'data-verse="1" data-row="0">' + "a" * 27 + "…</text>" in t205
+              and '<text class="lyric" x="156" y="144" font-size="13" '
+              'data-verse="1" data-row="1">' + "b" * 27 + "…</text>" in t205
+              and 'data-row="0"></text>' not in t205,
+              "CLI SVG 次条溢出换到下一行并印出文字（不再空串占位）")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

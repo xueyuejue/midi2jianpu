@@ -7506,6 +7506,61 @@ check(!t142.includes('3(7 )'),
     check(hits === 0, 'WASM SVG 歌词与符头/加线/符干墨迹盒零重叠', 'hits=' + hits);
   }
 }
+// ---- v1.321.0：超宽歌词溢出换行，不再空串占位丢字（#133）----
+{
+  // 与 CLI 冒烟 [205] 同口径的最小 SMF：两个四分音符各带 40 字符歌词 meta。
+  const vlq = n => {
+    const out = [n & 0x7f];
+    n >>= 7;
+    while (n) { out.push((n & 0x7f) | 0x80); n >>= 7; }
+    return Buffer.from(out.reverse());
+  };
+  const meta = (t, d) => Buffer.concat([Buffer.from([0, 0xff, t]), vlq(d.length), d]);
+  const chunk = d => Buffer.concat([Buffer.from('MTrk'), Buffer.from(d.length.toString(16).padStart(8, '0'), 'hex'), d]);
+  const t0 = Buffer.concat([meta(0x03, Buffer.from('Conductor')),
+    meta(0x51, Buffer.from([0x07, 0xa1, 0x20])),
+    meta(0x58, Buffer.from([0x04, 0x18, 0x08, 0x08])),
+    meta(0x59, Buffer.from([0x00, 0x00])), Buffer.from([0, 0xff, 0x2f, 0])]);
+  const t1 = Buffer.concat([meta(0x03, Buffer.from('Vocal')),
+    meta(0x05, Buffer.from('a'.repeat(40))), Buffer.from([0, 0x90, 0x3c, 0x5a]),
+    vlq(480), Buffer.from([0x80, 0x3c, 0x40]),
+    meta(0x05, Buffer.from('b'.repeat(40))), Buffer.from([0, 0x90, 0x3e, 0x5a]),
+    vlq(480), Buffer.from([0x80, 0x3e, 0x40]), Buffer.from([0, 0xff, 0x2f, 0])]);
+  const hdr = Buffer.concat([Buffer.from('MThd'), Buffer.from([0, 0, 0, 6, 0, 1, 0, 2, 1, 0xe0])]);
+  const g = makeCaller(mod);
+  g.setMidi(new Uint8Array(Buffer.concat([hdr, chunk(t0), chunk(t1)])));
+  g.setLyrics('');
+  g.setUseMidiLyrics(1);
+  const svgW = g.call('midi2jianpu_staff_svg', -1, 1);
+  const lyW = [...svgW.matchAll(/<text class="lyric" x="(\d+)" y="(\d+)"[^>]*data-row="(\d+)">([^<]*)<\/text>/g)]
+    .map(m => ({ x: +m[1], y: +m[2], row: +m[3], text: m[4] }));
+  check(lyW.length === 2
+        && lyW[0].row === 0 && lyW[0].text.startsWith('a') && lyW[0].text.endsWith('…')
+        && lyW[1].row === 1 && lyW[1].text.startsWith('b') && lyW[1].text.endsWith('…')
+        && lyW[1].y === lyW[0].y + 14,
+      'WASM SVG 两条超宽歌词：次条溢出换到下一行并印出文字（不再空串占位）',
+      lyW.map(l => l.row + ':' + l.text.slice(0, 6)).join(' | '));
+  // 真实素材守回归：无空串、data-row 与基线同步、不越小节右缘。
+  const textW = t => [...t].reduce((w, c) => w + (c.codePointAt(0) >= 0x2E80 ? 11 : 7), 0);
+  let bad = 0, total = 0;
+  for (const [name, base] of [['karaoke.mid', 130], ['track_leak.mid', 280]]) {
+    const fp = path.join(FIXTURES, name);
+    if (!existsSync(fp)) continue;
+    const g2 = makeCaller(mod);
+    g2.setMidi(new Uint8Array(readFileSync(fp)));
+    g2.setLyrics('');
+    g2.setUseMidiLyrics(1);
+    const svg = g2.call('midi2jianpu_staff_svg', -1, 1);
+    for (const m of svg.matchAll(/<text class="lyric" x="(\d+)" y="(\d+)"[^>]*data-row="(\d+)">([^<]*)<\/text>/g)) {
+      const x = +m[1], y = +m[2], row = +m[3], txt = m[4];
+      total++;
+      if (!txt || y !== base + row * 14 || x < 150 || x + textW(txt) > 150 + 4 * 210 - 2) bad++;
+    }
+  }
+  check(total > 0 && bad === 0,
+    'WASM SVG 真实素材歌词无空串、data-row 与基线同步且不越界',
+    'n=' + total + ' bad=' + bad);
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

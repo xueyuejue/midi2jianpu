@@ -606,6 +606,57 @@ const int ACC_STEP = 9;
 std::string fitTextToWidth(const std::string& s, int maxWidth);
 int utf8Width(const std::string& s);
 
+// 歌词在单个视觉行内的落位结果（v1.321.0，#133）。
+struct LyricSlot {
+    int lx = 0;
+    int w = 0;
+    int row = 0;
+    std::string shown;
+};
+
+// 在给定视觉行尝试放一条歌词；若余宽不足省略号（会产出空串丢字）返回 false，
+// 由调用方换到下一视觉行，不修改 ranges。与旧版逐字节同口径（#130）。
+static bool placeLyric(const std::string& text, bool dash, int lx0,
+                       int measureLeft, int vrow,
+                       std::map<int, std::vector<std::pair<int, int>>>& ranges,
+                       LyricSlot& out) {
+    const int right = measureLeft + MEAS_W - 2;
+    const int maxLeft = right - LYRIC_MAX;
+    int lx = lx0;
+    std::string shown = dash ? std::string("—") : text;
+    if (lx + utf8Width(shown) > right) {
+        if (lx > maxLeft) lx = maxLeft;
+        shown = fitTextToWidth(shown, right - lx);
+        if (lx + utf8Width(shown) > right) {
+            lx = maxLeft;
+            shown = fitTextToWidth(shown, right - lx);
+        }
+    }
+    int w = utf8Width(shown);
+    auto& rs = ranges[vrow];
+    for (size_t k = rs.size(); k-- > 0;) {
+        const int a = rs[k].first, b = rs[k].second;
+        if (lx >= b && lx + w <= right) break;
+        if (lx + w <= a) break;
+        if (b + 1 + w <= right) { lx = b + 1; break; }
+        lx = maxLeft;
+        if (lx < b) {
+            shown = fitTextToWidth(shown, right - (b + 1));
+            lx = b + 1;
+            w = utf8Width(shown);
+            // 前段右缘之后只剩数 px、连省略号都放不下：本行放不下。
+            if (lx + w > right) return false;
+        }
+        break;
+    }
+    if (!dash && !text.empty() && shown.empty()) return false;
+    out = LyricSlot{lx, w, vrow, shown};
+    return true;
+}
+
+long measureTicks(const SvgMeasure& m);
+std::map<int, int> lyricVisualRows(const SvgMeasure& m, int measureLeft);
+
 // 歌词绘制（v1.313.0）：文字在符头正下方偏左 6px（x-6），只有 <extend/> 没有
 // <text> 的延音补位画「—」并偏左 4px；每段一行（data-verse = number，
 // data-row = 行号）。休止符上的歌词也走这里（旧版只在 drawNote 里画）。
@@ -615,53 +666,36 @@ int utf8Width(const std::string& s);
 // 同一行已占区间避让：与前段重叠时先试右移到前段右缘 +1；放不下就夹回
 // 可用区间左缘；仍与前段重叠才截断到前段右缘之后。ranges 按 row 记本小节
 // 已占像素区间，随渲染顺序推进（karaoke.mid 的 "Hello" 让延音「—」）。
+// 歌词落位（v1.321.0，#133）：同小节同行两条超宽歌词时，前条占满可用宽度
+// 202px，次条在前段右缘之后只剩 5px、连省略号都放不下；旧版输出空 <text>
+// 把整条歌词吞掉。现改为把次条溢出换到下一视觉行（data-row 与 y 同步下移），
+// 每条歌词都至少印出「首字…」，既不叠字也不越小节右边界。
 void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY,
                 int measureLeft,
                 std::map<int, std::vector<std::pair<int, int>>>& ranges,
                 int lyricDrop = 0) {
-    const int right = measureLeft + MEAS_W - 2;
-    const int maxLeft = right - LYRIC_MAX;
     for (const auto& ly : n.lyrics) {
-        const int y = staffY + LYRIC_BASE + lyricDrop + ly.row * LYRIC_ROW_STEP;
         const bool dash = ly.text.empty() && ly.extend;
-        int lx = x - (dash ? 4 : 6);
-        std::string shown = dash ? std::string("—") : ly.text;
-        // 右缘越界才夹回（宽 <= 可用总宽的维持原文左缘），再按剩余宽度截断。
-        if (lx + utf8Width(shown) > right) {
-            if (lx > maxLeft) lx = maxLeft;
-            shown = fitTextToWidth(shown, right - lx);
-            // 夹回后剩余宽度仍小于省略号本身（如右缘仅余 5px）：不硬塞越界的「…」，
-            // 整条退到可用区间左缘按 LYRIC_MAX 截断，保证右缘不越界。
-            if (lx + utf8Width(shown) > right) {
-                lx = maxLeft;
-                shown = fitTextToWidth(shown, right - lx);
+        const int lx0 = x - (dash ? 4 : 6);
+        LyricSlot sl;
+        bool placed = false;
+        for (int shift = 0; shift <= 32; ++shift) {
+            if (placeLyric(ly.text, dash, lx0, measureLeft,
+                           ly.row + shift, ranges, sl)) {
+                placed = true;
+                break;
             }
         }
-        int w = utf8Width(shown);
-        auto& rs = ranges[ly.row];
-        for (size_t k = rs.size(); k-- > 0;) {
-            const int a = rs[k].first, b = rs[k].second;
-            if (lx >= b && lx + w <= right) break;   // 在前段右侧且不越界
-            if (lx + w <= a) break;                  // 在前段左侧（正常顺序）
-            // 与前段重叠：右移要「整条（截断前宽度）放得下」才右移（karaoke 的
-            // "Hello" 让「—」）；否则夹回可用区间左缘；夹回后仍撞前段就截断到
-            // 前段右缘之后。
-            if (b + 1 + w <= right) { lx = b + 1; break; }
-            lx = maxLeft;
-            if (lx < b) {
-                shown = fitTextToWidth(shown, right - (b + 1));
-                lx = b + 1;
-                w = utf8Width(shown);
-                // 前段右缘之后只剩数 px、连省略号都放不下：空串占位（不越界、不叠字）。
-                if (lx + w > right) { shown.clear(); w = 0; }
-            }
-            break;
+        if (!placed) {
+            // 极端兜底（32 行仍放不下）：留在原行空串占位，不越界、不叠字。
+            sl = LyricSlot{lx0, 0, ly.row, ""};
         }
-        rs.push_back(std::make_pair(lx, lx + w));
-        o << "<text class=\"lyric\" x=\"" << lx << "\" y=\""
+        const int y = staffY + LYRIC_BASE + lyricDrop + sl.row * LYRIC_ROW_STEP;
+        ranges[sl.row].push_back(std::make_pair(sl.lx, sl.lx + sl.w));
+        o << "<text class=\"lyric\" x=\"" << sl.lx << "\" y=\""
           << y << "\" font-size=\"13\" data-verse=\"" << ly.number
-          << "\" data-row=\"" << ly.row << "\">"
-          << (dash ? shown : svgText(shown)) << "</text>\n";
+          << "\" data-row=\"" << sl.row << "\">"
+          << (dash ? sl.shown : svgText(sl.shown)) << "</text>\n";
     }
 }
 
@@ -1362,6 +1396,46 @@ std::map<int, int> staffLowestInk(const SvgMeasure& m, int gap) {
 
 // 本小节该谱表最多有几行歌词（按 <lyric number> 首次出现顺序分行，与
 // buildScore 的 ly.row 同口径）。用于撑开下方空间，避免末行压到下一行谱表。
+// 预排每小节各谱表的歌词视觉行数（#133）：复用 placeLyric 与 render 相同的
+// nxv 公式，把溢出换行算进系统行高，避免换行后的歌词压到下一系统。
+std::map<int, int> lyricVisualRows(const SvgMeasure& m, int measureLeft) {
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    std::vector<int> nxv(m.notes.size());
+    std::map<int, long> pen, lastX;
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const auto& n = m.notes[ni];
+        int nx = measureLeft + 96;
+        if (n.chord) {
+            auto li = lastX.find(n.voice);
+            if (li != lastX.end()) nx = li->second;
+        } else {
+            nx = measureLeft + 96 + (int)(pen[n.voice] * usable / total);
+            pen[n.voice] += n.duration;
+            lastX[n.voice] = nx;
+        }
+        nxv[ni] = nx;
+    }
+    std::map<int, std::vector<std::pair<int, int>>> ranges;
+    std::map<int, int> rows;
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const auto& n = m.notes[ni];
+        for (const auto& ly : n.lyrics) {
+            const bool dash = ly.text.empty() && ly.extend;
+            const int lx0 = nxv[ni] - (dash ? 4 : 6);
+            LyricSlot sl;
+            for (int shift = 0; shift <= 32; ++shift) {
+                if (placeLyric(ly.text, dash, lx0, measureLeft,
+                               ly.row + shift, ranges, sl)) break;
+            }
+            rows[std::max(1, n.staff)] = std::max(rows[std::max(1, n.staff)],
+                                                  sl.row + 1);
+            ranges[sl.row].push_back(std::make_pair(sl.lx, sl.lx + sl.w));
+        }
+    }
+    return rows;
+}
+
 int maxLyricRows(const SvgMeasure& m, int staff) {
     std::map<int, int> verseRow;
     int mx = 0;
@@ -1399,8 +1473,10 @@ std::string render(const std::vector<SvgPart>& parts) {
                 const SvgMeasure& m = p.measures[mi];
                 for (const auto& kv : staffLowestInk(m, 0))
                     lowest[kv.first] = std::max(lowest[kv.first], kv.second);
-                for (int st = 1; st <= m.staves; ++st)
-                    rows[st] = std::max(rows[st], maxLyricRows(m, st));
+                const auto vrows = lyricVisualRows(
+                    m, LEFT + LABEL + (mi % BARS_PER_SYSTEM) * MEAS_W);
+                for (const auto& kv : vrows)
+                    rows[kv.first] = std::max(rows[kv.first], kv.second);
             }
             int maxStaves = 1;
             for (const auto& kv : rows) maxStaves = std::max(maxStaves, kv.first);

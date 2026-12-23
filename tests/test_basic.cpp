@@ -17481,16 +17481,17 @@ int main() {
                 "</measure></part></score-partwise>");
             // 首条夹回 156 按 202px 截断成 27 个 a + …（196px，区间 [156,352)）；
             // 次条右移放不下（352+1+280 > 358）→ 夹回 156 撞前段 → 截到前段右缘 +1
-            // （x=353），余 5px 连省略号（7px）都放不下 → 空串占位（w=0，不越界不叠字）。
+            // （x=353），余 5px 连省略号（7px）都放不下 → 溢出换到下一视觉行（#133），
+            // 独占可用宽度 202px，不再输出空串吞掉整条歌词。
             check(svgTwo.find("<text class=\"lyric\" x=\"156\" y=\"122\" font-size=\"13\" "
                               "data-verse=\"1\" data-row=\"0\">"
                               "aaaaaaaaaaaaaaaaaaaaaaaaaaa\xe2\x80\xa6</text>") !=
                       std::string::npos &&
-                  svgTwo.find("<text class=\"lyric\" x=\"353\" y=\"122\" font-size=\"13\" "
-                              "data-verse=\"1\" data-row=\"0\"></text>") !=
-                      std::string::npos &&
-                  svgTwo.find(">bbbb") == std::string::npos,
-                  "两条 280px 长歌词：首条夹回截断，次条截到前段右缘 +1 后空串占位");
+                  svgTwo.find("<text class=\"lyric\" x=\"156\" y=\"136\" font-size=\"13\" "
+                              "data-verse=\"1\" data-row=\"1\">"
+                              "bbbbbbbbbbbbbbbbbbbbbbbbbbb\xe2\x80\xa6</text>") !=
+                      std::string::npos,
+                  "两条 280px 长歌词：首条夹回截断，次条溢出换到下一行并印出文字");
             const std::string svgEdge = renderStaffSvg(
                 head + noteWithLyric("C", "1") + noteWithLyric("D", "2") +
                 noteWithLyric("E", "3") + noteWithLyric("F", std::string(30, 'z')) +
@@ -17592,6 +17593,47 @@ int main() {
             check(c6.find("class=\"lyric\" x=\"240\" y=\"122\"") !=
                       std::string::npos,
                   "高音带歌词维持基线 122（不无谓下移）");
+        }
+        // v1.321.0：同小节同行超宽歌词溢出换行，不再空串占位丢字（#133）。
+        {
+            const std::string head =
+                "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<attributes><divisions>480</divisions></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto wideNote = [](char ch) {
+                return std::string("<note><pitch><step>C</step><octave>6</octave>"
+                    "</pitch><duration>480</duration><voice>1</voice>"
+                    "<type>quarter</type><lyric number=\"1\"><text>") +
+                    std::string(40, ch) + "</text></lyric></note>";
+            };
+            const std::string two = renderStaffSvg(
+                head + wideNote('a') + wideNote('b') + tail);
+            check(two.find("<text class=\"lyric\" x=\"156\" y=\"122\" font-size=\"13\" "
+                           "data-verse=\"1\" data-row=\"0\">"
+                           "aaaaaaaaaaaaaaaaaaaaaaaaaaa\xe2\x80\xa6</text>") !=
+                      std::string::npos &&
+                  two.find("<text class=\"lyric\" x=\"156\" y=\"136\" font-size=\"13\" "
+                           "data-verse=\"1\" data-row=\"1\">"
+                           "bbbbbbbbbbbbbbbbbbbbbbbbbbb\xe2\x80\xa6</text>") !=
+                      std::string::npos &&
+                  two.find("data-row=\"0\"></text>") == std::string::npos,
+                  "两条 40 字符歌词：首条夹回 156，次条溢出换到下一行并印出文字");
+            const std::string three = renderStaffSvg(
+                head + wideNote('a') + wideNote('b') + wideNote('c') + tail);
+            check(three.find("data-row=\"2\">ccccccccccccccccccccccccccc\xe2\x80\xa6</text>") !=
+                      std::string::npos &&
+                  three.find("class=\"lyric\" x=\"156\" y=\"150\"") !=
+                      std::string::npos,
+                  "三条超宽歌词依次落到第 0/1/2 视觉行");
+            const std::string shortTail = renderStaffSvg(
+                head + wideNote('a') +
+                "<note><pitch><step>C</step><octave>6</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                "<lyric number=\"1\"><text>Hi</text></lyric></note>" + tail);
+            check(shortTail.find("class=\"lyric\" x=\"290\" y=\"136\" font-size=\"13\" "
+                                 "data-verse=\"1\" data-row=\"1\">Hi</text>") !=
+                      std::string::npos,
+                  "短歌词右侧余宽不足省略号时也换到下一行并印出全文");
         }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
