@@ -570,6 +570,13 @@ const int SLUR_EDGE = 12;   // 跨谱行续接弧离小节边界 12px
 // 间隙 3px、行右边界 = 小节宽 - 2；楔形记号宽 18px、开口半高 5px。
 const int LYRIC_BASE = 62;
 const int LYRIC_ROW_STEP = 14;
+// 歌词字墨迹与避让间隙（v1.320.0，#132）：13px 歌词字顶约在基线 -12、
+// 底约 +2；低音符头 / 下方加线 / 朝下符干可能伸到 staffY+50 以下，
+// 歌词基线要整体下移到本谱表最低墨迹之下 LYRIC_CLEAR，且同一系统同一
+// 谱表共用同一基线，不因小节跳上跳下。
+const int LYRIC_INK_TOP = 12;
+const int LYRIC_INK_BOT = 2;
+const int LYRIC_CLEAR = 3;
 const int ANN_BASE = 22;
 const int ANN_ROW_STEP = 14;
 const int ANN_GAP = 3;
@@ -610,11 +617,12 @@ int utf8Width(const std::string& s);
 // 已占像素区间，随渲染顺序推进（karaoke.mid 的 "Hello" 让延音「—」）。
 void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY,
                 int measureLeft,
-                std::map<int, std::vector<std::pair<int, int>>>& ranges) {
+                std::map<int, std::vector<std::pair<int, int>>>& ranges,
+                int lyricDrop = 0) {
     const int right = measureLeft + MEAS_W - 2;
     const int maxLeft = right - LYRIC_MAX;
     for (const auto& ly : n.lyrics) {
-        const int y = staffY + LYRIC_BASE + ly.row * LYRIC_ROW_STEP;
+        const int y = staffY + LYRIC_BASE + lyricDrop + ly.row * LYRIC_ROW_STEP;
         const bool dash = ly.text.empty() && ly.extend;
         int lx = x - (dash ? 4 : 6);
         std::string shown = dash ? std::string("—") : ly.text;
@@ -914,7 +922,8 @@ std::string beamState(const SvgNote& n, int level) {
 }
 int tdiv(int a, int b) { return b == 0 ? 0 : a / b; }   // 向零截断，与判据同口径
 
-SvgBeamPlan planBeams(const SvgMeasure& m, const std::vector<int>& xs, int yTop) {
+SvgBeamPlan planBeams(const SvgMeasure& m, const std::vector<int>& xs, int yTop,
+                      int staffGap = STAFF_GAP) {
     SvgBeamPlan plan;
     const size_t N = m.notes.size();
     plan.dir.assign(N, 0);
@@ -922,7 +931,7 @@ SvgBeamPlan planBeams(const SvgMeasure& m, const std::vector<int>& xs, int yTop)
     std::vector<int> ys(N), sys(N);
     for (size_t i = 0; i < N; ++i) {
         const int staff = std::max(1, m.notes[i].staff);
-        sys[i] = yTop + (staff - 1) * STAFF_GAP;
+        sys[i] = yTop + (staff - 1) * staffGap;
         ys[i] = noteY(m, m.notes[i], sys[i]);
     }
     std::vector<size_t> ev;
@@ -1304,11 +1313,123 @@ int sysExtraForRows(int rows) {
     return need > 0 ? need : 0;
 }
 
+// 谱表下方最低墨迹（相对本谱表顶线 staffY，v1.320.0）：与 drawNote 同一
+// 口径——符头下缘 +5、下方加线 +1、朝下符干末端 +1（含连梁统一后的梁线）。
+// 只用于歌词基线避让，不改任何音符/加线/符干坐标；gap=0、yTop=0 时所有值
+// 都相对各自谱表顶线，跨谱表互不影响。
+std::map<int, int> staffLowestInk(const SvgMeasure& m, int gap) {
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    std::map<int, long> pen, lastX;
+    std::vector<int> nxv(m.notes.size());
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const auto& n = m.notes[ni];
+        int nx = 96;
+        if (n.chord) {
+            auto li = lastX.find(n.voice);
+            if (li != lastX.end()) nx = li->second;
+        } else {
+            nx = 96 + (int)(pen[n.voice] * usable / total);
+            pen[n.voice] += n.duration;
+            lastX[n.voice] = nx;
+        }
+        nxv[ni] = nx;
+    }
+    const SvgBeamPlan bp = planBeams(m, nxv, 0, gap);
+    std::map<int, int> out;
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const SvgNote& n = m.notes[ni];
+        const int st = std::max(1, n.staff);
+        const int ny = noteY(m, n, 0);
+        int bot = 0;
+        if (!n.rest) {
+            bot = std::max(bot, ny + 5);
+            if (ny >= 50) {
+                const int lastLedger = 50 + ((ny - 50) / LINE_STEP) * LINE_STEP;
+                bot = std::max(bot, lastLedger + 1);
+            }
+            if (n.type != "whole") {
+                const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
+                const int tip = bp.tipY[ni] ? bp.tipY[ni]
+                                            : ny + (down ? BEAM_STEM : -BEAM_STEM);
+                if (down) bot = std::max(bot, tip + 1);
+            }
+        }
+        out[st] = std::max(out[st], bot);
+    }
+    return out;
+}
+
+// 本小节该谱表最多有几行歌词（按 <lyric number> 首次出现顺序分行，与
+// buildScore 的 ly.row 同口径）。用于撑开下方空间，避免末行压到下一行谱表。
+int maxLyricRows(const SvgMeasure& m, int staff) {
+    std::map<int, int> verseRow;
+    int mx = 0;
+    for (const auto& n : m.notes) {
+        if (std::max(1, n.staff) != staff) continue;
+        for (const auto& ly : n.lyrics) {
+            if (ly.text.empty() && !ly.extend) continue;
+            if (!verseRow.count(ly.number)) verseRow[ly.number] = (int)verseRow.size();
+            mx = std::max(mx, verseRow[ly.number] + 1);
+        }
+    }
+    return mx;
+}
+
 std::string render(const std::vector<SvgPart>& parts) {
     int bars = 0;
     for (const auto& p : parts) bars = std::max(bars, (int)p.measures.size());
     const int systems = std::max(1, (bars + BARS_PER_SYSTEM - 1) / BARS_PER_SYSTEM);
-    const int blockH = (int)parts.size() * PART_H + SYSTEM_GAP;
+    // 歌词基线避让预排（v1.320.0，#132）：每个系统×声部×谱表共用同一个
+    // 下移量，让本系统最低的符头/加线/朝下符干与第一行歌词字顶留出
+    // LYRIC_CLEAR；需要更多下方空间时只局部撑开本系统的谱表间距/块高，
+    // 默认不撑开，其余谱面逐字节零回归。
+    std::vector<std::vector<int>> staffGapSys(systems,
+        std::vector<int>(parts.size(), STAFF_GAP));
+    std::vector<std::vector<int>> partHSys(systems,
+        std::vector<int>(parts.size(), PART_H));
+    std::vector<std::vector<std::map<int, int>>> lyricDrop(
+        systems, std::vector<std::map<int, int>>(parts.size()));
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            const SvgPart& p = parts[pi];
+            std::map<int, int> lowest, rows;
+            for (int mi = sys * BARS_PER_SYSTEM;
+                 mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
+                const SvgMeasure& m = p.measures[mi];
+                for (const auto& kv : staffLowestInk(m, 0))
+                    lowest[kv.first] = std::max(lowest[kv.first], kv.second);
+                for (int st = 1; st <= m.staves; ++st)
+                    rows[st] = std::max(rows[st], maxLyricRows(m, st));
+            }
+            int maxStaves = 1;
+            for (const auto& kv : rows) maxStaves = std::max(maxStaves, kv.first);
+            for (int st = 1; st <= maxStaves; ++st) {
+                if (rows[st] <= 0) { lyricDrop[sys][pi][st] = 0; continue; }
+                const int drop = std::max(0, lowest[st] + LYRIC_CLEAR +
+                                             LYRIC_INK_TOP - LYRIC_BASE);
+                lyricDrop[sys][pi][st] = drop;
+                if (drop > 0 && st < maxStaves) {
+                    const int rowsBottom = LYRIC_BASE + drop +
+                        (rows[st] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                    staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
+                                                    rowsBottom + 4);
+                }
+            }
+            if (rows[maxStaves] > 0 && lyricDrop[sys][pi][maxStaves] > 0) {
+                const int rowsBottom = LYRIC_BASE + lyricDrop[sys][pi][maxStaves] +
+                    (rows[maxStaves] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                partHSys[sys][pi] = std::max(partHSys[sys][pi],
+                    20 + (maxStaves - 1) * staffGapSys[sys][pi] + rowsBottom + 4);
+            }
+        }
+    }
+    std::vector<int> blockHSys(systems, SYSTEM_GAP), blockStart(systems, 0);
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 0; pi < parts.size(); ++pi)
+            blockHSys[sys] += partHSys[sys][pi];
+        if (sys > 0) blockStart[sys] = blockStart[sys - 1] + blockHSys[sys - 1];
+    }
     // 注记预排（v1.313.0）：每小节先按拍位落 x 并分行；系统上方行数决定
     // 该系统整体下移多少（所有 y 由 blockY 派生，一处生效）。预排与绘制
     // 共用同一份 layoutMeasure，不会各算一套。
@@ -1332,7 +1453,9 @@ std::string render(const std::vector<SvgPart>& parts) {
         sysShift[s] = extraTotal;
     }
     const int W = LEFT + LABEL + BARS_PER_SYSTEM * MEAS_W + LEFT;
-    const int H = TOP + systems * blockH + extraTotal + TOP;
+    int blocksTotal = 0;
+    for (int sys = 0; sys < systems; ++sys) blocksTotal += blockHSys[sys];
+    const int H = TOP + blocksTotal + extraTotal + TOP;
 
     std::ostringstream o;
     o << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -1351,17 +1474,20 @@ std::string render(const std::vector<SvgPart>& parts) {
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
-            const int blockY = TOP + sys * blockH + sysShift[sys] + (int)pi * PART_H;
+            int partOffset = 0;
+            for (size_t q = 0; q < pi; ++q) partOffset += partHSys[sys][q];
+            const int gap = staffGapSys[sys][pi];
+            const int blockY = TOP + blockStart[sys] + sysShift[sys] + partOffset;
             const int yTop = blockY + 20;
             auto& slurs = slurOpen[pi];
             auto& ties = tieOpen[pi];
             for (auto& kv : slurs) {
-                const int syNew = yTop + (kv.second.staff - 1) * STAFF_GAP;
+                const int syNew = yTop + (kv.second.staff - 1) * gap;
                 kv.second.lx = LEFT + LABEL + 96 - SLUR_EDGE;
                 kv.second.ly = syNew + kv.second.relY;
             }
             for (auto& kv : ties) {
-                const int syNew = yTop + (kv.second.staff - 1) * STAFF_GAP;
+                const int syNew = yTop + (kv.second.staff - 1) * gap;
                 kv.second.lx = LEFT + LABEL + 96 - TIE_EDGE;
                 kv.second.ly = syNew + kv.second.relY;
             }
@@ -1386,7 +1512,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                     (m.staves > 1 && m.clef2 != lastClef2);
 
                 for (int st = 1; st <= m.staves; ++st) {
-                    const int sy = yTop + (st - 1) * STAFF_GAP;
+                    const int sy = yTop + (st - 1) * gap;
                     for (int l = 0; l < 5; ++l)
                         line(o, "staff", x, sy + l * LINE_STEP, x + MEAS_W, sy + l * LINE_STEP);
                     if (!header) continue;
@@ -1459,25 +1585,26 @@ std::string render(const std::vector<SvgPart>& parts) {
                 std::vector<int> nyv(m.notes.size());
                 for (size_t ni = 0; ni < m.notes.size(); ++ni) {
                     const auto& n = m.notes[ni];
-                    const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
+                    const int sy = yTop + (std::max(1, n.staff) - 1) * gap;
                     nyv[ni] = noteY(m, n, sy);
                 }
                 std::map<int, std::vector<std::pair<int, int>>> lyricRanges;
                 std::vector<int> axv;
                 const std::vector<int> accv =
                     layoutAccidentals(m, nxv, nyv, axv);
-                const SvgBeamPlan beamPlan = planBeams(m, nxv, yTop);
+                const SvgBeamPlan beamPlan = planBeams(m, nxv, yTop, gap);
                 for (size_t ni = 0; ni < m.notes.size(); ++ni) {
                     const auto& n = m.notes[ni];
                     const int nx = nxv[ni];
-                    const int sy = yTop + (std::max(1, n.staff) - 1) * STAFF_GAP;
+                    const int sy = yTop + (std::max(1, n.staff) - 1) * gap;
                     const int ny = nyv[ni];
                     if (n.rest) drawRest(o, n, nx, ny, sy);
                     else drawNote(o, m, n, nx, ny, sy,
                                   beamPlan.dir[ni], beamPlan.tipY[ni]);
                     if (!n.rest && accv[ni] != ACC_NONE)
                         drawAccidental(o, axv[ni], ny + 5, accv[ni]);
-                    drawLyrics(o, n, nx, sy, x, lyricRanges);
+                    drawLyrics(o, n, nx, sy, x, lyricRanges,
+                               lyricDrop[sys][pi][std::max(1, n.staff)]);
                     // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
                     // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
                     // 一条零长度弧线并把真正的上一段连音线吞掉（#87 同类）。
@@ -1528,7 +1655,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                       << "\" y1=\"" << sg.y1 << "\" x2=\"" << sg.x2
                       << "\" y2=\"" << sg.y2 << "\" stroke-width=\"4\"/>\n";
                 }
-                const int bottom = yTop + (m.staves - 1) * STAFF_GAP + 40;
+                const int bottom = yTop + (m.staves - 1) * gap + 40;
                 line(o, "barline", x + MEAS_W, yTop, x + MEAS_W, bottom,
                      mi + 1 == bars ? 3 : 1);
                 if (mi + 1 == bars) line(o, "barline", x + MEAS_W - 5, yTop,
@@ -1544,14 +1671,14 @@ std::string render(const std::vector<SvgPart>& parts) {
                                 kv.second.ly, kv.second.side);
                     kv.second.lx = edgeX;
                     kv.second.relY = kv.second.ly -
-                        (yTop + (kv.second.staff - 1) * STAFF_GAP);
+                        (yTop + (kv.second.staff - 1) * gap);
                 }
                 for (auto& kv : ties) {
                     drawTieSeg(o, kv.second.lx, kv.second.ly, edgeX,
                                kv.second.ly, kv.second.side);
                     kv.second.lx = edgeX;
                     kv.second.relY = kv.second.ly -
-                        (yTop + (kv.second.staff - 1) * STAFF_GAP);
+                        (yTop + (kv.second.staff - 1) * gap);
                 }
             }
         }

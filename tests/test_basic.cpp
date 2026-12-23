@@ -17177,7 +17177,7 @@ int main() {
         // 的锚点 x=246/271/296/346；注记第 0 行基线 y=38、多一行上移 14px。
         auto q4 = [](const char* step, const std::string& extra = "") {
             return std::string("<note><pitch><step>") + step +
-                   "</step><octave>4</octave></pitch><duration>480</duration>"
+                   "</step><octave>6</octave></pitch><duration>480</duration>"
                    "<voice>1</voice><type>quarter</type>" + extra + "</note>";
         };
         const std::string hAnn = renderStaffSvg(
@@ -17453,7 +17453,7 @@ int main() {
                 "<attributes><divisions>480</divisions></attributes>";
             auto noteWithLyric = [&](const char* step, const std::string& lyric) {
                 return std::string("<note><pitch><step>") + step +
-                    "</step><octave>4</octave></pitch><duration>480</duration>"
+                    "</step><octave>6</octave></pitch><duration>480</duration>"
                     "<voice>1</voice><type>quarter</type><lyric number=\"1\"><text>" +
                     lyric + "</text></lyric></note>";
             };
@@ -17553,6 +17553,45 @@ int main() {
                 "</measure></part></score-partwise>");
             check(svgWords.find(">a b</text>") != std::string::npos,
                   "方向文字里的制表符仍按 svgText 折空格（回归钉）");
+        }
+        // v1.320.0：歌词基线按谱表下方最低墨迹避让（#132）。
+        {
+            const std::string head =
+                "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<attributes><divisions>480</divisions></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto lyrNote = [](const char* step, int oct, const char* txt) {
+                return std::string("<note><pitch><step>") + step +
+                    "</step><octave>" + std::to_string(oct) +
+                    "</octave></pitch><duration>1920</duration>"
+                    "<voice>1</voice><type>quarter</type>"
+                    "<lyric number=\"1\"><text>" + txt + "</text></lyric></note>";
+            };
+            // C4 在谱表下方第一加线（cy=110），旧版歌词基线 122 压住符头与加线；
+            // 下移 8px 后字顶 118 离符头下缘 115 留出 3px。
+            const std::string c4 = renderStaffSvg(
+                head + lyrNote("C", 4, "你") + tail);
+            check(c4.find("class=\"lyric\" x=\"240\" y=\"130\"") !=
+                      std::string::npos &&
+                  c4.find("class=\"ledger\" x1=\"236\" y1=\"110\"") !=
+                      std::string::npos &&
+                  c4.find("data-verse=\"1\" data-row=\"0\">你</text>") !=
+                      std::string::npos,
+                  "C4 低音带歌词时基线从 122 下移到 130（离符头/加线 3px）");
+            // A3 多两条加线（110/120）、符头 cy=120，歌词再下移到 140。
+            const std::string a3 = renderStaffSvg(
+                head + lyrNote("A", 3, "低") + tail);
+            check(a3.find("class=\"lyric\" x=\"240\" y=\"140\"") !=
+                      std::string::npos &&
+                  a3.find("class=\"ledger\" x1=\"236\" y1=\"120\"") !=
+                      std::string::npos,
+                  "A3 更低音多两条加线时歌词基线继续下移到 140");
+            // 高音（C6）不需要下移，基线仍 122（不无谓挪动其他谱面）。
+            const std::string c6 = renderStaffSvg(
+                head + lyrNote("C", 6, "高") + tail);
+            check(c6.find("class=\"lyric\" x=\"240\" y=\"122\"") !=
+                      std::string::npos,
+                  "高音带歌词维持基线 122（不无谓下移）");
         }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");

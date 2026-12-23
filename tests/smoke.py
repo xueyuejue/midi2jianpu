@@ -8859,7 +8859,7 @@ def main():
         check('<text class="direction" x="246" y="10" font-size="11" data-kind="words" '
               'data-tick="0" data-offset="0" data-row="2" data-staff="1">G 徵调式（宫音 C）</text>' in t199p and
               t199p.count('class="lyric"') == 32 and
-              '<text class="lyric" x="240" y="122" font-size="13" data-verse="1" data-row="0">春</text>' in t199p,
+              '<text class="lyric" x="240" y="130" font-size="13" data-verse="1" data-row="0">春</text>' in t199p,
               "pentatonic 第 1 小节 4 条注记排成三行（宫音词在 row2 y=10），32 条歌词挂在对应符头正下方")
     mid199s = os.path.join(FIXTURES, "staff_switch.mid")
     x199s = os.path.join(tmp, "ann_staff.xml")
@@ -8880,7 +8880,7 @@ def main():
     check(rc199k == 0, "卡拉 OK 歌词素材 SVG 导出成功", se199k[-200:])
     if rc199k == 0:
         t199k = open(s199k, encoding="utf-8").read()
-        check('<text class="lyric" x="267" y="122" font-size="13" data-verse="1" data-row="0">—</text>' in t199k and
+        check('<text class="lyric" x="267" y="130" font-size="13" data-verse="1" data-row="0">—</text>' in t199k and
               t199k.count('class="lyric"') == 8,
               "karaoke 延音补位「—」偏左 4px（x=267）挂在对应符头下，8 条歌词一条不少")
 
@@ -9060,7 +9060,7 @@ def main():
     check(rc202a == 0, "长歌词素材 SVG 导出成功", se202a[-160:])
     if rc202a == 0:
         t202a = open(s202a, encoding="utf-8").read()
-        check('<text class="lyric" x="156" y="122" font-size="13" data-verse="1" '
+        check('<text class="lyric" x="156" y="130" font-size="13" data-verse="1" '
               'data-row="0">AAAAAAAAAAAAAAAAAAAAAAAAAAA…</text>' in t202a and
               "A" * 60 not in t202a,
               "60 个 A 的长音节夹到 x=156 后按 362px 截断补省略号")
@@ -9071,7 +9071,7 @@ def main():
         # karaoke.mid 8 条歌词都短：不补省略号、不裁字；但 Hello（x=500 宽 35）后的
         # 延音「—」右移到 536，不再压在 Hello 上。
         check(t202b.count('class="lyric"') == 8 and "…" not in t202b and
-              'x="536" y="122"' in t202b and 'x="527"' not in t202b,
+              'x="536" y="130"' in t202b and 'x="527"' not in t202b,
               "短歌词素材不补省略号，同小节同行叠字右移避让（Hello 后「—」500→536）")
     group("[203] v1.319.0 SVG 属性值（data-*）统一转义：MusicXML 楔形 type 等字符串写入属性不再产出非法 XML")
     # 130 份素材的 wedge type 都是受控枚举（crescendo/diminuendo），属性值
@@ -9106,6 +9106,27 @@ def main():
             check(marks == ["accent", "staccatissimo", "staccato", "trill-mark"]
                   and 'data-type="16th"' in t203b and 'data-type="eighth"' in t203b,
                   "CLI SVG 演奏法 data-mark 与符尾 data-type 属性输出不变（正常名不被转义伤到）")
+    group("[204] v1.320.0 歌词基线按谱表下方最低墨迹避让：低音符头/加线/朝下符干不再压住歌词")
+    s204 = os.path.join(tmp, "lyric204.svg")
+    rc204, _, se204 = run(exe, os.path.join(FIXTURES, "karaoke.mid"), "--svg", s204)
+    check(rc204 == 0, "karaoke 素材 SVG 导出成功", se204[-160:])
+    if rc204 == 0:
+        t204 = open(s204, encoding="utf-8").read()
+        ls204 = re.findall(r'<text class="lyric" x="\d+" y="(\d+)"', t204)
+        led204 = re.findall(r'<line class="ledger" x1="\d+" y1="(\d+)"', t204)
+        check(len(ls204) == 8 and set(ls204) == {"130"} and
+              "110" in led204 and 'y="122"' not in t204,
+              "CLI SVG C4 低音歌词基线整体下移到 130（离加线/符头 110 留 3px）")
+    # 低音谱表里线音的朝下符干也会伸到歌词区：歌词基线同样下移。
+    s204b = os.path.join(tmp, "lyric204b.svg")
+    rc204b, _, se204b = run(exe, os.path.join(FIXTURES, "track_leak.mid"),
+                            "--svg", s204b)
+    check(rc204b == 0, "track_leak 素材 SVG 导出成功", se204b[-160:])
+    if rc204b == 0:
+        t204b = open(s204b, encoding="utf-8").read()
+        ls204b = re.findall(r'<text class="lyric" x="\d+" y="(\d+)"', t204b)
+        check(len(ls204b) == 8 and set(ls204b) == {"280"},
+              "CLI SVG 低音谱表朝下符干处歌词基线从 272 下移到 280")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

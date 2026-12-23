@@ -216,6 +216,9 @@ _BEAM_STEM, _BEAM_STEP, _BEAM_HOOK, _BEAM_HOOK_MIN = 34, 8, 12, 4
 # 楔形记号宽 18px、开口半高 5px（中线在基线 -4px）；系统上方 60px 只够 3 行，
 # 第 4 行起整系统下移 (rows-1)*14 + 22 + 9 - 60。
 _LYRIC_BASE, _LYRIC_ROW_STEP = 62, 14
+# 歌词墨迹与避让间隙（#132，v1.320.0）：13px 字顶约在基线 -12、底约 +2；
+# 与符头 (±5) / 加线 (±1) / 符干 (描边 ±1) 的实际盒不得重叠。
+_LYRIC_INK_TOP, _LYRIC_INK_BOT, _LYRIC_CLEAR = 12, 2, 3
 # 歌词可用宽度由 _MEAS_W 派生：歌词从符头下方 x-6 起排，小节点右边界
 # MEAS_W-2，可用总宽 = MEAS_W-2-6 = 362px；超宽按同一把 utf8Width 尺子
 # 截断补 …（#130，v1.318.0）。
@@ -2188,6 +2191,174 @@ def annotation_position_errors(xml_root, svg_root):
     return errs
 
 
+def _lyric_layout(xml_root):
+    """歌词基线避让镜像（#132，v1.320.0）：与 staff_svg.cpp 的
+    staffLowestInk / maxLyricRows / render 预排同口径——按系统×声部×谱表
+    求最低墨迹（符头 +5、下方加线 +1、朝下符干末端 +1，含连梁统一后的梁线），
+    歌词基线整体下移 max(0, lowest + 3 + 12 - 62)，必要时局部撑开谱表间距
+    与块高。返回 (drop, gap, part_h, block_h, block_start)。
+    """
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+    gap = [[_STAFF_GAP] * len(parts) for _ in range(systems)]
+    part_h = [[_PART_H] * len(parts) for _ in range(systems)]
+    drop = {}
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            lowest, rows = {}, {}
+            for mi in range(sys * BARS_PER_SYSTEM,
+                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                notes = []
+                for note in meas.findall("note"):
+                    voice = _note_voice(note)
+                    is_chord = note.find("chord") is not None
+                    dur = _dur_text(note)
+                    if is_chord:
+                        nx = last_x.get(voice, 96)
+                    else:
+                        nx = 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    staff = _staff_of(note)
+                    rest = note.find("rest") is not None
+                    if rest:
+                        ty = note.findtext("type", "quarter") or "quarter"
+                        ny = {"whole": 18, "half": 16}.get(ty, 20)
+                    else:
+                        pit = note.find("pitch")
+                        step = pit.findtext("step", "C") if pit is not None else "C"
+                        octv = _int_child(pit, "octave", 4) if pit is not None else 4
+                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                        ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    beams = []
+                    for b in note.findall("beam"):
+                        try:
+                            num = int(b.get("number") or 1)
+                        except ValueError:
+                            num = 1
+                        st = (b.text or "").strip()
+                        if st:
+                            beams.append((num, st))
+                    notes.append({"note": note, "voice": voice, "chord": is_chord,
+                                  "staff": staff, "rest": rest, "x": nx, "y": ny,
+                                  "type": note.findtext("type", "") or "",
+                                  "beams": beams})
+                # 连梁方向与符干末端（与 planBeams 同口径，仅取 dir / tipY）
+                dirs, tips = {}, {}
+                ev = [i for i, r in enumerate(notes)
+                      if not r["chord"] and r["beams"]]
+                e = 0
+                while e < len(ev):
+                    a = ev[e]
+                    if _beam_state(notes[a], 1) != "begin":
+                        e += 1
+                        continue
+                    grp = [a]
+                    j = e + 1
+                    gv, gst = notes[a]["voice"], notes[a]["staff"]
+                    while j < len(ev):
+                        k = ev[j]
+                        if notes[k]["voice"] != gv or notes[k]["staff"] != gst:
+                            break
+                        grp.append(k)
+                        if _beam_state(notes[k], 1) == "end":
+                            j += 1
+                            break
+                        j += 1
+                    e = j
+                    mid = 20
+                    best, bestd = 0, abs(notes[grp[0]]["y"] - mid)
+                    for t in range(1, len(grp)):
+                        d = abs(notes[grp[t]]["y"] - mid)
+                        if d > bestd:
+                            bestd, best = d, t
+                    down = notes[grp[best]]["y"] <= mid
+
+                    def stem_x(t):
+                        return notes[grp[t]]["x"] + (6 if down else -6)
+
+                    tips0 = [notes[k]["y"] + (_BEAM_STEM if down else -_BEAM_STEM)
+                             for k in grp]
+                    x_first, x_last = stem_x(0), stem_x(len(grp) - 1)
+                    span = x_last - x_first
+
+                    def raw(x):
+                        if span <= 0:
+                            return tips0[0]
+                        return tips0[0] + _tdiv((tips0[-1] - tips0[0]) * (x - x_first), span)
+
+                    shift = 0
+                    for t in range(len(grp)):
+                        x = stem_x(t)
+                        need = ((notes[grp[t]]["y"] + _BEAM_STEM) - raw(x) if down
+                                else raw(x) - (notes[grp[t]]["y"] - _BEAM_STEM))
+                        if need > shift:
+                            shift = need
+
+                    def base(x):
+                        return raw(x) + (shift if down else -shift)
+
+                    for t, k in enumerate(grp):
+                        dirs[k] = 1 if down else -1
+                        tips[k] = base(stem_x(t))
+                for ni, r in enumerate(notes):
+                    st = r["staff"]
+                    ny = r["y"]
+                    bot = 0
+                    if not r["rest"]:
+                        bot = max(bot, ny + 5)
+                        if ny >= 50:
+                            bot = max(bot, 50 + ((ny - 50) // _LINE_STEP) * _LINE_STEP + 1)
+                        if r["type"] != "whole":
+                            dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
+                            tip = tips[ni] if ni in tips else ny + (_BEAM_STEM if dn else -_BEAM_STEM)
+                            if dn:
+                                bot = max(bot, tip + 1)
+                    lowest[st] = max(lowest.get(st, 0), bot)
+                vr = {}
+                for note in meas.findall("note"):
+                    st = _staff_of(note)
+                    for ly in note.findall("lyric"):
+                        txt = ly.findtext("text") or ""
+                        ext = ly.find("extend") is not None
+                        if not txt and not ext:
+                            continue
+                        num = _attr_int(ly, "number", 1)
+                        if num not in vr.setdefault(st, {}):
+                            vr[st][num] = len(vr[st])
+                        rows[st] = max(rows.get(st, 0), vr[st][num] + 1)
+            max_staves = max([1] + list(rows.keys()))
+            for st in range(1, max_staves + 1):
+                if rows.get(st, 0) <= 0:
+                    drop[(sys, pi, st)] = 0
+                    continue
+                d = max(0, lowest.get(st, 0) + _LYRIC_CLEAR +
+                        _LYRIC_INK_TOP - _LYRIC_BASE)
+                drop[(sys, pi, st)] = d
+                if d > 0 and st < max_staves:
+                    rb = _LYRIC_BASE + d + (rows[st] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT
+                    gap[sys][pi] = max(gap[sys][pi], rb + 4)
+            if rows.get(max_staves, 0) > 0 and drop[(sys, pi, max_staves)] > 0:
+                rb = (_LYRIC_BASE + drop[(sys, pi, max_staves)] +
+                      (rows[max_staves] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                part_h[sys][pi] = max(part_h[sys][pi],
+                                      20 + (max_staves - 1) * gap[sys][pi] + rb + 4)
+    block_h = [sum(part_h[sys]) + _SYS_GAP for sys in range(systems)]
+    block_start = [0] * systems
+    for sys in range(1, systems):
+        block_start[sys] = block_start[sys - 1] + block_h[sys - 1]
+    return drop, gap, part_h, block_h, block_start
+
+
 def _expected_lyrics(xml_root):
     """按渲染顺序（谱行 → part → 行内小节 → 音）还原每个歌词元素：
     dict(x, y, verse, row, text, group)。文字在符头下方偏左 6px（x-6），
@@ -2197,12 +2368,13 @@ def _expected_lyrics(xml_root):
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     shift = _sys_extra(xml_root)
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    drop, gap, part_h, block_h, block_start = _lyric_layout(xml_root)
     out = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            part_off = sum(part_h[sys][:pi])
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + part_off + 20
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -2231,17 +2403,18 @@ def _expected_lyrics(xml_root):
                         pen[voice] = pen.get(voice, 0) + dur
                         last_x[voice] = nx
                     staff = _staff_of(note)
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     for ly in note.findall("lyric"):
                         txt = ly.findtext("text") or ""
                         ext = ly.find("extend") is not None
                         if not txt and not ext:
                             continue
                         num = _attr_int(ly, "number", 1)
-                        if num not in verse_row:
-                            verse_row[num] = len(verse_row)
-                        row = verse_row[num]
-                        y = sy + _LYRIC_BASE + row * _LYRIC_ROW_STEP
+                        vr = verse_row.setdefault(staff, {})
+                        if num not in vr:
+                            vr[num] = len(vr)
+                        row = vr[num]
+                        y = sy + _LYRIC_BASE + drop[(sys, pi, staff)] + row * _LYRIC_ROW_STEP
                         shown = _fold_svg_text(txt if txt else "—")
                         lx = nx - (6 if txt else 4)
                         right = x0 + _MEAS_W - 2
@@ -2304,6 +2477,46 @@ def lyric_position_errors(xml_root, svg_root):
         for a, b in zip(items, items[1:]):
             if b[0] < a[0] + a[1]:
                 errs.append(("同行歌词叠字", (a[2], a[0], a[1]), (b[2], b[0])))
+    errs.extend(lyric_collision_errors(svg_root))
+    return errs
+
+
+def lyric_collision_errors(svg_root):
+    """歌词与符头/加线/符干的几何碰撞（#132，v1.320.0）：独立于基线期望，
+    直接从 SVG 实际画出的墨迹盒核——歌词 13px 字顶约 -12、底约 +2；
+    符头 ±5、加线 ±1、符干描边 ±1。横向与纵向都重叠即报红。"""
+    shapes = [el for el in svg_root.iter()
+              if (el.get("class") or "") in ("notehead", "ledger", "stem")]
+    errs = []
+    for el in svg_root.iter():
+        if (el.get("class") or "") != "lyric":
+            continue
+        try:
+            x0, y0 = int(el.get("x")), int(el.get("y"))
+        except (TypeError, ValueError):
+            continue
+        w = _display_width(_fold_svg_text(el.text or ""))
+        if w <= 0:
+            continue
+        box = (x0, x0 + w, y0 - _LYRIC_INK_TOP, y0 + _LYRIC_INK_BOT)
+        for e in shapes:
+            cl = e.get("class")
+            try:
+                if cl == "notehead":
+                    cx, cy = float(e.get("cx")), float(e.get("cy"))
+                    eb = (cx - 6, cx + 6, cy - 5, cy + 5)
+                elif cl == "ledger":
+                    yy = float(e.get("y1"))
+                    eb = (float(e.get("x1")), float(e.get("x2")), yy - 1, yy + 1)
+                else:
+                    y1, y2 = float(e.get("y1")), float(e.get("y2"))
+                    eb = (float(e.get("x1")) - 1, float(e.get("x2")) + 1,
+                          min(y1, y2) - 1, max(y1, y2) + 1)
+            except (TypeError, ValueError):
+                continue  # 轻壳自测不写坐标，无法核几何
+            if (max(box[0], eb[0]) < min(box[1], eb[1]) and
+                    max(box[2], eb[2]) < min(box[3], eb[3])):
+                errs.append(("歌词压住" + cl, el.text or "", (x0, y0), eb))
     return errs
 
 
@@ -2688,7 +2901,7 @@ def self_test():
         '<text class="harmony" x="246" y="38" font-size="11" data-kind="harmony"'
         ' data-tick="0" data-offset="0" data-row="0" data-staff="1"></text>'
         '<path class="tie"/>'
-        '<text class="lyric" x="240" y="122" font-size="13" data-verse="1"'
+        '<text class="lyric" x="240" y="130" font-size="13" data-verse="1"'
         ' data-row="0">春</text>'
         '<line class="staff"/><line class="staff"/>'
         '<line class="staff"/><line class="staff"/><line class="staff"/>'
@@ -3491,7 +3704,8 @@ def self_test():
     # 4/4 两颗四分音 C4/D4：y_top=60、符头 x=246/271；文字「春」x=240、
     # extend 独占补位「—」x=267（均 x 偏左对齐），基线 staffY+62=122。
     def qn_xml(step, extra=""):
-        return ('<note><pitch><step>%s</step><octave>4</octave></pitch>'
+        # 高八度只为让这些歌词落位自测不触发 #132 的低音避让下移
+        return ('<note><pitch><step>%s</step><octave>6</octave></pitch>'
                 '<duration>480</duration><voice>1</voice><type>quarter</type>%s'
                 '</note>' % (step, extra))
     ly_head = ('<score-partwise><part id="P1"><measure number="1">'
@@ -4080,6 +4294,58 @@ def self_test():
     check(_scan_svg_attrs(ar_svg) == [] and _scan_svg_attrs_xml(ar_svg) == [],
           "演奏法 data-mark 与符尾 data-type 合法值不误报")
 
+    # #132（v1.320.0）：歌词基线避让 + 独立几何碰撞尺子
+    def _ly_svg(body):
+        return ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg">' + body + '</svg>')
+
+    old_hit = _ly_svg('<line class="ledger" x1="236" y1="110" x2="256" y2="110"/>'
+                      '<ellipse class="notehead" cx="246" cy="110" rx="6" ry="4"/>'
+                      '<text class="lyric" x="240" y="122" font-size="13">你</text>')
+    e_old = lyric_collision_errors(old_hit)
+    check(len(e_old) == 2 and any("歌词压住notehead" in x[0] for x in e_old)
+          and any("歌词压住ledger" in x[0] for x in e_old),
+          "旧式 C4 歌词压住符头/加线要报红：%s" % e_old)
+    new_ok = _ly_svg('<line class="ledger" x1="236" y1="110" x2="256" y2="110"/>'
+                     '<ellipse class="notehead" cx="246" cy="110" rx="6" ry="4"/>'
+                     '<text class="lyric" x="240" y="130" font-size="13">你</text>')
+    check(lyric_collision_errors(new_ok) == [], "下移 8px 后歌词不再压符头")
+    stem_hit = _ly_svg('<line class="stem" x1="511" y1="79" x2="511" y2="115"/>'
+                       '<text class="lyric" x="500" y="122" font-size="13">Hello</text>')
+    e_stem = lyric_collision_errors(stem_hit)
+    check(len(e_stem) == 1 and "歌词压住stem" in e_stem[0][0],
+          "朝下符干压住长歌词要报红：%s" % e_stem)
+    ledg_hit = _ly_svg('<line class="ledger" x1="236" y1="110" x2="256" y2="110"/>'
+                       '<text class="lyric" x="240" y="122" font-size="13">你</text>')
+    e_ledg = lyric_collision_errors(ledg_hit)
+    check(len(e_ledg) == 1 and "歌词压住ledger" in e_ledg[0][0],
+          "加线单独压住歌词也要报红：%s" % e_ledg)
+    edge_ok = _ly_svg('<line class="ledger" x1="236" y1="110" x2="256" y2="110"/>'
+                      '<text class="lyric" x="240" y="125" font-size="13">你</text>')
+    check(lyric_collision_errors(edge_ok) == [], "歌词字顶与加线留 2px 不报红")
+
+    def _low_xml(step, octv, with_lyric=True):
+        ly = '<lyric number="1"><text>低</text></lyric>' if with_lyric else ''
+        return ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1">'
+            '<attributes><divisions>480</divisions></attributes>'
+            '<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+            '<duration>1920</duration><voice>1</voice><type>quarter</type>%s</note>'
+            '</measure></part></score-partwise>' % (step, octv, ly))
+
+    c4_xml, a3_xml = _low_xml('C', 4), _low_xml('A', 3)
+    d_c4, g_c4, ph_c4, bh_c4, bs_c4 = _lyric_layout(c4_xml)
+    check(d_c4[(0, 0, 1)] == 8 and g_c4[0][0] == _STAFF_GAP and ph_c4[0][0] == _PART_H,
+          "C4 低音歌词下移 8px 且不撑开默认版式：%s" % d_c4)
+    d_a3, _, _, _, _ = _lyric_layout(a3_xml)
+    check(d_a3[(0, 0, 1)] == 18, "A3 低音多两条加线，歌词下移 18px：%s" % d_a3)
+    e_c4 = _expected_lyrics(c4_xml)
+    check(len(e_c4) == 1 and e_c4[0]["y"] == _STAFF_TOP + 20 + _LYRIC_BASE + 8,
+          "C4 歌词期望基线 staffY+130：%s" % e_c4)
+    no_ly = _low_xml('A', 3, False)
+    d_no, g_no, ph_no, _, _ = _lyric_layout(no_ly)
+    check(d_no == {(0, 0, 1): 0} and g_no[0][0] == _STAFF_GAP and ph_no[0][0] == _PART_H,
+          "没有歌词的低音不下移、不撑开版式")
+
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 
@@ -4147,7 +4413,7 @@ def main():
     print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
           "谱线/谱号/调号/拍号/临时记号逐份与 MusicXML 相同（歌词与注记按拍位落位、"
           "分行避让；调号横排、临时记号按小节作用域落位；谱名超宽截断避让、小节号与小节线逐条对账；"
-          "SVG 文本族控制字符折空格、长注记按小节右边界截断补省略号、歌词超宽截断不越界；SVG 属性族统一转义/折控制字符）；"
+          "SVG 文本族控制字符折空格、长注记按小节右边界截断补省略号、歌词超宽截断不越界；SVG 属性族统一转义/折控制字符；歌词与符头/加线/符干避让）；"
           "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 

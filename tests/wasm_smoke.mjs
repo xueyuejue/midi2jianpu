@@ -7256,8 +7256,8 @@ check(!t142.includes('3(7 )'),
     g.setLyrics('');
     g.setUseMidiLyrics(1);
     const svgK = g.call('midi2jianpu_staff_svg', -1, 1);
-    check(svgK.includes('<text class="lyric" x="240" y="122" font-size="13" data-verse="1" data-row="0">你</text>')
-          && svgK.includes('<text class="lyric" x="267" y="122" font-size="13" data-verse="1" data-row="0">—</text>')
+    check(svgK.includes('<text class="lyric" x="240" y="130" font-size="13" data-verse="1" data-row="0">你</text>')
+          && svgK.includes('<text class="lyric" x="267" y="130" font-size="13" data-verse="1" data-row="0">—</text>')
           && (svgK.match(/class="lyric"/g) || []).length === 8,
       'WASM SVG 歌词挂在符头正下方（x-6）、延音补位「—」x-4，8 条歌词一条不少',
       (svgK.match(/class="lyric"[^>]*>[^<]*/g) || []).slice(0, 4).join(' | '));
@@ -7429,7 +7429,7 @@ check(!t142.includes('3(7 )'),
   g.setMidi(new Uint8Array([...hdr, ...trk, ...body]));
   g.setLyrics('');
   const svgL = g.call('midi2jianpu_staff_svg', -1, 1);
-  check(svgL.includes('<text class="lyric" x="156" y="122" font-size="13" data-verse="1" data-row="0">AAAAAAAAAAAAAAAAAAAAAAAAAAA…</text>')
+  check(svgL.includes('<text class="lyric" x="156" y="130" font-size="13" data-verse="1" data-row="0">AAAAAAAAAAAAAAAAAAAAAAAAAAA…</text>')
         && !svgL.includes('A'.repeat(60)),
     'WASM SVG 60 个 A 的长音节夹到 x=156 后按 362px 截断补省略号',
     (svgL.match(/class="lyric"[^>]*>[^<]*/) || [''])[0]);
@@ -7441,7 +7441,7 @@ check(!t142.includes('3(7 )'),
     g2.setUseMidiLyrics(1);
     const svgT = g2.call('midi2jianpu_staff_svg', -1, 1);
     check((svgT.match(/class="lyric"/g) || []).length === 8 && !svgT.includes('…')
-          && svgT.includes('x="536" y="122"') && !svgT.includes('x="527"'),
+          && svgT.includes('x="536" y="130"') && !svgT.includes('x="527"'),
       'WASM SVG 短歌词不补省略号，Hello 后「—」右移避让（500→536）');
   }
 }
@@ -7466,6 +7466,44 @@ check(!t142.includes('3(7 )'),
           && !svgT.includes('>stop</text>'),
       'WASM SVG 楔形枚举值属性逐字节不变（data-wedge=crescendo/diminuendo，stop 不落笔）',
       wedges.slice(0, 2).join(' | '));
+  }
+}
+// ---- v1.320.0：歌词基线按谱表下方最低墨迹避让（#132）----
+{
+  const kara = path.join(FIXTURES, 'karaoke.mid');
+  if (existsSync(kara)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(kara)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgK = g.call('midi2jianpu_staff_svg', -1, 1);
+    const ys = [...svgK.matchAll(/<text class="lyric" x="\d+" y="(\d+)"/g)].map(m => m[1]);
+    const led = [...svgK.matchAll(/<line class="ledger" x1="\d+" y1="(\d+)"/g)].map(m => m[1]);
+    check(ys.length === 8 && ys.every(y => y === '130') &&
+          led.includes('110') && !svgK.includes('y="122"'),
+      'WASM SVG 低音歌词基线整体下移到 130（离加线/符头 110 留 3px）',
+      ys.join(','));
+    // 独立几何尺子：13px 歌词字盒 [x,x+w]×[y-12,y+2] 与符头/加线/符干零重叠
+    const shapes = [...svgK.matchAll(/<(ellipse|line) class="(notehead|ledger|stem)"([^>]*)\/>/g)]
+      .map(m => ({ cls: m[2],
+                   a: Object.fromEntries([...m[3].matchAll(/(\w+)="([^"]*)"/g)]
+                     .map(x => [x[1], +x[2]])) }));
+    const textW = t => [...t].reduce((w, c) => w + (c.codePointAt(0) >= 0x2E80 ? 11 : 7), 0);
+    let hits = 0;
+    for (const m of svgK.matchAll(/<text class="lyric" x="(\d+)" y="(\d+)"[^>]*>([^<]*)<\/text>/g)) {
+      const x = +m[1], y = +m[2], w = textW(m[3]);
+      const b = [x, x + w, y - 12, y + 2];
+      for (const s of shapes) {
+        let e;
+        if (s.cls === 'notehead') e = [s.a.cx - 6, s.a.cx + 6, s.a.cy - 5, s.a.cy + 5];
+        else if (s.cls === 'ledger') e = [s.a.x1, s.a.x2, s.a.y1 - 1, s.a.y1 + 1];
+        else e = [s.a.x1 - 1, s.a.x2 + 1, Math.min(s.a.y1, s.a.y2) - 1,
+                  Math.max(s.a.y1, s.a.y2) + 1];
+        if (Math.max(b[0], e[0]) < Math.min(b[1], e[1]) &&
+            Math.max(b[2], e[2]) < Math.min(b[3], e[3])) hits++;
+      }
+    }
+    check(hits === 0, 'WASM SVG 歌词与符头/加线/符干墨迹盒零重叠', 'hits=' + hits);
   }
 }
 if (failures.length) {
