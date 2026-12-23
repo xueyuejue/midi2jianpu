@@ -2015,6 +2015,78 @@ def _wedge_d(e):
         x, my - _WEDGE_H, x + _WEDGE_W, my, x, my + _WEDGE_H, x + _WEDGE_W, my)
 
 
+_ATTR_ENTITY = re.compile(r"&(amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);")
+
+
+def _scan_svg_attrs(svg_text):
+    """在原文上逐条扫 `data-*="..."`：ET 已经把 &lt; 解回 <，解析结果看不出
+    属性里有没有裸的定界符/裸 &；这里对引号定界的属性值逐条核——不得含裸
+    `<`、`"`、控制字符，裸 `&` 只允许是合法实体引用。返回
+    [(属性名, 值, 原因)]。"""
+    errs = []
+    # 属性名必须紧跟「属性间空白」（上一个字节是空白），不能是标识符中间：
+    # `"a<b"` 里的 `b` 前面是 `<`（非法标记），`a<b` 会被 `<` 断成新标签。
+    # 代价是值里真含裸 `<` 的旧式输出可能漏记（`data-wedge="a<b&c"` 会先被
+    # 解析成标签开始）——这一种交给 _scan_svg_attrs_xml 严格解析点名，两把
+    # 尺子互补：本函数守裸 `&`/实体/空串，另一个守 `<`/控制字符。
+    # 值里可能真含裸 `<`（旧式未转义输出）：`"([^"<>]*)"` 会跳过它，所以值
+    # 用 `([^"]*)` 先取到下一个引号（不含引号字符本身），裸 `<` 留在值里。
+    # 含定界符 `"` 的强情形由 _scan_svg_attrs_xml 的「含 < 就补引号」兜住。
+    for m in re.finditer(r'(?<=\s)([A-Za-z_][A-Za-z0-9_.:-]*)="([^"]*)"', svg_text):
+        key, val = m.group(1), m.group(2)
+        if not key.startswith("data-"):
+            continue
+        bad = None
+        if re.search(r"&#(?:9|10|13);", val):
+            bad = "制表/换行/回车未按 XML 属性值归一折空格"
+        for ch in val:
+            if ch == "<":
+                bad = "含裸 <"
+            elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+                bad = "含控制字符"
+            if bad:
+                break
+        if bad is None:
+            if "&" in _ATTR_ENTITY.sub("", val):
+                bad = "含裸 &"
+        if bad is None and val == "":
+            bad = "空串"
+        if bad:
+            errs.append((key, val, bad))
+    return errs
+
+
+def _scan_svg_attrs_xml(svg_text):
+    """向上文同一把尺子的独立复核：对原文里每个 `data-x="..."` 交给严格
+    XML 解析器单独解析一遍；旧版未转义的 `data-wedge="a<b&c>"d"` 会在这里
+    被 ET 直接点名（ParseError），不靠正则自证。"""
+    errs = []
+    # 只认「空白 + 属性名」的写法（`(?<=[\s<])`）；`([^"]*)` 会把 `data-x="1">`
+    # 的 `"` 与下一个 `"` 之间整段（含 `>` 标签结束）吞成值，裸 `>` 是合法
+    # XML 非法的值当值再解析就永远报错——所以值在第一个 `<`/`>` 前截止。
+    for m in re.finditer(r'(?<=[\s<])([A-Za-z_][A-Za-z0-9_.:-]*)="([^"]*)"',
+                         svg_text):
+        key, raw = m.group(1), m.group(2)
+        if not key.startswith("data-"):
+            continue
+        # 属性值里混进定界符 `"` 时，下一次扫描会在该引号处断句；这里按
+        # 原始串补回被截掉的那部分到下一个 `"` 再交给解析器。只补「值里含
+        # 非法字符（< & 裸控制字符）」这种情形——值本身干净时下一个 `"` 是
+        # 另一个属性的开引号，补进去反而会把后面整段吞成值。
+        has_bad = ("<" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
+                   or "&" in _ATTR_ENTITY.sub("", raw))
+        if has_bad:
+            rest = svg_text[m.end():]
+            q = rest.find('"')
+            if q >= 0:
+                raw = raw + rest[:q]
+        try:
+            ET.fromstring('<r a="%s"/>' % raw)
+        except ET.ParseError:
+            errs.append((key, raw, "属性值不是合法 XML"))
+    return errs
+
+
 def annotation_position_errors(xml_root, svg_root):
     """和弦名 / 方向记号的落位与避让判据（#125，v1.313.0）。
     逐条核对：文档顺序、class、data-kind / data-tick / data-offset /
@@ -3495,8 +3567,11 @@ def self_test():
                     '<path class="wedge" fill="none" d="%s" data-kind="wedge"'
                     ' data-wedge="%s" data-tick="%d" data-offset="%d"'
                     ' data-row="%d" data-staff="%d"/>' % (
-                        _wedge_d(e), e["wedge_type"], e["tick"], e["offset"],
-                        e["row"], e["staff"]))
+                        _wedge_d(e),
+                        str(e["wedge_type"]).replace("&", "&amp;").replace(
+                            "<", "&lt;").replace(">", "&gt;").replace(
+                            '"', "&quot;"),
+                        e["tick"], e["offset"], e["row"], e["staff"]))
             else:
                 txt = (e["text"].replace("&", "&amp;").replace("<", "&lt;")
                        .replace(">", "&gt;"))
@@ -3957,6 +4032,54 @@ def self_test():
           "旧版贴右缘歌词原样起笔越界被点名")
     check(PAIRS[0][0] == "pitch" and len(PAIRS) == 4,
           "计数判据表本身非空且覆盖四类逐元素符号（连梁另按语义段数核）")
+    # ---- v1.319.0: SVG 属性值统一转义（data-wedge 等来自 MusicXML 字符串）----
+    zw_xml = ET.fromstring(
+        ly_head +
+        '<direction placement="above"><direction-type>'
+        '<wedge type="a&lt;b&amp;c&gt;&quot;d" number="1"/></direction-type>'
+        '</direction>' + qn_xml("C") + "</measure></part></score-partwise>")
+    zw_exp = _expected_annotations(zw_xml)
+    zw_svg = anns_to_svg(zw_exp)
+    check(zw_svg.find(".//*[@class=\"wedge\"]").get("data-wedge") ==
+          zw_exp[0]["wedge_type"] == 'a<b&c>"d',
+          "data-wedge 属性解码回原字符串（不同写法/转义不丢）")
+    # 把整棵注记 SVG 序列化回原文（本库产出同样带实体转义），原文扫描应干净
+    zw_text = ET.tostring(zw_svg, encoding="unicode")
+    check(_scan_svg_attrs(zw_text) == [] and _scan_svg_attrs_xml(zw_text) == [],
+          "注记 SVG 原文里 data-* 属性值无裸 < & 控制字符（原文扫描 + 逐属性严格解析双尺子）")
+    # 旧版产出（data-wedge 原样拼入史）：含裸 < 的属性值必须被两把尺子点名。
+    # 这里按旧版代码逐字节重建：'data-wedge="' + a.wedgeType + '"'
+    old_bad = ('<svg xmlns="http://www.w3.org/2000/svg"><g>'
+               '<path class="wedge" data-wedge="a<b&c" data-tick="0" d="M246 29"/></g></svg>')
+    check(len(_scan_svg_attrs(old_bad)) == 1 and
+          _scan_svg_attrs(old_bad)[0][0] == "data-wedge" and
+          len(_scan_svg_attrs_xml(old_bad)) == 1,
+          "旧版 data-wedge 属性值原样拼入（含裸 <）被原文扫描与严格解析双点名")
+    old_bad2 = ('<svg xmlns="http://www.w3.org/2000/svg"><g>'
+                '<path class="wedge" data-wedge="a&b" d="M246 29"/></g></svg>')
+    check(len(_scan_svg_attrs(old_bad2)) == 1 and
+          _scan_svg_attrs(old_bad2)[0][2] == "含裸 &",
+          "旧版属性值裸 & 被点名（且不会被 &amp; 误伤）")
+    old_bad3 = ('<svg xmlns="http://www.w3.org/2000/svg"><g>'
+                '<path class="wedge" data-wedge="a&#1;b" d="M246 29"/></g></svg>')
+    check(len(_scan_svg_attrs_xml(old_bad3)) == 1,
+          "属性值里的控制字符（&#1;）同样不是合法 XML 属性值")
+    tab_attr = ('<svg xmlns="http://www.w3.org/2000/svg"><g>'
+                '<path class="wedge" data-wedge="a&#9;b" d="M246 29"/></g></svg>')
+    check(len(_scan_svg_attrs(tab_attr)) == 1 and
+          _scan_svg_attrs(tab_attr)[0][2].startswith("制表"),
+          "属性值里的制表/换行/回车实体被点名（别的解析器一律折空格，值会漂）")
+    old_bad4 = ('<svg xmlns="http://www.w3.org/2000/svg"><g>'
+                '<path class="wedge" data-wedge="a<b&c>"d" data-tick="0" '
+                'd="M246 29"/></g></svg>')
+    check(len(_scan_svg_attrs_xml(old_bad4)) == 1,
+          "属性值里带定界符 \" 的旧式输出也被严格解析点名（不被引号断句躲过）")
+    ar_svg = ('<svg xmlns="http://www.w3.org/2000/svg"><g>'
+              '<text class="artic" data-mark="x-a" x="246" y="129" font-size="11">x-a</text>'
+              '<path class="flag" data-type="16th" d="M0 0"/></g></svg>')
+    check(_scan_svg_attrs(ar_svg) == [] and _scan_svg_attrs_xml(ar_svg) == [],
+          "演奏法 data-mark 与符尾 data-type 合法值不误报")
+
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 
@@ -4004,6 +4127,9 @@ def main():
                 bad.append((name, item[0], "%s/%s" % (item[1], item[2])))
             for item in tie_position_errors(xr, sr):
                 bad.append((name, item[0], "%s/%s" % (item[1], item[2])))
+            for item in _scan_svg_attrs(svg_text) + _scan_svg_attrs_xml(svg_text):
+                bad.append((name, "属性值 " + item[0],
+                            "%s（%s）" % (item[1], item[2])))
             if "<script" in svg_text or 'xmlns="http://www.w3.org/2000/svg"' not in svg_text:
                 bad.append((name, "SVG 自包含", "含脚本或缺命名空间"))
             rc2, xml_plain, svg_again = run(exe, mid,
@@ -4021,7 +4147,7 @@ def main():
     print("OK SVG 五线谱对账：%d 份素材，符头/休止/歌词/和弦/方向记号/连梁/延音线/"
           "谱线/谱号/调号/拍号/临时记号逐份与 MusicXML 相同（歌词与注记按拍位落位、"
           "分行避让；调号横排、临时记号按小节作用域落位；谱名超宽截断避让、小节号与小节线逐条对账；"
-          "SVG 文本族控制字符折空格、长注记按小节右边界截断补省略号、歌词超宽截断不越界）；"
+          "SVG 文本族控制字符折空格、长注记按小节右边界截断补省略号、歌词超宽截断不越界；SVG 属性族统一转义/折控制字符）；"
           "XML 不被 --svg 改写；SVG 逐字节可重现" % len(pieces))
     return 0
 

@@ -87,6 +87,21 @@ std::string svgText(const std::string& s) {
     return xmlEscape(foldControlChars(s));
 }
 
+// 属性值（data-* 等）统一口径：与 <text> 文本一样先折控制字符再 XML 转义
+// （v1.319.0）。此前 data-wedge 直接输出楔形 type 原文，MusicXML 里 type
+// 带 < & " 时产出的 SVG 连严格解析都过不去；属性值也是"载体"，同一把尺子。
+// 折完再走 XML 的「属性值归一」：制表/换行/回车在属性里会被解析器一律
+// 折成空格（XML 1.0 3.3.3），不显式折掉的话输出的字节和别的解析器读到的
+// 值对不上（data-wedge="a&#9;b" 别的库读出来是 a b）。三者直接写空格，
+// 其余 <0x20 / 0x7f 没有对应字符、按 foldControlChars 口径也折空格。
+std::string svgAttr(const std::string& s) {
+    std::string f;
+    f.reserve(s.size());
+    for (unsigned char c : s)
+        f += (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+    return xmlEscape(f);
+}
+
 class XmlReader {
 public:
     explicit XmlReader(const std::string& text) : s_(text) {}
@@ -769,7 +784,7 @@ void drawArticulations(std::ostringstream& o, const SvgNote& n,
               << (cx - 5) << "," << (ay - 4) << " " << (cx + 5) << "," << ay << " "
               << (cx - 5) << "," << (ay + 4) << "\"/>\n";
         } else if (name == "strong-accent" || name == "marcato") {
-            o << "<polyline class=\"artic\" data-mark=\"" << name
+            o << "<polyline class=\"artic\" data-mark=\"" << svgAttr(name)
               << "\" fill=\"none\" points=\"" << (cx - 5) << "," << (ay + 4) << " "
               << cx << "," << (ay - 4) << " " << (cx + 5) << "," << (ay + 4)
               << "\"/>\n";
@@ -777,9 +792,9 @@ void drawArticulations(std::ostringstream& o, const SvgNote& n,
             o << "<text class=\"artic\" data-mark=\"trill-mark\" x=\"" << cx
               << "\" y=\"" << (ay + 3) << "\" font-size=\"11\">tr</text>\n";
         } else {
-            o << "<text class=\"artic\" data-mark=\"" << xmlEscape(name)
+            o << "<text class=\"artic\" data-mark=\"" << svgAttr(name)
               << "\" x=\"" << cx << "\" y=\"" << (ay + 3)
-              << "\" font-size=\"11\">" << xmlEscape(name) << "</text>\n";
+              << "\" font-size=\"11\">" << svgText(name) << "</text>\n";
         }
     }
 }
@@ -809,7 +824,7 @@ void drawFlags(std::ostringstream& o, const SvgNote& n, int x, int y,
     const int tip = down ? y + 34 : y - 34;
     const int dy = down ? -1 : 1;
     o << "<path class=\"flag\" data-flags=\"" << flags << "\" data-type=\""
-      << xmlEscape(n.type) << "\" d=\"";
+      << svgAttr(n.type) << "\" d=\"";
     for (int i = 0; i < flags; ++i) {
         if (i) o << " ";
         o << "M" << sx << " " << (tip + dy * i * 8) << "q12 " << (5 * dy)
@@ -1405,7 +1420,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                         // 上方 4px（与 11px 文字视觉居中），开口半高 5px。
                         const int my = ay - 4;
                         o << "<path class=\"wedge\" data-kind=\"wedge\" data-wedge=\""
-                          << a.wedgeType << "\" data-tick=\"" << a.tick
+                          << svgAttr(a.wedgeType) << "\" data-tick=\"" << a.tick
                           << "\" data-offset=\"" << a.offset << "\" data-row=\""
                           << pl.row << "\" data-staff=\"" << a.staff
                           << "\" fill=\"none\" d=\"";

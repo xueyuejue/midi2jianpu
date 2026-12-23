@@ -17510,6 +17510,50 @@ int main() {
                       std::string::npos,
                   "350px 歌词夹回后不被无谓裁短（截断后仍 196px）");
         }
+        // v1.319.0：SVG 属性值（data-*）统一转义 + 折控制字符（#131）。
+        {
+            const std::string head =
+                "<score-partwise><part id=\"P1\"><measure number=\"1\">"
+                "<attributes><divisions>480</divisions></attributes>";
+            const std::string whole =
+                "<note><pitch><step>C</step><octave>4</octave></pitch>"
+                "<duration>1920</duration><voice>1</voice><type>quarter</type></note>";
+            // <wedge type> 是任意字符串：带 < & > " 时必须按属性值口径转义，
+            // 否则 d="..." 之后第一个裸 " 就把属性截断、整份 SVG 解析都过不去。
+            const std::string svgWedge = renderStaffSvg(
+                head + "<direction><direction-type>"
+                "<wedge type=\"a&lt;b&amp;c&gt;&quot;d\"/></direction-type>"
+                "</direction>" + whole + "</measure></part></score-partwise>");
+            check(svgWedge.find("data-wedge=\"a&lt;b&amp;c&gt;&quot;d\"") !=
+                      std::string::npos &&
+                  svgWedge.find("data-wedge=\"a<b&c>\"") == std::string::npos,
+                  "楔形 type 里的 < & > \" 按属性值口径转义（data-wedge 不再是裸串）");
+            // 属性值里的控制字符与 <text> 同一口径折空格（不是丢掉、不是原样）。
+            const std::string svgCtl = renderStaffSvg(
+                head + "<direction><direction-type>"
+                "<wedge type=\"a&#9;b&#10;c&#13;d\"/></direction-type>"
+                "</direction>" + whole + "</measure></part></score-partwise>");
+            check(svgCtl.find("data-wedge=\"a b c d\"") != std::string::npos &&
+                  svgCtl.find("a\tb") == std::string::npos &&
+                  svgCtl.find("a\nb") == std::string::npos &&
+                  svgCtl.find("a\rb") == std::string::npos,
+                  "楔形 type 里的制表/换行/回车直接折成空格（XML 属性值归一，不留实体）");
+            // 演奏法名来自 XML 标签名（任意名字）：data-mark 同样走属性值口径。
+            const std::string svgArtic = renderStaffSvg(
+                head + "<note><pitch><step>C</step><octave>4</octave></pitch>"
+                "<duration>1920</duration><voice>1</voice><type>quarter</type>"
+                "<notations><articulations><x-a/></articulations></notations></note>"
+                "</measure></part></score-partwise>");
+            check(svgArtic.find("data-mark=\"x-a\"") != std::string::npos,
+                  "演奏法 data-mark 合法名原样保留（不被新口径改坏）");
+            // 控制字符折后在 <text> 里是空格、属性里也是空格：同一把尺子。
+            const std::string svgWords = renderStaffSvg(
+                head + "<direction><direction-type><words>a&#9;b</words>"
+                "</direction-type></direction>" + whole +
+                "</measure></part></score-partwise>");
+            check(svgWords.find(">a b</text>") != std::string::npos,
+                  "方向文字里的制表符仍按 svgText 折空格（回归钉）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

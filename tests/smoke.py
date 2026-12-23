@@ -9073,6 +9073,39 @@ def main():
         check(t202b.count('class="lyric"') == 8 and "…" not in t202b and
               'x="536" y="122"' in t202b and 'x="527"' not in t202b,
               "短歌词素材不补省略号，同小节同行叠字右移避让（Hello 后「—」500→536）")
+    group("[203] v1.319.0 SVG 属性值（data-*）统一转义：MusicXML 楔形 type 等字符串写入属性不再产出非法 XML")
+    # 130 份素材的 wedge type 都是受控枚举（crescendo/diminuendo），属性值
+    # 转义这条尺子在 CLI 冒烟里没有触发样本——素材文件是受版本钉住的产物，
+    # 不在冒烟里改写；这里逐字节核素材产物的属性输出不变（CLI 侧枚举值），
+    # 字符串型属性的转义由单测与 check_staff_svg.py 的原文扫描兜住。
+    m203 = os.path.join(FIXTURES, "voice_trio.mid")
+    s203 = os.path.join(tmp, "attr203.svg")
+    rc203, _, se203 = run(exe, m203, "--svg", s203)
+    check(rc203 == 0, "voice_trio 素材 SVG 导出成功", se203[-160:])
+    if rc203 == 0:
+        t203 = open(s203, encoding="utf-8").read()
+        ws = re.findall(r'<path class="wedge"[^>]*/>', t203)
+        check(len(ws) == 3 and
+              ws[0] == ('<path class="wedge" data-kind="wedge" data-wedge="crescendo" '
+                        'data-tick="0" data-offset="0" data-row="0" data-staff="1" '
+                        'fill="none" d="M332 34 L350 29 M332 34 L350 39"/>') and
+              ws[1] == ('<path class="wedge" data-kind="wedge" data-wedge="diminuendo" '
+                        'data-tick="0" data-offset="0" data-row="1" data-staff="1" '
+                        'fill="none" d="M263 15 L281 20 M263 25 L281 20"/>') and
+              ">stop</text>" not in t203,
+              "CLI SVG 楔形枚举值属性逐字节不变（data-wedge=crescendo/diminuendo）")
+        # 同一批素材里的字符串型属性族（演奏法 data-mark、符尾 data-type）
+        # 也要照旧：它们同样走 svgAttr，改口径不能伤正常名。
+        s203b = os.path.join(tmp, "attr203b.svg")
+        rc203b, _, se203b = run(exe, os.path.join(FIXTURES, "expression.mid"),
+                                "--svg", s203b)
+        check(rc203b == 0, "expression 素材 SVG 导出成功", se203b[-160:])
+        if rc203b == 0:
+            t203b = open(s203b, encoding="utf-8").read()
+            marks = sorted(set(re.findall(r'data-mark="([^"]*)"', t203b)))
+            check(marks == ["accent", "staccatissimo", "staccato", "trill-mark"]
+                  and 'data-type="16th"' in t203b and 'data-type="eighth"' in t203b,
+                  "CLI SVG 演奏法 data-mark 与符尾 data-type 属性输出不变（正常名不被转义伤到）")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

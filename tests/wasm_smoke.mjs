@@ -7445,6 +7445,29 @@ check(!t142.includes('3(7 )'),
       'WASM SVG 短歌词不补省略号，Hello 后「—」右移避让（500→536）');
   }
 }
+// ---- v1.319.0：SVG 属性值（data-*）统一转义（#131）----
+// WASM 的 SVG 入口吃 MIDI 重建的 MusicXML（_midi2jianpu_staff_svg），楔形
+// type 只能来自受控枚举——字符串型属性（type 带 < & > "）的转义由 CLI 与
+// check_staff_svg.py 的原文扫描兜住；这里用同一份 WASM 产物做逐字节等价：
+// 经 MIDI -> MusicXML -> SVG 链路的属性族输出必须与 CLI 端那份完全一致。
+// 期望值抄自 CLI 对同一份 voice_trio 的产物（ASCII 属性链，无排版差异）。
+{
+  const trio = path.join(FIXTURES, 'voice_trio.mid');
+  if (existsSync(trio)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(trio)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgT = g.call('midi2jianpu_staff_svg', -1, 1);
+    const wedges = [...svgT.matchAll(/<path class="wedge"[^>]*\/>/g)].map(m => m[0]);
+    check(wedges.length === 3
+          && wedges[0] === '<path class="wedge" data-kind="wedge" data-wedge="crescendo" data-tick="0" data-offset="0" data-row="0" data-staff="1" fill="none" d="M332 34 L350 29 M332 34 L350 39"/>'
+          && wedges[1] === '<path class="wedge" data-kind="wedge" data-wedge="diminuendo" data-tick="0" data-offset="0" data-row="1" data-staff="1" fill="none" d="M263 15 L281 20 M263 25 L281 20"/>'
+          && !svgT.includes('>stop</text>'),
+      'WASM SVG 楔形枚举值属性逐字节不变（data-wedge=crescendo/diminuendo，stop 不落笔）',
+      wedges.slice(0, 2).join(' | '));
+  }
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);
