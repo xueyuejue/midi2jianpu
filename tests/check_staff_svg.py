@@ -2751,12 +2751,17 @@ def _place_lyric(text, extend, base_x, right, max_left, ranges_row):
             lx = max_left
             shown = _fit_text_to_width(shown, right - lx)
             w = _display_width(shown)
-    for a, b in reversed(ranges_row):
-        if lx >= b or lx + w <= a:
-            continue
-        if b + 1 + w <= right:
-            lx = b + 1
-        else:
+    # v1.324.0（#136）：右移后的新位置仍可能撞上别的已占区间，反复扫完整张
+    # 表直到收敛（与 staff_svg.cpp placeLyric 同口径）；放不下返回 None。
+    for _pass in range(len(ranges_row) + 2):
+        moved = False
+        for a, b in ranges_row:
+            if lx >= b or lx + w <= a:
+                continue
+            if b + 1 + w <= right:
+                lx = b + 1
+                moved = True
+                continue
             lx = max_left
             if lx < b:
                 shown = _fit_text_to_width(shown, right - (b + 1))
@@ -2765,7 +2770,11 @@ def _place_lyric(text, extend, base_x, right, max_left, ranges_row):
                 # 前段右缘之后只剩数 px、连省略号都放不下：本行放不下。
                 if lx + w > right:
                     return None
-        break
+            moved = True
+        if not moved:
+            break
+        if lx + w > right:
+            return None
     return lx, shown
 
 
@@ -4477,6 +4486,59 @@ def self_test():
           "大谱表两行歌词各自 row 0：期望按 (staff,row) 分开、不共用容器")
     check(all(e["x"] == x for e, x in zip(ts_exp, (240, 265, 290, 315, 240, 265, 290, 315))),
           "大谱表两行歌词各自从 240 起排（不被另一行的占位挤到 252）")
+    # v1.324.0（#136）：右移后复检所有已占区间，直到不重叠。
+    rr = [(240, 251), (252, 263), (264, 275)]
+    got = _place_lyric("\u4e00", False, 240, 358, 156, rr)
+    check(got is not None and got[0] == 276 and got[1] == "\u4e00",
+          "密集已占区间右移后复检：越过三段已占区间落到 276，不撞中段")
+    got2 = _place_lyric("\u4e00\u4e8c", False, 240, 358, 156,
+                        [(240, 251), (252, 263), (264, 275)])
+    check(got2 is None or got2[0] + _display_width(got2[1]) <= 358,
+          "密集已占区间截断后仍不越小节右边界")
+    dense_xml = ET.fromstring(
+        '<score-partwise version="4.0"><part-list><score-part id="P1">'
+        '<part-name>G</part-name></score-part></part-list>'
+        '<part id="P1"><measure number="1"><attributes><divisions>480</divisions>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        '<time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+        + ''.join(
+            '<note><pitch><step>%s</step><octave>5</octave></pitch>'
+            '<duration>120</duration><voice>1</voice><type>16th</type>'
+            '<staff>1</staff><lyric number="1"><text>%s</text></lyric></note>'
+            % (st, txt)
+            for st, txt in zip('CDEFGABC', '\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b'))
+        + '<backup><duration>960</duration></backup>'
+        + ''.join(
+            '<note><pitch><step>%s</step><octave>4</octave></pitch>'
+            '<duration>120</duration><voice>2</voice><type>16th</type>'
+            '<staff>1</staff><lyric number="1"><text>%s</text></lyric></note>'
+            % (st, txt)
+            for st, txt in zip('CDEFGABC', '\u5b50\u4e11\u5bc5\u536f\u8fb0\u5df3\u5348\u672a'))
+        + '</measure></part></score-partwise>')
+    d_exp = _expected_lyrics(dense_xml)
+    d_rows = {}
+    for e in d_exp:
+        d_rows.setdefault((e["group"], e.get("staff", 1), e["row"]), []).append(
+            (e["x"], e["x"] + _display_width(e["text"]), e["text"]))
+    d_overlap = 0
+    for items in d_rows.values():
+        for a, b in zip(sorted(items), sorted(items)[1:]):
+            if b[0] < a[1]:
+                d_overlap += 1
+    check(len(d_exp) == 16 and all(e["text"] for e in d_exp) and d_overlap == 0,
+          "密集双声部期望 16 字全非空的、按 (staff,row) 分组零叠字")
+    d_svg = ET.Element("svg")
+    for e in d_exp:
+        ET.SubElement(d_svg, "text", {"class": "lyric", "x": str(e["x"]),
+                                      "y": str(e["y"]), "data-verse": "1",
+                                      "data-row": str(e["row"])}).text = e["text"]
+    d_bad = ET.fromstring(ET.tostring(d_svg, encoding="unicode"))
+    # 直接改第 5 条期望 SVG 的 x 与第 4 条相同，独立尺子必须报「同行歌词叠字」
+    els = [el for el in d_bad.iter() if (el.get("class") or "") == "lyric"]
+    els[4].set("x", els[3].get("x"))
+    d_errs = lyric_position_errors(dense_xml, d_bad)
+    check(any(e[0] == "同行歌词叠字" for e in d_errs),
+          "独立尺子能抓出密集双声部右移后的同行叠字（旧版 6 处）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 

@@ -2,7 +2,7 @@
 """生成 midi2jianpu 的回归测试素材（标准 MIDI 文件，format 1）。
 
 不依赖任何第三方库，只输出很小的 .mid 和 .lrc，便于在 CI / 新机器上
-随时重建素材、复现问题。共生成 98 份 .mid 素材：sample / humanized / drums /
+随时重建素材、复现问题。共生成 99 份 .mid 素材：sample / humanized / drums /
 melisma / harmony / pickup / karaoke / meter / modulation / pentatonic /
 tempolrc / expression / parts / chords / tempo_ramp / long_tie / polyphony /
 smpte / format2 / aftertouch / retrigger / dangling / twolyrics /
@@ -15,7 +15,7 @@ sysex_gs_drum / sysex_xg_drum / sysex_gs_normal / sysex_gs_reset /
 sysex_gm_reset / sysex_xg_reset / sysex_conductor / sysex_ch9_normal /
 sysex_ch9_drum / sysex_unknown / sysex_port_drum / gate_gap / poly_gap / poly_gate /
 rest_split / rest_midbar / beam_levels / beam_hooks / staff_switch / xml_structure /
-grand_staff_wedge / grand_lyric / utf8_marker / legacy_gbk / legacy_sjis / legacy_utf8（另配 3 份 LRC 歌词）。
+grand_staff_wedge / grand_lyric / dense_lyric / utf8_marker / legacy_gbk / legacy_sjis / legacy_utf8（另配 3 份 LRC 歌词）。
 xml_structure 把三连音 / 和弦 / 多声部 backup / 变拍号 / 跨小节长音
 叠进一份文件，供 check_xml_structure.py 审逐小节逐声部时值守恒。
 staff_switch 是大谱表的换谱表压力样本：同一个声部在四个小节里分别
@@ -2918,6 +2918,36 @@ def build_grand_lyric() -> bytes:
     return bytes(header + t0.render() + t1.render())
 
 
+def build_dense_lyric() -> bytes:
+    """密集双声部歌词右移后复检（v1.324.0，#136）。
+
+    单轨 16 个十六分音符（每声部 8 个、按通道交替，同小节内每字仅隔 6px），
+    每音挂一个汉字 MIDI 内置歌词（0x05）。旧版 placeLyric 右移到前段右缘 +1
+    后直接退出，新位置撞上下一段已占区间却不再检查：本素材真叠字 6 处。
+    新版反复扫完整张区间表直到不重叠，16 字全印且同视觉行零叠字。
+    """
+    t0 = Track()
+    t0.add(0, meta(0x03, b"Conductor"))
+    t0.add(0, meta(0x51, bytes([0x07, 0xA1, 0x20])))   # 120 BPM
+    t0.add(0, meta(0x58, bytes([4, 2, 24, 8])))        # 4/4
+    t0.add(0, meta(0x59, bytes([0, 0])))               # key sig C
+
+    t1 = Track()
+    t1.add(0, meta(0x03, b"Dense Lyric"))
+    t1.program(0, 0, 0)                                # Acoustic Grand Piano
+    words1 = "\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b"
+    words2 = "\u5b50\u4e11\u5bc5\u536f\u8fb0\u5df3\u5348\u672a"
+    for i in range(8):
+        tick = i * 240
+        t1.note(0, 72 + (i % 3), 85, tick, 120)
+        t1.add(tick, meta(0x05, words1[i].encode("utf-8")))
+        tick2 = i * 240 + 120
+        t1.note(1, 60 + (i % 3), 75, tick2, 120)
+        t1.add(tick2, meta(0x05, words2[i].encode("utf-8")))
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, 2, DIV)
+    return bytes(header + t0.render() + t1.render())
+
+
 def build_midtempo() -> bytes:
     # 小节中途变速（v1.48.0）。
     # 旧实现把速度记号按小节归并成 map<bar, mark>：同一小节的多个阶跃只留
@@ -3783,6 +3813,16 @@ def main() -> None:
     # 大谱表两行歌词：两行各自 row 0 起排，不互相挤压（#135）
     for name, builder in (
         ("grand_lyric", build_grand_lyric),
+    ):
+        path = os.path.join(here, name + ".mid")
+        with open(path, "wb") as f:
+            blob = builder()
+            f.write(blob)
+        print(f"wrote {path} ({len(blob)} bytes)")
+
+    # 密集双声部歌词：右移后复检已占区间，不再叠字（#136）
+    for name, builder in (
+        ("dense_lyric", build_dense_lyric),
     ):
         path = os.path.join(here, name + ".mid")
         with open(path, "wb") as f:

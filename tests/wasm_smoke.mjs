@@ -7642,6 +7642,44 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.324.0：歌词同行避让右移后复检收敛（#136）----
+{
+  const dl = path.join(FIXTURES, 'dense_lyric.mid');
+  if (existsSync(dl)) {
+    const d = makeCaller(mod);
+    d.setMidi(new Uint8Array(readFileSync(dl)));
+    d.setLyrics('');
+    d.setUseMidiLyrics(1);
+    const svgDl = d.call('midi2jianpu_staff_svg', -1, 1);
+    const lyD = [...svgDl.matchAll(/<text class="lyric" x="(\d+)" y="(\d+)"[^>]*data-row="(\d+)">([^<]*)<\/text>/g)]
+      .map(m => ({ x: +m[1], y: +m[2], row: +m[3], text: m[4] }));
+    const want = [
+      [240,130,0],[252,130,0],[264,130,0],[276,130,0],[288,130,0],
+      [300,130,0],[312,130,0],[324,130,0],[336,130,0],[348,130,0],
+      [302,144,1],[314,144,1],[326,144,1],[338,144,1],[350,144,1],[333,158,2]
+    ];
+    check(lyD.length === 16
+          && lyD.every((l, i) => l.x === want[i][0] && l.y === want[i][1]
+                                && l.row === want[i][2]),
+      'WASM SVG 密集双声部 16 字精确落位（右移后复检收敛，三行全印）',
+      'n=' + lyD.length + ' head=' + lyD.slice(0, 4).map(l => l.x).join(',')
+      + ' tail=' + lyD.slice(-4).map(l => l.x).join(','));
+    const width = t => [...t].reduce((w, c) => w + (c.codePointAt(0) >= 0x2E80 ? 11 : 7), 0);
+    check(lyD.every(l => l.text.length > 0 && l.x + width(l.text) <= 358),
+      'WASM SVG 密集双声部 16 字无空串、不越出小节右边界 358',
+      'empty=' + lyD.filter(l => !l.text).length);
+    let overlap = 0;
+    for (const y of new Set(lyD.map(l => l.y))) {
+      const xs = lyD.filter(l => l.y === y).sort((a, b) => a.x - b.x);
+      for (let i = 1; i < xs.length; i++) {
+        if (xs[i].x < xs[i - 1].x + width(xs[i - 1].text)) overlap++;
+      }
+    }
+    check(overlap === 0, 'WASM SVG 密集双声部同视觉行零叠字（独立几何尺子）',
+      'overlap=' + overlap);
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

@@ -17635,6 +17635,94 @@ int main() {
                       std::string::npos,
                   "短歌词右侧余宽不足省略号时也换到下一行并印出全文");
         }
+        // v1.324.0: 歌词同行避让右移后复检收敛（#136）。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto sn = [](const char* step, int octv, int voice, const std::string& txt) {
+                return std::string("<note><pitch><step>") + step + "</step><octave>" +
+                    std::to_string(octv) + "</octave></pitch><duration>120</duration><voice>" +
+                    std::to_string(voice) + "</voice><type>16th</type><staff>1</staff>"
+                    "<lyric number=\"1\"><syllabic>single</syllabic><text>" + txt +
+                    "</text></lyric></note>";
+            };
+            const char* st[8] = {"C", "D", "E", "F", "G", "A", "B", "C"};
+            const char* w1[8] = {"\xe4\xb8\x80", "\xe4\xba\x8c", "\xe4\xb8\x89", "\xe5\x9b\x9b",
+                                 "\xe4\xba\x94", "\xe5\x85\xad", "\xe4\xb8\x83", "\xe5\x85\xab"};
+            const char* w2[8] = {"\xe5\xad\x90", "\xe4\xb8\x91", "\xe5\xaf\x85", "\xe5\x8d\xaf",
+                                 "\xe8\xbe\xb0", "\xe5\xb7\xb3", "\xe5\x8d\x88", "\xe6\x9c\xaa"};
+            std::string body;
+            for (int i = 0; i < 8; ++i) body += sn(st[i], 5, 1, w1[i]);
+            body += "<backup><duration>960</duration></backup>";
+            for (int i = 0; i < 8; ++i) body += sn(st[i], 4, 2, w2[i]);
+            const std::string svg = renderStaffSvg(head + body + tail);
+            check(svg.find("data-row=\"0\">\xe4\xb8\x80</text>") != std::string::npos &&
+                  svg.find("data-row=\"0\">\xe4\xba\x8c</text>") != std::string::npos &&
+                  svg.find("data-row=\"1\">\xe5\xaf\x85</text>") != std::string::npos &&
+                  svg.find("x=\"351\" y=\"130\" font-size=\"13\" data-verse=\"1\" "
+                           "data-row=\"0\">\xe2\x80\xa6</text>") != std::string::npos,
+                  "密集双声部歌词右移后复检：溢出换到 row 1、放不下截断补省略号，不再叠字");
+            check(svg.find("x=\"240\" y=\"130\"") != std::string::npos &&
+                  svg.find("x=\"252\" y=\"130\"") != std::string::npos &&
+                  svg.find("x=\"339\" y=\"130\"") != std::string::npos &&
+                  svg.find("x=\"265\" y=\"144\"") != std::string::npos &&
+                  svg.find("x=\"327\" y=\"144\"") != std::string::npos &&
+                  svg.find("data-row=\"2\"") == std::string::npos,
+                  "密集双声部歌词：row 0 / row 1 精确落位，不需要第三行");
+            // 独立几何尺子：同 y 的歌词按 x 排序后相邻不得叠字，也不得空串。
+            auto lyricW = [](const std::string& s) {
+                int w = 0;
+                for (size_t i = 0; i < s.size();) {
+                    const unsigned char c = (unsigned char)s[i];
+                    int cp = c, len = 1;
+                    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; }
+                    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; }
+                    else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
+                    for (int k = 1; k < len && i + (size_t)k < s.size(); ++k)
+                        cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
+                    w += (cp >= 0x2E80) ? 11 : 7;
+                    i += (size_t)len;
+                }
+                return w;
+            };
+            std::vector<std::pair<int, int>> boxes[2];
+            size_t pos = 0;
+            int count = 0, empty = 0;
+            while ((pos = svg.find("class=\"lyric\"", pos)) != std::string::npos) {
+                size_t xe = svg.find("\"", svg.find("x=\"", pos) + 3);
+                size_t ye = svg.find("\"", svg.find("y=\"", pos) + 3);
+                size_t te = svg.find("</text>", pos);
+                if (xe == std::string::npos || ye == std::string::npos ||
+                    te == std::string::npos) break;
+                const int x = std::atoi(svg.c_str() + svg.find("x=\"", pos) + 3);
+                const int y = std::atoi(svg.c_str() + svg.find("y=\"", pos) + 3);
+                const size_t ts = svg.rfind(">", te);
+                const std::string txt = ts == std::string::npos ? "" : svg.substr(ts + 1, te - ts - 1);
+                if (txt.empty()) ++empty;
+                const int ri = (y == 130) ? 0 : ((y == 144) ? 1 : -1);
+                if (ri >= 0) boxes[ri].push_back(std::make_pair(x, x + lyricW(txt)));
+                ++count;
+                pos = te + 7;
+            }
+            int overlaps = 0;
+            for (int ri = 0; ri < 2; ++ri) {
+                std::sort(boxes[ri].begin(), boxes[ri].end());
+                for (size_t i = 1; i < boxes[ri].size(); ++i)
+                    if (boxes[ri][i].first < boxes[ri][i - 1].second) ++overlaps;
+            }
+            check(count == 16 && empty == 0 && overlaps == 0,
+                  "密集双声部 16 字全印且不空串、同视觉行相邻不叠字");
+            check(svg.find("x=\"240\" y=\"130\" font-size=\"13\" data-verse=\"1\" "
+                           "data-row=\"0\">\xe4\xb8\x80</text>") != std::string::npos &&
+                  svg.find("x=\"265\" y=\"144\" font-size=\"13\" data-verse=\"1\" "
+                           "data-row=\"1\">\xe5\xaf\x85</text>") != std::string::npos,
+                  "密集双声部首字与换行首字精确坐标（复检收敛后不回退到旧叠字位）");
+        }
         // v1.323.0: 歌词同行避让两处修正（#135）。
         {
             const std::string head =

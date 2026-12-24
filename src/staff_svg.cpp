@@ -643,23 +643,31 @@ static bool placeLyric(const std::string& text, bool dash, int lx0,
     }
     int w = utf8Width(shown);
     auto& rs = ranges[vrow];
-    for (size_t k = rs.size(); k-- > 0;) {
-        const int a = rs[k].first, b = rs[k].second;
-        // v1.323.0（#135）：不重叠就继续看更早的区间，不能 break——同一行里
-        // 已占好几段时，只查最后一段会把前面真正重叠的区间漏掉（同谱表双声部
-        // 同视觉行，第二声部的第一个字画在第一声部第一个字正上方，真叠字见
-        // .probe/v1323/p21.py）。
-        if (lx >= b || lx + w <= a) continue;
-        if (b + 1 + w <= right) { lx = b + 1; break; }
-        lx = maxLeft;
-        if (lx < b) {
-            shown = fitTextToWidth(shown, right - (b + 1));
-            lx = b + 1;
-            w = utf8Width(shown);
-            // 前段右缘之后只剩数 px、连省略号都放不下：本行放不下。
-            if (lx + w > right) return false;
+    // v1.324.0（#136）：右移到前段右缘 +1 后，新位置仍可能与另一段已占
+    // 区间重叠（16 分音符密集双声部里每字仅隔 6px，右移一格就撞上下一个
+    // 字）。反复扫完整张区间表直到收敛；越界则交调用方换到下一视觉行。
+    for (size_t pass = 0; pass <= rs.size() + 1; ++pass) {
+        bool moved = false;
+        for (const auto& pr : rs) {
+            const int a = pr.first, b = pr.second;
+            if (lx >= b || lx + w <= a) continue;
+            if (b + 1 + w <= right) {
+                lx = b + 1;
+                moved = true;
+                continue;
+            }
+            lx = maxLeft;
+            if (lx < b) {
+                shown = fitTextToWidth(shown, right - (b + 1));
+                lx = b + 1;
+                w = utf8Width(shown);
+                // 前段右缘之后只剩数 px、连省略号都放不下：本行放不下。
+                if (lx + w > right) return false;
+            }
+            moved = true;
         }
-        break;
+        if (!moved) break;
+        if (lx + w > right) return false;
     }
     if (!dash && !text.empty() && shown.empty()) return false;
     out = LyricSlot{lx, w, vrow, shown};

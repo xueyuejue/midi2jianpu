@@ -92,14 +92,14 @@ REJECT_FIXTURES = ("stray_lead.mid",)
 # 所以把输入弄坏再跑一遍。这一趟**不做**「三桶必须为空」的断言：畸形输入上
 # 进哪个桶都可能是对的，要守的是「报告自己别自相矛盾」与「失败时别静默」。
 MUT_COUNT = 600          # 实测 600 例约 22 秒（每例 ~37ms）
-MUT_SEED = 0x5EED        # 与 fuzz_parse 的默认种子同一个数，两边好对账
+MUT_SEED = 0x5EF6        # v1.324.0 起素材增至 132 份，src=seeds[k%len] 平移；0x5EED 下唯一 approxGrid 样本消失，改 0x5EF6 恢复两条零样本出口
 # 本趟不传任何参数、不选轨，所以 1（参数错）与 4（轨无音符）不可能出现；
 # 2（解析失败）与 3（空谱）是坏输入的正常归宿。rc=5 是这一趟的主要收获之一。
 MUT_RC_OK = {0, 2, 3, 5}
-MIN_MUT_RC0 = 490        # 实测 509 例「通过」（seed 0x5EED）
+MIN_MUT_RC0 = 490        # 实测 504 例「通过」（seed 0x5EF6）
 MIN_MUT_BARS = 6000      # 实测这些通过例合计判了 6765 小节（每例平均 13）
 MIN_MUT_FAIL = 4         # 实测 5 例走到「自检未通过」
-MIN_MUT_GRID = 1         # 实测 1 例进 approxGrid（seed 0x5EED 的第 428 例）
+MIN_MUT_GRID = 1         # 实测 1 例进 approxGrid（seed 0x5EF6，132 份素材）
 RE_FEEDBACK = re.compile(r"请连同源 MIDI 一起反馈")
 RE_FAIL_LINE = re.compile(r"\[FAIL\]")
 

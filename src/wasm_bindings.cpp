@@ -74,12 +74,15 @@ static void applyRenderOptions(m2j::MidiData& data) {
     // （曲首调号要用），只是不再应用：三端渲染与诊断都经 keyChangesOf 读出
     // 这个布尔，一处赋值即全谱统一，不会出现页眉说转调、XML 却没转的分叉。
     data.applyKeyChanges = g_applyKeyChanges;
-    // 弱起换算与 CLI 共用 applyPickupOption()。pickupTicks 只参与小节网格
-    // （barGridOf）和页眉标签，量化与歌词铺排都不读它，所以放在量化前与
-    // CLI 的「量化后设置」结果逐字节一致；四个渲染入口（文本/HTML/XML/
-    // 歌词体检）都经过这里，不会漏。越界时保留自动判定并记下原因，绝不
-    // 把半设置的越界值写进 data。
-    // 网页的 0 = 「无弱起」（等价于 CLI --no-pickup）；-1 = 自动；>0 = 手动。
+    // 弱起换算与 CLI 共用 applyPickupOption()。网页的 0 = 「无弱起」
+    // （等价于 CLI --no-pickup）；-1 = 自动；>0 = 手动。
+    // v1.324.0（#137）：这一句必须排在 applyQuantize() **之后**，与 CLI 的
+    // 「loadMidi → transposeData → quantizeTiming → applyPickupOption」同序。
+    // 旧注释说「量化与歌词铺排都不读 pickupTicks」是错的：quantizeTiming 的
+    // 「小节线归位」一步会调 barGridOf(data) → effectivePickupTicks(data)，
+    // 手动弱起先落就会让量化用另一张小节网格，midi_lyric_grace.mid 在
+    // pickup=1/2 下 CLI 印 -%% 而 WASM 不印。四个渲染入口都经这里，不会漏。
+    // 越界时保留自动判定并记下原因，绝不把半设置的越界值写进 data。
     g_pickupError = m2j::applyPickupOption(
         data, g_pickupBeats, g_pickupBeats == 0);
 }
@@ -155,8 +158,8 @@ static void applyQuantize(m2j::MidiData& data) {
 // 网页上就会自己跟自己矛盾，所以统一从这里走。
 static void applyRenderPipeline(m2j::MidiData& data) {
     applyTranspose(data);
-    applyRenderOptions(data);
     applyQuantize(data);
+    applyRenderOptions(data);   // #137：与 CLI 同序，弱起必须在量化之后设置
 }
 
 // 提示栏只借用渲染管线算歌词落位，不能顺手改写「最近一次渲染」的统计量

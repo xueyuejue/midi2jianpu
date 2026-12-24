@@ -671,6 +671,32 @@ async function fullAudit() {
          '新增了含 \\ " 或控制字节的轨名，请核对后再登记（否则这些名字被静默漏核）');
   nameUnverified = escapeShaped.length;
 
+  // ---- v1.324.0（#137）弱起与量化的先后顺序：显式点名，不靠取样撞上 ----
+  // 网页曾经在 quantizeTiming 之前设 pickupTicks，而 CLI 在量化之后设；
+  // quantizeTiming 的「小节线归位」会读 barGridOf → effectivePickupTicks，
+  // 顺序分叉让 midi_lyric_grace.mid 在 --pickup 1/2 下 CLI 印 -%%、网页不印。
+  // A 组每 8 份取 1 份，这份素材未必选得中，故在此单独钉死三产物等价。
+  {
+    const f137 = 'midi_lyric_grace.mid';
+    const abs137 = path.join(FIX, f137);
+    const stem137 = f137.replace(/\.mid$/i, '');
+    for (const beats of [1, 2]) {
+      const tag = stem137 + '_pickup' + beats;
+      const c137 = cliRender(defaultExe(), tmp, abs137, tag, ['--pickup', String(beats)]);
+      reset(mod);
+      mod._midi2jianpu_set_pickup(beats);
+      const w137 = wasmRender(mod, readFileSync(abs137), stem137, -1, 1);
+      const d137 = c137.status === 0 ? compareProducts(c137.out, w137, stem137) : null;
+      if (d137)
+        fail(`#137 弱起与量化同序：pickup=${beats} × ${f137}: `
+             + `${d137.product} 第 ${d137.at} 字符起不同 `
+             + `CLI=${JSON.stringify(d137.cli)} 网页=${JSON.stringify(d137.web)}`);
+      if (c137.status === 0 && !c137.out['文本谱'].includes('-%%'))
+        fail(`#137 弱起与量化同序：pickup=${beats} × ${f137} CLI 文本谱应保留 -%% 占位`);
+    }
+    reset(mod);
+  }
+
   // ---- A 组的记账 ----
   if (compared === 0) fail('控件矩阵一份都没比过：本次未核');
   if (compared > 0 && compared < MIN_COMPARISONS) fail(`控件矩阵只比过 ${compared} 组（下限 ${MIN_COMPARISONS}）`);

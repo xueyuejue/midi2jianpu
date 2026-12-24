@@ -8742,9 +8742,9 @@ def main():
           "全量素材 387 段延音线逐段核对几何与落侧（319 对 + 68 跨行续接）",
           "tot=%d stops=%d bad=%s" % (tie_tot, tie_stops, tie_bad[:2]))
     # v1.312.0：连梁（#124）。旧版 579 个 <beam> 各画一条 22px 水平短线；
-    # 新版按 (staff, voice) 成组：219 条主梁 + 15 条次梁 + 22 个钩形梁 = 256 段。
-    check(not beam_bad and beam_lines == 256 and beam_xml == 579,
-          "全量素材 579 个 <beam> 归并成 256 条梁线（219 主 + 15 次 + 22 钩）逐段对齐",
+    # 新版按 (staff, voice) 成组，v1.324.0 新增 dense_lyric 后为 611 -> 264 段。
+    check(not beam_bad and beam_lines == 264 and beam_xml == 611,
+          "全量素材 611 个 <beam> 归并成 264 条梁线逐段对齐",
           "xml=%d lines=%d bad=%s" % (beam_xml, beam_lines, beam_bad[:2]))
     mid199t = os.path.join(FIXTURES, "long_tie.mid")
     x199t = os.path.join(tmp, "tie_a.xml")
@@ -9278,6 +9278,45 @@ def main():
         errs207 = lyric_position_errors(xr207, ET.parse(s207).getroot())
         check(not errs207, "grand_lyric 的 SVG 通过歌词落位对账（无叠字、无越界）",
               str(errs207[:4]))
+    group("[208] v1.324.0 歌词同行避让右移后复检：密集双声部 16 字零叠字（#136）")
+    # 16 个十六分音符双声部交替、每音一字（每字仅隔 6px）：旧版 placeLyric
+    # 右移到前段右缘 +1 后直接退出，新位置撞上下一段已占区间却不再复核，
+    # 独立尺子报 6 处同行真叠字。新版反复扫完区间表直到收敛，溢出换视觉行。
+    dl208 = os.path.join(FIXTURES, "dense_lyric.mid")
+    x208 = os.path.join(tmp, "dl136.xml")
+    s208 = os.path.join(tmp, "dl136.svg")
+    rc208, _, se208 = run(exe, dl208, "--musicxml", x208, "--svg", s208)
+    check(rc208 == 0, "dense_lyric 素材 MusicXML 与 SVG 导出成功", se208[-200:])
+    if rc208 == 0:
+        xr208 = ET.parse(x208).getroot()
+        notes208 = xr208.findall(".//note")
+        ly208 = xr208.findall(".//lyric")
+        voices208 = set(v.text for v in xr208.findall(".//note/voice"))
+        check(len(notes208) == 16 and len(ly208) == 16 and len(voices208) == 1,
+              "dense_lyric 的 MusicXML：16 音 / 16 词（按通道交替但时间不重叠，归 1 个 voice）",
+              "notes=%d lyric=%d voices=%s" % (len(notes208), len(ly208), sorted(voices208)))
+        t208 = open(s208, encoding="utf-8").read()
+        ET.fromstring(t208)
+        rows208 = re.findall(r'<text class="lyric" x="(\d+)" y="(\d+)" font-size="13" '
+                             r'data-verse="1" data-row="(\d+)">([^<]*)</text>', t208)
+        check(len(rows208) == 16 and all(r[3] for r in rows208),
+              "SVG 歌词 16 条且无空串占位", len(rows208))
+        want208 = [("240", "130", "0"), ("252", "130", "0"), ("264", "130", "0"),
+                   ("276", "130", "0"), ("288", "130", "0"), ("300", "130", "0"),
+                   ("312", "130", "0"), ("324", "130", "0"), ("336", "130", "0"),
+                   ("348", "130", "0"), ("302", "144", "1"), ("314", "144", "1"),
+                   ("326", "144", "1"), ("338", "144", "1"), ("350", "144", "1"),
+                   ("333", "158", "2")]
+        check([(r[0], r[1], r[2]) for r in rows208] == want208,
+              "密集双声部 16 字精确落位（row 0/1/2，不再叠在 276/288/312…）",
+              [(r[0], r[1], r[2]) for r in rows208])
+        from check_staff_svg import lyric_position_errors, _display_width
+        errs208 = lyric_position_errors(xr208, ET.parse(s208).getroot())
+        check(not errs208, "dense_lyric 通过歌词落位对账（无叠字、无越界）",
+              str(errs208[:4]))
+        check(all(int(r[0]) + _display_width(r[3]) <= 358 for r in rows208),
+              "16 字全部不越出小节右边界 358",
+              max(int(r[0]) + _display_width(r[3]) for r in rows208))
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={
