@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2583 项）
+      - name: 单元测试（2587 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -48,14 +48,14 @@ jobs:
         # 这条通道自己先自测，避免「诊断工具坏了却没人知道」。
         run: python3 tests/smoke.py --self-test
 
-      - name: MusicXML 时值一致性（27 项自测 + 130 份素材）
+      - name: MusicXML 时值一致性（27 项自测 + 131 份素材）
         # 逐个 <note> 核对 <duration> 与 <type>/<dot/>；休止符间隙必须拆成
         # 标准时值之和，<rest measure="yes"/> 全小节休止按惯例豁免。
         run: |
           python3 tests/check_xml_durations.py --self-test
           python3 tests/check_xml_durations.py
 
-      - name: MusicXML 连梁结构（39 项自测 + 130 份素材）
+      - name: MusicXML 连梁结构（39 项自测 + 131 份素材）
         # <beam> 必须按 begin/continue/end 闭合、只出现在短于四分的音符上、
         # 子元素顺序为 type/dot/time-modification -> staff -> beam -> notations。
         # 顺序错或悬挂的梁会让 MuseScore 丢掉整条音符，比不写梁更糟。
@@ -65,7 +65,7 @@ jobs:
           python3 tests/check_xml_beams.py --self-test
           python3 tests/check_xml_beams.py
 
-      - name: 大谱表方向记号谱表归属（43 项自测 + 130 份素材）
+      - name: 大谱表方向记号谱表归属（43 项自测 + 131 份素材）
         # <direction> 的 <staff> 必须落在同小节同声部实际有音符的那行谱；
         # 旧实现按全曲多数侧算，声部换谱表时力度记号会印到空白谱行。
         # 覆盖硬约束：大谱表素材、换谱表素材、staff=2 与带 <offset> 的
@@ -74,7 +74,7 @@ jobs:
           python3 tests/check_xml_staff.py --self-test
           python3 tests/check_xml_staff.py
 
-      - name: 文本谱拍数守恒（52 项自测 + 130 份素材 + edge/ 1 份）
+      - name: 文本谱拍数守恒（52 项自测 + 131 份素材 + edge/ 1 份）
         # 一小节印出来的拍数必须等于拍号；休止符按最近档吸附会让谱面少拍。
         # --regress <旧版exe> 在本地做结构性零回归，CI 只需跑全量校验。
         run: |
@@ -88,21 +88,21 @@ jobs:
           python3 tests/check_decl_order.py --self-test
           python3 tests/check_decl_order.py
 
-      - name: HTML 附点一致性（44 项自测 + 130 份素材）
+      - name: HTML 附点一致性（44 项自测 + 131 份素材）
         # 文本谱 / MusicXML 的附点必须在 HTML 里也画出来；3 拍 / 6 拍靠
         # 延音线表达不画点。--regress 在本地做结构性零回归，CI 跑全量。
         run: |
           python3 tests/check_html_dots.py --self-test
           python3 tests/check_html_dots.py
 
-      - name: HTML 休止符精确性（96 项自测 + 130 份素材 + 1 份内存生成的 5/8 空小节）
+      - name: HTML 休止符精确性（96 项自测 + 131 份素材 + 1 份内存生成的 5/8 空小节）
         # 文本谱 / MusicXML 已精确拆段，HTML 也必须拆成标准时值之和；
         # 精确档不碎片化、拆不干净保留旧兜底。--regress 在本地做结构回归。
         run: |
           python3 tests/check_html_rests.py --self-test
           python3 tests/check_html_rests.py
 
-      - name: HTML 列连续性（20 项自测 + 130 份素材）
+      - name: HTML 列连续性（21 项自测 + 131 份素材）
         # HTML 的每一列都接在上一列后面：漏一列，这一小节后面所有列的起点
         # 就整体前移，小节线也跟着提前。以 MusicXML 的小节起点为标尺，逐小节
         # 核对「累计列时值 == 下一个音符列的 data-t」。v1.144.0 倚音分支漏补
@@ -124,7 +124,7 @@ jobs:
           python3 tests/check_html_hints.py --self-test
           python3 tests/check_html_hints.py
 
-      - name: 三端结构一致性（19 项自测 + 130 份素材）
+      - name: 三端结构一致性（19 项自测 + 131 份素材）
         # 文本谱↔HTML 轨数与逐轨小节数、三端名义拍号、文本谱↔MusicXML
         # 按对齐下标逐轨小节数与逐小节拍号（首/末小节豁免）。比逐音符时值
         # 求和更稳健：和弦并发/多谱表<backup>/三连音编码都会让时值累加失真。
@@ -137,12 +137,12 @@ jobs:
         # 抖动（只许晚到、不叠音）的合法小曲，再叠随机选项，三端结构判据
         # 与 --verify 一起核。v1.232.0 的 approxHole 就是它抓出来的：旧版把
         # 「人性化音头 + 三连音」判成不守恒（24 份里 6 份、退出码 5），而
-        # 谱面一个字都没错——130 份固定素材里没有这种形状，只有这道理会生。
+        # 谱面一个字都没错——131 份固定素材里没有这种形状，只有这道理会生。
         run: |
           python3 tests/check_random_score.py --self-test
           python3 tests/check_random_score.py
 
-      - name: 源音高守卫（49 项自测 + 130 份素材）
+      - name: 源音高守卫（49 项自测 + 131 份素材）
         # 谱面音高必须来自源文件：自带一个纯标准库 SMF 读入器，从字节数音高，
         # 与 MusicXML 的 <pitch> 多重集对账。它和「跨端音高」是两把尺子——那边
         # 比的是两条都从同一份解析结果长出来的代码路径，解析层一起错就都不响。
@@ -157,12 +157,12 @@ jobs:
           python3 tests/check_pitch_truth.py --self-test
           python3 tests/check_pitch_truth.py
 
-      - name: MusicXML 结构一致性（41 项自测 + 130 份素材）
+      - name: MusicXML 结构一致性（41 项自测 + 131 份素材）
         run: |
           python3 tests/check_xml_structure.py --self-test
           python3 tests/check_xml_structure.py
 
-      - name: 速度记号不受表情开关影响（15 项自测 + 130 份素材）
+      - name: 速度记号不受表情开关影响（15 项自测 + 131 份素材）
         # 速度是回放速度，不是演奏记号。v1.144.0 之前它整块长在
         # emitDirections 里，而那个 lambda 第一句是 `if (!expr.enabled())
         # return;`——关掉表情，速度跟着一起没了（midtempo.mid 4 → 1），
@@ -172,7 +172,7 @@ jobs:
           python3 tests/check_xml_tempo.py --self-test
           python3 tests/check_xml_tempo.py
 
-      - name: MusicXML 各 part 等长（26 项自测 + 130 份素材）
+      - name: MusicXML 各 part 等长（26 项自测 + 131 份素材）
         # score-partwise 是矩形谱：各 <part> 的 <measure> 按「在自己 part 里的
         # 第几个」对齐，小节数必须相同。渲染循环按片段推进，某条轨提前没音了
         # 它的 part 就停在那儿（sample.mid 的 Pad 3 小节 / Vocal 4 小节），
@@ -181,7 +181,7 @@ jobs:
           python3 tests/check_xml_parts.py --self-test
           python3 tests/check_xml_parts.py
 
-      - name: HTML 试听播放器（47 项自测 + 130 份素材 + 组合矩阵）
+      - name: HTML 试听播放器（47 项自测 + 131 份素材 + 组合矩阵）
         # --player 必须只加播放数据与高亮锚点，不改谱面本身；不带开关时
         # 输出里不得残留 script / data-t / playerbar 任何痕迹。
         # v1.98.0 起叠加 --bars 1~8 / --no-dynamics / --no-midi-lyrics：
@@ -191,7 +191,7 @@ jobs:
           python3 tests/check_html_player.py --self-test
           python3 tests/check_html_player.py
 
-      - name: 跨端音高一致性（43 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 跨端音高一致性（43 项自测 + 131 份素材 + edge/ 3 份）
         # 谱面（MusicXML <pitch>）与试听（网页 PLAY 的 notes[i][2]）是两条
         # 独立代码路径，各自都对、合起来却可能对不上：v1.213.0 的倚音缺陷就是
         # 谱面写弯后 E4、试听播 D4，当时没有任何常驻守护在看这件事。这里比
@@ -202,7 +202,7 @@ jobs:
           python3 tests/check_xml_player_pitch.py --self-test
           python3 tests/check_xml_player_pitch.py
 
-      - name: 三端 UTF-8 完整性（28 项自测 + 130 份素材）
+      - name: 三端 UTF-8 完整性（28 项自测 + 131 份素材）
         # MIDI 里的段落名 / 轨名 / 歌词是裸字节，任何一处按字节截断都会留下
         # 孤立续字节：文本谱变乱码、HTML 出替换字符、MusicXML 被解析器整份
         # 拒绝（MuseScore 直接打不开）。这里逐份严格解码三端产物。
@@ -210,7 +210,7 @@ jobs:
           python3 tests/check_utf8.py --self-test
           python3 tests/check_utf8.py
 
-      - name: CLI 参数矩阵 × 全素材（53 项自测 + 130 份素材）
+      - name: CLI 参数矩阵 × 全素材（53 项自测 + 131 份素材）
         # fuzz 侧重「畸形输入下的健壮性」、只在随机开关下抽查；这里逐份素材
         # 覆盖一组开关（--no-quantize / --no-dynamics / --no-key-changes /
         # --bar-numbers / --transpose），断言 rc ∈ {0,1,2,3,4}（5 是 --verify 的
@@ -222,7 +222,7 @@ jobs:
           python3 tests/check_cli_matrix.py --self-test
           python3 tests/check_cli_matrix.py
 
-      - name: 自检报告分桶（41 项自测 + 全部 130 份素材 + edge/ 3 份 × 两条路径 + 600 例突变）
+      - name: 自检报告分桶（41 项自测 + 全部 131 份素材 + edge/ 3 份 × 两条路径 + 600 例突变）
         # `--verify` 说「通过」时，每一小节是精确守恒还是进了三个「近似」桶，
         # 报告必须说得出，而这条判据必须量得着。三桶判据强度不同：空档桶要求
         # 差额与模型算出的期望偏差逐 tick 相等；approxGrid 只比「方向对上、
@@ -252,7 +252,7 @@ jobs:
           python3 tests/check_key_spelling.py --self-test
           python3 tests/check_key_spelling.py
 
-      - name: 力度记号三端对账（58 项自测 + 130 份素材 + edge/ 3 份 + 14 份内存样本）
+      - name: 力度记号三端对账（58 项自测 + 131 份素材 + edge/ 3 份 + 14 份内存样本）
         # 三端里只有力度记号从没被数过：歌词有 check_lyric_sync、音高有
         # check_pitch_truth、结构有 check_three_way，而 grep '<dynamics>' 在
         # tests/ 下一条都不命中（v1.265.0）。它偏偏是一条改过 bug 的路径——
@@ -269,7 +269,7 @@ jobs:
           python3 tests/check_dyn_marks.py --self-test
           python3 tests/check_dyn_marks.py
 
-      - name: 和弦记号三端对账（27 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 和弦记号三端对账（27 项自测 + 131 份素材 + edge/ 3 份）
         # 力度记号有了判据之后，和弦这条同類的三端路径仍是空白：`<harmony>` / `.chordx` 在 tests/ 下只出现在几个 smoke 断言里。
         # 而它并不是「补一条空判据」：long_tie.mid --pickup 1 的一颗长音跨三小节，Bdim / F / C 三个换和弦落在音内部，只有文本谱的 emitHeld 不查和弦而丢掉，
         # 另两端按 tick 写出——三端同批当场就能红（旧文本 6 个 / 另两端 9 个）。
@@ -279,7 +279,7 @@ jobs:
           python3 tests/check_chord_marks.py --self-test
           python3 tests/check_chord_marks.py
 
-      - name: 演奏法记号三端对账（27 项自测 + 130 份素材 + edge/ 3 份）
+      - name: 演奏法记号三端对账（27 项自测 + 131 份素材 + edge/ 3 份）
         # 力度与和弦各有逐素材判据之后，演奏法仍是空白：<staccatissimo> / class='artic' 此前只在几个 smoke 断言里出现。
         # track_pedal.mid 的踏板补长把一颗短音切成 head + tieEnd，续段起点恰落在另一颗短音的音头上；
         # 旧写端只判 !isChordMember，把那颗音的断音抄到 tieEnd 上：文本 / HTML 各 7 个、MusicXML 9 个。
@@ -289,7 +289,7 @@ jobs:
           python3 tests/check_artic_marks.py --self-test
           python3 tests/check_artic_marks.py
 
-      - name: 楔形记号三端对账（26 项自测 + 130 份素材）
+      - name: 楔形记号三端对账（26 项自测 + 131 份素材）
         # 记号家族最后一个没被逐份量过的：<wedge> / .wedge 此前只有
         # check_xml_staff 的「起止同谱表」单端判据。这一条钉三端方向同批、
         # 含楔形小节数对位、页眉「渐强 N · 渐弱 M」== 实印数，
@@ -298,7 +298,7 @@ jobs:
           python3 tests/check_wedge_marks.py --self-test
           python3 tests/check_wedge_marks.py
 
-      - name: 段落名三端对账（48 项自测 + 130 份素材）
+      - name: 段落名三端对账（48 项自测 + 131 份素材）
         # 段落名看着只是一段文字，分叉的是画在哪一行：文本谱印在旋律行，
         # HTML / MusicXML 旧版按「第一行谱 / 第一个 part」落笔，旋律不在第一条轨时就挂到伴奏行。
         # 判据另核页眉「段落 N」 == 实印数、 --no-dynamics 清零、三条选项路；
@@ -307,7 +307,7 @@ jobs:
           python3 tests/check_section_marks.py --self-test
           python3 tests/check_section_marks.py
 
-      - name: 变拍号 / 转调逐行落点三端对账（41 项自测 + 130 份素材）
+      - name: 变拍号 / 转调逐行落点三端对账（41 项自测 + 131 份素材）
         # 变拍号与转调是「逐行生效」的全局标记：前者改变「这一行每小节有几拍」，
         # 后者改变「这一行每个数字读作什么」，只看伴奏那一块也得知道。
         # 旧版文本谱把两条写在 if (chords && ...) 里、HTML 的 .meter 门控在
@@ -318,7 +318,7 @@ jobs:
           python3 tests/check_row_marks.py --self-test
           python3 tests/check_row_marks.py
 
-      - name: 速度记号三端对账（47 项自测 + 130 份素材）
+      - name: 速度记号三端对账（47 项自测 + 131 份素材）
         # 速度是记号家族里最后一个没被逐份量过的：check_xml_tempo 只核开关表情。
         # 分叉点在同小节内多次变速——midtempo.mid 第 1 小节 120→90→60，
         # 旧版 HTML 每小节只留第一个记号，中途两次整条消失，而页眉链与
@@ -340,14 +340,14 @@ jobs:
           python3 tests/check_lyric_sync.py --self-test
           python3 tests/check_lyric_sync.py
 
-      - name: SVG 五线谱产物对账（226 项自测 + 130 份素材）
+      - name: SVG 五线谱产物对账（230 项自测 + 131 份素材）
         # SVG 只从 MusicXML 再渲染一次；逐份数 SVG 元素并与 XML 标记对账，
         # 顺带核「加 --svg 不改 XML」与「同输入逐字节同输出」。
         run: |
           python3 tests/check_staff_svg.py --self-test
           python3 tests/check_staff_svg.py build/midi2jianpu
 
-      - name: CLI 端到端冒烟（206 组）
+      - name: CLI 端到端冒烟（207 组）
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 
@@ -445,7 +445,7 @@ jobs:
         # decode_lyric_file + set_lyrics（纯内容嗅探）。两端必须挂出同一份词。
         run: node tests/check_wasm_lyrics.mjs
 
-      - name: 试听数据跨端一致（130 份 / 1848 颗音符）
+      - name: 试听数据跨端一致（131 份 / 1864 颗音符）
         # 第四条产物路径：CLI --player 的 M2J_PLAY 与网页 get_notes_json。
         # 比的是每颗音符的 (起点, 音高, 时值, 力度)，不是谱面字节。
         # v1.259 修复的真缺陷：CLI 从 parts 取（splitVoices 已截短重叠音），
@@ -453,7 +453,7 @@ jobs:
         # 起点/时值 ±1.2ms 舍入带按 snprintf %.3f 归一，成因写在守卫头注释。
         run: node tests/check_wasm_play.mjs
 
-      - name: 网页控件层与 CLI 等价（70 组取值 / 130 份轨道表）
+      - name: 网页控件层与 CLI 等价（70 组取值 / 131 份轨道表）
         # 前面四个跨端守卫都直接调 WASM 导出函数，等于绕过了网页：
         # docs/index.html 的下拉取值、复选框默认态、callWasm() 的参数折算
         # 从没被任何判据读过（v1.256 的 Ebm/Bbm 分叉就长在这一层）。

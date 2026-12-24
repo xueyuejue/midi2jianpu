@@ -17635,6 +17635,69 @@ int main() {
                       std::string::npos,
                   "短歌词右侧余宽不足省略号时也换到下一行并印出全文");
         }
+        // v1.323.0: 歌词同行避让两处修正（#135）。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto qn = [](const char* step, int octv, int staff, int voice, const std::string& txt) {
+                return std::string("<note><pitch><step>") + step + "</step><octave>" +
+                    std::to_string(octv) + "</octave></pitch><duration>480</duration><voice>" +
+                    std::to_string(voice) + "</voice><type>quarter</type><staff>" +
+                    std::to_string(staff) + "</staff><lyric number=\"1\"><syllabic>single"
+                    "</syllabic><text>" + txt + "</text></lyric></note>";
+            };
+            const std::string body = qn("C", 5, 1, 1, "\xe6\x98\xa5") + qn("D", 5, 1, 1, "\xe5\xa4\x8f") +
+                qn("E", 5, 1, 1, "\xe7\xa7\x8b") + qn("F", 5, 1, 1, "\xe5\x86\xac") +
+                "<backup><duration>1920</duration></backup>" +
+                qn("G", 4, 1, 2, "\xe7\x94\xb2") + qn("A", 4, 1, 2, "\xe4\xb9\x99") +
+                qn("B", 4, 1, 2, "\xe4\xb8\x99") + qn("C", 5, 1, 2, "\xe4\xb8\x81");
+            const std::string svg1 = renderStaffSvg(head + body + tail);
+            check(svg1.find("class=\"lyric\" x=\"240\" y=\"130\" font-size=\"13\" "
+                           "data-verse=\"1\" data-row=\"0\">\xe6\x98\xa5</text>") != std::string::npos &&
+                  svg1.find("class=\"lyric\" x=\"252\" y=\"130\" font-size=\"13\" "
+                           "data-verse=\"1\" data-row=\"0\">\xe7\x94\xb2</text>") != std::string::npos &&
+                  svg1.find("class=\"lyric\" x=\"327\" y=\"130\" font-size=\"13\" "
+                           "data-verse=\"1\" data-row=\"0\">\xe4\xb8\x81</text>") != std::string::npos,
+                  "同谱表同视觉行双声部：第二声部首字避到 252（不再叠在春的 240 上）");
+            check(svg1.find("class=\"lyric\" x=\"240\"") != std::string::npos &&
+                  svg1.find("class=\"lyric\" x=\"252\"") != std::string::npos &&
+                  svg1.find("class=\"lyric\" x=\"277\"") != std::string::npos &&
+                  svg1.find("class=\"lyric\" x=\"302\"") != std::string::npos &&
+                  svg1.find("class=\"lyric\" x=\"327\"") != std::string::npos &&
+                  svg1.find("data-row=\"100\"") == std::string::npos &&
+                  svg1.find("data-row=\"1\"") == std::string::npos,
+                  "同谱表双声部八词全落在 row 0（含 staff 的键只在内部用，不印进 data-row）");
+
+            const std::string head2 =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<clef number=\"2\"><sign>F</sign><line>4</line></clef>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time></attributes>";
+            const std::string body2 = qn("C", 5, 1, 1, "\xe6\x98\xa5") + qn("D", 5, 1, 1, "\xe5\xa4\x8f") +
+                qn("E", 5, 1, 1, "\xe7\xa7\x8b") + qn("F", 5, 1, 1, "\xe5\x86\xac") +
+                "<backup><duration>1920</duration></backup>" +
+                qn("C", 2, 2, 2, "\xe7\x94\xb2") + qn("D", 2, 2, 2, "\xe4\xb9\x99") +
+                qn("E", 2, 2, 2, "\xe4\xb8\x99") + qn("G", 2, 2, 2, "\xe4\xb8\x81");
+            const std::string svg2 = renderStaffSvg(head2 + body2 + tail);
+            check(svg2.find("class=\"lyric\" x=\"240\" y=\"271\" font-size=\"13\" "
+                           "data-verse=\"1\" data-row=\"0\">\xe7\x94\xb2</text>") != std::string::npos &&
+                  svg2.find("class=\"lyric\" x=\"265\" y=\"271\"") != std::string::npos &&
+                  svg2.find("class=\"lyric\" x=\"290\" y=\"271\"") != std::string::npos &&
+                  svg2.find("class=\"lyric\" x=\"315\" y=\"271\"") != std::string::npos,
+                  "大谱表两行歌词：低音行自 240/265/290/315 起排（不再被高音行挤到 252/259 多档）");
+            check(svg2.find("class=\"lyric\" x=\"240\" y=\"125\"") != std::string::npos &&
+                  svg2.find("class=\"lyric\" x=\"240\" y=\"271\"") != std::string::npos &&
+                  svg2.find("data-row=\"0\">\xe6\x98\xa5</text>") != std::string::npos &&
+                  svg2.find("data-row=\"0\">\xe7\x94\xb2</text>") != std::string::npos,
+                  "大谱表两行歌词各自 data-row 0（staff 1 与 staff 2 各从行 0 起排）");
+        }
         // v1.322.0：三端页眉谱名统一折叠（#134）。
         {
             // 共享口径本身：丢控制字符（C0 除 \t\n\r 与 DEL）、空白压成单空格去首尾。

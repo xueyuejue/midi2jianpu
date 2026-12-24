@@ -9235,6 +9235,49 @@ def main():
                       for m in re.findall(r"<h3>(.*?)</h3>", hc206, re.S)]
             check(all("\n" not in x and "\t" not in x and "  " not in x for x in h3c206),
                   "正常素材 %s 的 HTML 标题无控制字符、无连续空白" % nm206)
+    group("[207] v1.323.0 歌词同行避让两处修正：大谱表两行各自 row 0、同谱表双声部不叠字（#135）")
+    # 大谱表两行歌词素材：2 小节、每小节高音谱表 staff 1 与低音谱表 staff 2 各 4 字
+    # （高音「上下行歌 / 词甲乙丙」、低音同字）。旧版 ranges / verseRow 都只按视觉
+    # 行号分组，两行歌词互相顶位（低音被挤到 252/259 档）；修复后两行各自从 240
+    # 起排：第 1 小节 240/265/290/315，第 2 小节 450/475/500/525。
+    gl207 = os.path.join(FIXTURES, "grand_lyric.mid")
+    x207 = os.path.join(tmp, "gl135.xml")
+    s207 = os.path.join(tmp, "gl135.svg")
+    rc207, _, se207 = run(exe, gl207, "--musicxml", x207, "--svg", s207)
+    check(rc207 == 0, "大谱表两行歌词素材 MusicXML 与 SVG 导出成功", se207[-200:])
+    if rc207 == 0:
+        xr207 = ET.parse(x207).getroot()
+        staffs207 = [st.text for st in xr207.findall(".//note/staff")]
+        ly207 = xr207.findall(".//lyric")
+        check(staffs207.count("1") == 8 and staffs207.count("2") == 8 and len(ly207) == 16,
+              "grand_lyric 的 MusicXML：staff 1/2 各 8 个音，16 条 <lyric>",
+              "staff1=%d staff2=%d lyric=%d" % (staffs207.count("1"),
+                                                staffs207.count("2"), len(ly207)))
+        t207 = open(s207, encoding="utf-8").read()
+        ET.fromstring(t207)
+        rows207 = re.findall(r'<text class="lyric" x="(\d+)" y="(\d+)" font-size="13" '
+                             r'data-verse="1" data-row="(\d+)">([^<]+)</text>', t207)
+        check(len(rows207) == 16, "SVG 歌词节点 16 条", len(rows207))
+        y125 = [r for r in rows207 if r[1] == "125"]
+        y211 = [r for r in rows207 if r[1] == "211"]
+        check([r[0] for r in y125] == ["240", "265", "290", "315",
+                                       "450", "475", "500", "525"] and
+              [r[0] for r in y211] == ["240", "265", "290", "315",
+                                       "450", "475", "500", "525"],
+              "两行歌词各自自 240/450 起排（旧版低音行被挤到 252/259 档）",
+              ([r[0] for r in y125], [r[0] for r in y211]))
+        check(all(r[2] == "0" for r in rows207) and
+              [r[3] for r in y125] == ["上", "下", "行", "歌", "词", "甲", "乙", "丙"],
+              "16 条歌词全落在 data-row=0，文字按小节顺序",
+              "rows=%s text=%s" % (sorted(set(r[2] for r in rows207)),
+                                   [r[3] for r in y125]))
+        check(len(y125) == 8 and len(y211) == 8 and y125 != y211,
+              "两行歌词 y 不同（125 / 211，分处两个谱表下方的行）",
+              "y125=%d y211=%d" % (len(y125), len(y211)))
+        from check_staff_svg import lyric_position_errors
+        errs207 = lyric_position_errors(xr207, ET.parse(s207).getroot())
+        check(not errs207, "grand_lyric 的 SVG 通过歌词落位对账（无叠字、无越界）",
+              str(errs207[:4]))
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

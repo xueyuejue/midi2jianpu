@@ -7605,6 +7605,43 @@ check(!t142.includes('3(7 )'),
     }
   }
 }
+// ---- v1.323.0：歌词同行避让两处修正（#135）----
+{
+  // ① 大谱表两行歌词素材：2 小节，每小节 staff1 / staff2 各 4 字。两行各自
+  //    自 240 / 450 起排（旧版 ranges 只按视觉行号分组，低音行被挤到 252 档）。
+  const gl = path.join(FIXTURES, 'grand_lyric.mid');
+  if (existsSync(gl)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(gl)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svgGl = g.call('midi2jianpu_staff_svg', -1, 1);
+    const lyG = [...svgGl.matchAll(/<text class="lyric" x="(\d+)" y="(\d+)"[^>]*data-row="(\d+)">([^<]*)<\/text>/g)]
+      .map(m => ({ x: +m[1], y: +m[2], row: +m[3], text: m[4] }));
+    const y125 = lyG.filter(l => l.y === 125).map(l => l.x);
+    const y211 = lyG.filter(l => l.y === 211).map(l => l.x);
+    check(lyG.length === 16
+          && y125.join(',') === '240,265,290,315,450,475,500,525'
+          && y211.join(',') === '240,265,290,315,450,475,500,525',
+      'WASM SVG 大谱表两行歌词各自自 240/450 起排（旧版低音行被挤到 252/259 档）',
+      'n=' + lyG.length + ' y125=' + y125.join(',') + ' y211=' + y211.join(','));
+    check(lyG.every(l => l.row === 0),
+      'WASM SVG 两行歌词全落在 data-row=0（staff 键不印进 data-row）',
+      'rows=' + [...new Set(lyG.map(l => l.row))].join(','));
+    // 独立几何尺子：同 y 的歌词按 x 排序后相邻不得叠字（同谱表双声部也不叠）。
+    const width = t => [...t].reduce((w, c) => w + (c.codePointAt(0) >= 0x2E80 ? 11 : 7), 0);
+    let overlap = 0;
+    for (const y of new Set(lyG.map(l => l.y))) {
+      const xs = lyG.filter(l => l.y === y).sort((a, b) => a.x - b.x);
+      for (let i = 1; i < xs.length; i++) {
+        if (xs[i].x < xs[i - 1].x + width(xs[i - 1].text)) overlap++;
+      }
+    }
+    check(overlap === 0, 'WASM SVG 同行歌词相邻不叠字（独立几何尺子按 y 分组）',
+      'overlap=' + overlap);
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

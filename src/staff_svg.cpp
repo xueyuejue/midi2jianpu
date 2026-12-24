@@ -377,7 +377,9 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
             // （非和弦、非倚音）走过自己的 duration，<backup>/<forward> 倒退
             // / 前进，注记的 tick 取它出现时的游标 + <offset>。
             long cursor = 0;
-            std::map<int, int> verseRow;   // lyric number -> 本小节行号
+            // (staff, lyric number) -> 本小节本谱表的行号（#135，v1.323.0：
+            // 大谱表两行各自从 row 0 起，不互相顶行）。
+            std::map<std::pair<int, int>, int> verseRow;
             for (const Node& k : mn->kids) {
                 if (k.name == "backup" || k.name == "forward") {
                     const Node* du = first(k, "duration");
@@ -524,10 +526,14 @@ bool buildScore(const Node& root, std::vector<SvgPart>& parts) {
                     l.extend = first(*ly, "extend") != nullptr;
                     l.number = attrInt(*ly, "number", 1);
                     if (l.text.empty() && !l.extend) continue;
-                    auto it = verseRow.find(l.number);
+                    const auto vkey = std::make_pair(std::max(1, n.staff), l.number);
+                    auto it = verseRow.find(vkey);
                     if (it == verseRow.end()) {
-                        l.row = (int)verseRow.size();
-                        verseRow[l.number] = l.row;
+                        int cnt = 0;
+                        for (const auto& kv : verseRow)
+                            if (kv.first.first == vkey.first) ++cnt;
+                        l.row = cnt;
+                        verseRow[vkey] = l.row;
                     } else {
                         l.row = it->second;
                     }
@@ -621,6 +627,8 @@ static bool placeLyric(const std::string& text, bool dash, int lx0,
                        int measureLeft, int vrow,
                        std::map<int, std::vector<std::pair<int, int>>>& ranges,
                        LyricSlot& out) {
+    // vrow 是「本谱表本视觉行」的键（stamp * 100 + row）：不同谱表的歌词
+    // 各行其道，不共用避让容器（#135，v1.323.0）。
     const int right = measureLeft + MEAS_W - 2;
     const int maxLeft = right - LYRIC_MAX;
     int lx = lx0;
@@ -637,8 +645,11 @@ static bool placeLyric(const std::string& text, bool dash, int lx0,
     auto& rs = ranges[vrow];
     for (size_t k = rs.size(); k-- > 0;) {
         const int a = rs[k].first, b = rs[k].second;
-        if (lx >= b && lx + w <= right) break;
-        if (lx + w <= a) break;
+        // v1.323.0（#135）：不重叠就继续看更早的区间，不能 break——同一行里
+        // 已占好几段时，只查最后一段会把前面真正重叠的区间漏掉（同谱表双声部
+        // 同视觉行，第二声部的第一个字画在第一声部第一个字正上方，真叠字见
+        // .probe/v1323/p21.py）。
+        if (lx >= b || lx + w <= a) continue;
         if (b + 1 + w <= right) { lx = b + 1; break; }
         lx = maxLeft;
         if (lx < b) {
@@ -675,6 +686,9 @@ void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY,
                 int measureLeft,
                 std::map<int, std::vector<std::pair<int, int>>>& ranges,
                 int lyricDrop = 0) {
+    // 本谱表的歌词只与同谱表同视觉行避让（#135，v1.323.0）：两行大谱表
+    // 的歌词 y 不同、本来不会叠，共用 row 键会让它们彼此在 x 上被挤。
+    const int st = std::max(1, n.staff);
     for (const auto& ly : n.lyrics) {
         const bool dash = ly.text.empty() && ly.extend;
         const int lx0 = x - (dash ? 4 : 6);
@@ -682,7 +696,8 @@ void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY,
         bool placed = false;
         for (int shift = 0; shift <= 32; ++shift) {
             if (placeLyric(ly.text, dash, lx0, measureLeft,
-                           ly.row + shift, ranges, sl)) {
+                           st * 100 + ly.row + shift, ranges, sl)) {
+                sl.row = ly.row + shift;   // 键里带了 staff，行号本体要还原
                 placed = true;
                 break;
             }
@@ -692,7 +707,7 @@ void drawLyrics(std::ostringstream& o, const SvgNote& n, int x, int staffY,
             sl = LyricSlot{lx0, 0, ly.row, ""};
         }
         const int y = staffY + LYRIC_BASE + lyricDrop + sl.row * LYRIC_ROW_STEP;
-        ranges[sl.row].push_back(std::make_pair(sl.lx, sl.lx + sl.w));
+        ranges[st * 100 + sl.row].push_back(std::make_pair(sl.lx, sl.lx + sl.w));
         o << "<text class=\"lyric\" x=\"" << sl.lx << "\" y=\""
           << y << "\" font-size=\"13\" data-verse=\"" << ly.number
           << "\" data-row=\"" << sl.row << "\">"
@@ -1425,13 +1440,17 @@ std::map<int, int> lyricVisualRows(const SvgMeasure& m, int measureLeft) {
             const bool dash = ly.text.empty() && ly.extend;
             const int lx0 = nxv[ni] - (dash ? 4 : 6);
             LyricSlot sl;
+            const int st = std::max(1, n.staff);
             for (int shift = 0; shift <= 32; ++shift) {
                 if (placeLyric(ly.text, dash, lx0, measureLeft,
-                               ly.row + shift, ranges, sl)) break;
+                               st * 100 + ly.row + shift, ranges, sl)) {
+                    sl.row = ly.row + shift;
+                    break;
+                }
             }
-            rows[std::max(1, n.staff)] = std::max(rows[std::max(1, n.staff)],
-                                                  sl.row + 1);
-            ranges[sl.row].push_back(std::make_pair(sl.lx, sl.lx + sl.w));
+            rows[st] = std::max(rows[st], sl.row + 1);
+            ranges[st * 100 + sl.row].push_back(
+                std::make_pair(sl.lx, sl.lx + sl.w));
         }
     }
     return rows;

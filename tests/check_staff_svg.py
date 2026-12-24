@@ -259,7 +259,7 @@ def notehead_position_errors(xml_root, svg_root):
     treble 位置，本判据逐颗比对 cy 即可抓出（#114）。
     """
     parts = xml_root.findall("part")
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     state = _clef_state_by_part(xml_root)
@@ -268,7 +268,7 @@ def notehead_position_errors(xml_root, svg_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -286,7 +286,7 @@ def notehead_position_errors(xml_root, svg_root):
                     staff = int(stel.text) if stel is not None and stel.text else 1
                     dia = octave * 7 + _STEP_INDEX.get(step, 0)
                     bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     expected.append(sy + 40 - (dia - bottom) * (_LINE_STEP // 2))
 
     heads = [float(e.get("cy")) for e in svg_root.iter()
@@ -318,14 +318,14 @@ def rest_position_errors(xml_root, svg_root):
     parts = xml_root.findall("part")
     if not parts:
         return []
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
 
     expected = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             measures = part.findall("measure")
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
@@ -336,7 +336,7 @@ def rest_position_errors(xml_root, svg_root):
                         continue
                     stel = note.find("staff")
                     staff = int(stel.text) if stel is not None and stel.text else 1
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     ty = note.findtext("type", "quarter")
                     expected.append((sy + _REST_TOP_OFFSET.get(ty, 6), ty))
 
@@ -372,7 +372,7 @@ def dot_position_errors(xml_root, svg_root):
     parts = xml_root.findall("part")
     if not parts:
         return []
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     state = _clef_state_by_part(xml_root)
@@ -380,7 +380,7 @@ def dot_position_errors(xml_root, svg_root):
     expected = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             measures = part.findall("measure")
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
@@ -392,7 +392,7 @@ def dot_position_errors(xml_root, svg_root):
                         continue
                     stel = note.find("staff")
                     staff = int(stel.text) if stel is not None and stel.text else 1
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     if note.find("rest") is not None:
                         expected.append((14, sy + 15))
                         continue
@@ -817,7 +817,7 @@ def _expected_slurs(xml_root):
     parts = xml_root.findall("part")
     if not parts:
         return []
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     state = _clef_state_by_part(xml_root)
@@ -826,11 +826,11 @@ def _expected_slurs(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             sl = open_sl[pi]
             for st in sl.values():
                 st["lx"] = _LEFT + _LABEL + 96 - _SLUR_EDGE
-                st["ly"] = (y_top + (st["staff"] - 1) * _STAFF_GAP + st["rel"])
+                st["ly"] = (y_top + (st["staff"] - 1) * gap[sys][pi] + st["rel"])
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -858,7 +858,7 @@ def _expected_slurs(xml_root):
                     staff = int(stel.text) if stel is not None and stel.text else 1
                     if staff < 1:
                         staff = 1
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     if note.find("rest") is not None:
                         ty = note.findtext("type", "quarter") or "quarter"
                         ny = sy + {"whole": 18, "half": 16}.get(ty, 20)
@@ -895,7 +895,7 @@ def _expected_slurs(xml_root):
                     st = sl[key]
                     out.append(("out", st["lx"], st["ly"], edge_x, st["ly"], st["side"]))
                     st["lx"] = edge_x
-                    st["rel"] = st["ly"] - (y_top + (st["staff"] - 1) * _STAFF_GAP)
+                    st["rel"] = st["ly"] - (y_top + (st["staff"] - 1) * gap[sys][pi])
     return out
 
 
@@ -1013,7 +1013,7 @@ def _expected_ties(xml_root):
     parts = xml_root.findall("part")
     if not parts:
         return []
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     state = _clef_state_by_part(xml_root)
@@ -1022,11 +1022,11 @@ def _expected_ties(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             tt = open_t[pi]
             for st in tt.values():
                 st["lx"] = _LEFT + _LABEL + 96 - _TIE_EDGE
-                st["ly"] = (y_top + (st["staff"] - 1) * _STAFF_GAP + st["rel"])
+                st["ly"] = (y_top + (st["staff"] - 1) * gap[sys][pi] + st["rel"])
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -1054,7 +1054,7 @@ def _expected_ties(xml_root):
                     staff = int(stel.text) if stel is not None and stel.text else 1
                     if staff < 1:
                         staff = 1
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     if note.find("rest") is not None:
                         ty = note.findtext("type", "quarter") or "quarter"
                         ny = sy + {"whole": 18, "half": 16}.get(ty, 20)
@@ -1091,7 +1091,7 @@ def _expected_ties(xml_root):
                     st = tt[key]
                     out.append(("out", st["lx"], st["ly"], edge_x, st["ly"], st["side"]))
                     st["lx"] = edge_x
-                    st["rel"] = st["ly"] - (y_top + (st["staff"] - 1) * _STAFF_GAP)
+                    st["rel"] = st["ly"] - (y_top + (st["staff"] - 1) * gap[sys][pi])
     return out
 
 
@@ -1163,7 +1163,7 @@ def _beam_analysis(xml_root):
     parts = xml_root.findall("part")
     if not parts:
         return [], {}
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     state = _clef_state_by_part(xml_root)
@@ -1171,7 +1171,7 @@ def _beam_analysis(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -1203,7 +1203,7 @@ def _beam_analysis(xml_root):
                         staff = 1
                     if staff < 1:
                         staff = 1
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     rest = note.find("rest") is not None
                     if rest:
                         ty = note.findtext("type", "quarter") or "quarter"
@@ -1273,18 +1273,18 @@ def _beam_analysis(xml_root):
                             return tips[0]
                         return tips[0] + _tdiv((tips[-1] - tips[0]) * (x - x_first), span)
 
-                    shift = 0
+                    beam_shift = 0
                     for t in range(len(grp)):
                         x = stem_x(t)
                         if down:
                             need = (notes[grp[t]]["y"] + _BEAM_STEM) - raw(x)
                         else:
                             need = raw(x) - (notes[grp[t]]["y"] - _BEAM_STEM)
-                        if need > shift:
-                            shift = need
+                        if need > beam_shift:
+                            beam_shift = need
 
                     def base(x):
-                        return raw(x) + (shift if down else -shift)
+                        return raw(x) + (beam_shift if down else -beam_shift)
 
                     def y_level(L, x):
                         return base(x) + (-(L - 1) * _BEAM_STEP if down
@@ -1314,12 +1314,12 @@ def _beam_analysis(xml_root):
                                 t = u + 1
                             elif st in ("forward hook", "backward hook"):
                                 fwd = st == "forward hook"
-                                gap = _BEAM_HOOK
+                                hook_gap = _BEAM_HOOK
                                 if fwd and t + 1 < len(grp):
-                                    gap = abs(stem_x(t + 1) - stem_x(t))
+                                    hook_gap = abs(stem_x(t + 1) - stem_x(t))
                                 elif (not fwd) and t > 0:
-                                    gap = abs(stem_x(t) - stem_x(t - 1))
-                                ln = gap // 2
+                                    hook_gap = abs(stem_x(t) - stem_x(t - 1))
+                                ln = hook_gap // 2
                                 if ln < _BEAM_HOOK_MIN:
                                     ln = _BEAM_HOOK_MIN
                                 if ln > _BEAM_HOOK:
@@ -1402,7 +1402,7 @@ def stem_direction_errors(xml_root, svg_root):
         elif cls == "stem" and pending is not None:
             pairs.append((pending, float(el.get("y1")), float(el.get("y2"))))
             pending = None
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     sy_list, note_list = [], []
@@ -1411,7 +1411,7 @@ def stem_direction_errors(xml_root, svg_root):
             measures = part.findall("measure")
             for mi in range(sys * BARS_PER_SYSTEM,
                             min((sys + 1) * BARS_PER_SYSTEM, len(measures))):
-                y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+                y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
                 for note in measures[mi].findall("note"):
                     if note.find("rest") is not None:
                         continue
@@ -1550,11 +1550,11 @@ def expected_key_sigs(xml_root):
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     effs = [_effective_measure_state(p) for p in parts]
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     out = []
     for sys in range(systems):
         for pi, eff in enumerate(effs):
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             at_line_start = True
             last = None
             for col in range(BARS_PER_SYSTEM):
@@ -1569,7 +1569,7 @@ def expected_key_sigs(xml_root):
                     x0 = _LEFT + _LABEL + col * _MEAS_W
                     for staff in range(1, st + 1):
                         clef = c1 if staff == 1 else c2
-                        sy = y_top + (staff - 1) * _STAFF_GAP
+                        sy = y_top + (staff - 1) * gap[sys][pi]
                         offs = _KEY_OFFSETS[(clef if clef in ("G", "F") else "G",
                                              1 if fi > 0 else -1)]
                         for i in range(min(abs(fi), 7)):
@@ -1617,11 +1617,11 @@ def expected_timesigs(xml_root):
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     effs = [_effective_measure_state(p) for p in parts]
     shift = _sys_extra(xml_root)
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     out = []
     for sys in range(systems):
         for pi, eff in enumerate(effs):
-            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             at_line_start = True
             last = None
             for col in range(BARS_PER_SYSTEM):
@@ -1636,7 +1636,7 @@ def expected_timesigs(xml_root):
                 if header:
                     tsx = x0 + _KEY_X + abs(fi) * _KEY_STEP + _TS_GAP
                     for staff in range(1, st + 1):
-                        sy = y_top + (staff - 1) * _STAFF_GAP
+                        sy = y_top + (staff - 1) * gap[sys][pi]
                         out.append((tsx, sy + 20, str(be)))
                         out.append((tsx, sy + 38, str(bt)))
                 at_line_start = False
@@ -1683,7 +1683,7 @@ def ledger_position_errors(xml_root, svg_root):
     parts = xml_root.findall("part")
     if not parts:
         return []
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     max_bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (max_bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     state = _clef_state_by_part(xml_root)
@@ -1691,7 +1691,7 @@ def ledger_position_errors(xml_root, svg_root):
     expected = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
-            y_top = _STAFF_TOP + sys * block_h + _sys_extra(xml_root)[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             measures = part.findall("measure")
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
@@ -1710,7 +1710,7 @@ def ledger_position_errors(xml_root, svg_root):
                     staff = int(stel.text) if stel is not None and stel.text else 1
                     dia = octave * 7 + _STEP_INDEX.get(step, 0)
                     bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     cy = sy + 40 - (dia - bottom) * (_LINE_STEP // 2)
                     ys = []
                     ly = sy - _LINE_STEP
@@ -1980,12 +1980,12 @@ def _expected_annotations(xml_root):
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     shift = _sys_extra(xml_root)
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     out = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -2189,6 +2189,28 @@ def annotation_position_errors(xml_root, svg_root):
             if b[0] < a[0] + a[1] + _ANN_GAP:
                 errs.append(("同行注记重叠", (a[2], a[0], a[1]), (b[2], b[0])))
     return errs
+
+
+_GLYPH_LAYOUT_CACHE = {}
+
+
+def _glyph_layout(xml_root):
+    """判据端统一的谱面块布局（v1.323.0，#135 连带修正）：渲染端 v1.320.0 起
+    会按歌词的实际墨迹撑开 staffGapSys / partHSys（大谱表第二谱表下移、块变高），
+    判据此前仍按固定 _PART_H / _STAFF_GAP 推算 y，只在歌词把谱表间距顶开的
+    新素材（grand_lyric.mid：staff1 歌词把 gap 从 64 撑到 71）上才对不上。
+    复用 _lyric_layout 的预排结果，返回 (block_h, part_h, gap, block_start, shift)。
+    默认情况下与旧常量逐位相同（不对既有素材产生任何字节影响）。
+    """
+    key = id(xml_root)
+    hit = _GLYPH_LAYOUT_CACHE.get(key)
+    if hit is not None and hit[0] is xml_root:
+        return hit[1]
+    drop, gap, part_h, block_h, block_start = _lyric_layout(xml_root)
+    shift = _sys_extra(xml_root)
+    val = (block_h, part_h, gap, block_start, shift)
+    _GLYPH_LAYOUT_CACHE[key] = (xml_root, val)
+    return val
 
 
 def _lyric_layout(xml_root):
@@ -2421,8 +2443,10 @@ def _expected_lyrics(xml_root):
                         placed = None
                         for ovf in range(33):
                             r = row0 + ovf
+                            # 避让容器按 (staff, row) 键（#135，v1.323.0）：
+                            # 大谱表两行歌词 y 不同，不共用一个 row 容器。
                             got = _place_lyric(shown, ext, lx0, right,
-                                               max_left, ranges.get(r, []))
+                                               max_left, ranges.get((staff, r), []))
                             if got is not None:
                                 placed = (r, got[0], got[1])
                                 break
@@ -2430,10 +2454,10 @@ def _expected_lyrics(xml_root):
                             placed = (row0, lx0, "")
                         row, lx, shown = placed
                         y = sy + _LYRIC_BASE + drop[(sys, pi, staff)] + row * _LYRIC_ROW_STEP
-                        ranges.setdefault(row, []).append(
+                        ranges.setdefault((staff, row), []).append(
                             (lx, lx + _display_width(shown)))
                         out.append(dict(
-                            x=lx, y=y, verse=num, row=row,
+                            x=lx, y=y, verse=num, row=row, staff=staff,
                             text=shown, group=(sys, pi, mi), left=lx, raw=shown))
     return out
 
@@ -2482,9 +2506,15 @@ def lyric_position_errors(xml_root, svg_root):
         if x + w > x0 + _MEAS_W - 2:
             errs.append(("歌词越过小节右边界", el.text or "",
                          x + w - (x0 + _MEAS_W - 2)))
-        by_row.setdefault((e["group"], el.get("data-row")), []).append((x, w, el.text or ""))
+        # 分组带 staff（#135）：大谱表两行歌词 y 不同，不是「同行」。
+        by_row.setdefault((e["group"], e.get("staff", 1), el.get("data-row")),
+                          []).append((x, w, el.text or ""))
     for items in by_row.values():
-        for a, b in zip(items, items[1:]):
+        # 按 x 排序再比相邻：同一视觉行里可能有多声部，文档顺序不保证 x 递增
+        # （#135：第二声部的词从左边重新开始，直接按文档顺序比会把「不相叠」
+        # 的邻居也报成叠字）。
+        for a, b in zip(sorted(items, key=lambda t: t[0]),
+                        sorted(items, key=lambda t: t[0])[1:]):
             if b[0] < a[0] + a[1]:
                 errs.append(("同行歌词叠字", (a[2], a[0], a[1]), (b[2], b[0])))
     errs.extend(lyric_collision_errors(svg_root))
@@ -2576,14 +2606,14 @@ def _expected_accidentals(xml_root):
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     shift = _sys_extra(xml_root)
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     effs = [_effective_measure_state(p) for p in parts]
     out = []
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
             eff = effs[pi]
-            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -2622,7 +2652,7 @@ def _expected_accidentals(xml_root):
                     bass = clef1 == "F" or (staves > 1 and staff == 2)
                     bottom_dia = 2 * 7 + 4 if bass else 4 * 7 + 2
                     dia = octave * 7 + _STEP_INDEX.get(step, 0)
-                    sy = y_top + (staff - 1) * _STAFF_GAP
+                    sy = y_top + (staff - 1) * gap[sys][pi]
                     ny = sy + 40 - (dia - bottom_dia) * (_LINE_STEP // 2)
                     key = (staff, octave, step)
                     implied = _key_alter(fifths, step)
@@ -2769,12 +2799,12 @@ def _expected_framework(xml_root):
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     shift = _sys_extra(xml_root)
-    block_h = len(parts) * _PART_H + _SYS_GAP
+    block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     out = {"partname": [], "measureno": [], "barline": []}
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            y_top = _STAFF_TOP + sys * block_h + shift[sys] + pi * _PART_H + 20
+            y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
             out["partname"].append(dict(
                 x=_LEFT, y=y_top + 6,
                 text=_fit_part_name(names.get(part.get("id", ""), "")),
@@ -2788,7 +2818,7 @@ def _expected_framework(xml_root):
                     x=x0 + 4, y=y_top - 8, text=measures[mi].get("number", ""),
                     group=(sys, pi, mi)))
                 staves = states[pi][mi][0]
-                bottom = y_top + (staves - 1) * _STAFF_GAP + 40
+                bottom = y_top + (staves - 1) * gap[sys][pi] + 40
                 final = (mi + 1 == len(measures))
                 out["barline"].append(dict(
                     x=x0 + _MEAS_W, y1=y_top, y2=bottom,
@@ -4398,6 +4428,55 @@ def self_test():
         for e in three_exp])) == [],
           "三行溢出换行逐条对账通过")
 
+    # ---- v1.323.0：同行避让的两处修正（#135）----
+    # 甲：同一谱表同视觉行已占多段区间时，不重叠要「继续查更早的区间」，
+    #     不能 break（旧版只看最后一段，第二声部的词叠在第一声部词上）。
+    check(_place_lyric("甲", False, 240, 358, 156,
+                       [(315, 326), (240, 251), (265, 276)])[0] == 252,
+          "同行多段已占区间：与更早区间重叠要避让到 252（旧版 early-break 留在 240）")
+    check(_place_lyric("甲", False, 240, 358, 156, [(315, 326)])[0] == 240,
+          "只有更远处一段时不重叠就不动（保持原 x）")
+    # 乙：大谱表两行歌词各自 row 0、各自避让（ranges 键带 staff），不互相顶到 252。
+    def _two_staff_xml():
+        return ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1">'
+            '<attributes><divisions>480</divisions><staves>2</staves>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+            '<note><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration>'
+            '<voice>1</voice><type>quarter</type><staff>1</staff>'
+            '<lyric number="1"><text>春</text></lyric></note>'
+            '<note><pitch><step>D</step><octave>5</octave></pitch><duration>480</duration>'
+            '<voice>1</voice><type>quarter</type><staff>1</staff>'
+            '<lyric number="1"><text>夏</text></lyric></note>'
+            '<note><pitch><step>E</step><octave>5</octave></pitch><duration>480</duration>'
+            '<voice>1</voice><type>quarter</type><staff>1</staff>'
+            '<lyric number="1"><text>秋</text></lyric></note>'
+            '<note><pitch><step>F</step><octave>5</octave></pitch><duration>480</duration>'
+            '<voice>1</voice><type>quarter</type><staff>1</staff>'
+            '<lyric number="1"><text>冬</text></lyric></note>'
+            '<backup><duration>1920</duration></backup>'
+            '<note><pitch><step>C</step><octave>2</octave></pitch><duration>480</duration>'
+            '<voice>2</voice><type>quarter</type><staff>2</staff>'
+            '<lyric number="1"><text>甲</text></lyric></note>'
+            '<note><pitch><step>D</step><octave>2</octave></pitch><duration>480</duration>'
+            '<voice>2</voice><type>quarter</type><staff>2</staff>'
+            '<lyric number="1"><text>乙</text></lyric></note>'
+            '<note><pitch><step>E</step><octave>2</octave></pitch><duration>480</duration>'
+            '<voice>2</voice><type>quarter</type><staff>2</staff>'
+            '<lyric number="1"><text>丙</text></lyric></note>'
+            '<note><pitch><step>G</step><octave>2</octave></pitch><duration>480</duration>'
+            '<voice>2</voice><type>quarter</type><staff>2</staff>'
+            '<lyric number="1"><text>丁</text></lyric></note>'
+            '</measure></part></score-partwise>')
+    ts_xml = _two_staff_xml()
+    ts_exp = _expected_lyrics(ts_xml)
+    check(len(ts_exp) == 8
+          and [e["staff"] for e in ts_exp] == [1, 1, 1, 1, 2, 2, 2, 2]
+          and [e["row"] for e in ts_exp] == [0, 0, 0, 0, 0, 0, 0, 0],
+          "大谱表两行歌词各自 row 0：期望按 (staff,row) 分开、不共用容器")
+    check(all(e["x"] == x for e, x in zip(ts_exp, (240, 265, 290, 315, 240, 265, 290, 315))),
+          "大谱表两行歌词各自从 240 起排（不被另一行的占位挤到 252）")
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 

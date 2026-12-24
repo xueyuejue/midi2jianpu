@@ -90,7 +90,11 @@ import os
 # 为跳过；它已进入 v1.213.0 基线，v1.214.0 起撤出本表，照常参与零回归比对。
 # v1.214.0 只收紧 --pickup 的入参上界、给 formatBeatCount 加了溢出护栏、
 # 新增跨端音高守卫（纯测试侧），三端默认输出一个字节都没动，本表保持为空。
-NEW_FIXTURES = set()
+# v1.323.0 新增 grand_lyric.mid（大谱表两行歌词，staff 1 / staff 2 各一条 <lyric>）：
+# 旧版把两行歌词的占位区间混在一个视觉行里（ranges 只按 row 分组），低音谱行的
+# 歌词被高音谱行挤到 259 一格，与修复后「两行各自从 240 起排」必然逐字节不同，
+# 旧基线里又没有这份素材，登记为跳过；它进入 v1.323.0 基线后，下一轮起撤出本表。
+NEW_FIXTURES = {"grand_lyric.mid"}
 
 # v1.194.0 新增 onset_grace.mid（同 tick 的极短音 + 4 拍长音）：旧版把它当成
 # 倚音后「整组同 tick 音一起跳过」，第 1 小节只剩整小节休止、MusicXML 一个音
@@ -128,7 +132,9 @@ BEND_HELD_CHANGED = set()   # v1.234.0 临时表已清空（基线已含修复�
 # partname 截断口径与之一致。130 份既有素材里只有 hostile_name.mid 的轨名
 # 含裸换行，它的三端产物本轮**有意**变化（换行折单空格、ESC 丢弃）；下一轮
 # 基线 _baseline_v13220.exe 已含新产物后，清空本表恢复逐字节比对。
-NAME_CHANGED = {"hostile_name.mid"}
+# v1.323.0 起本表清空：上轮（v1.322.0）的 hostile_name.mid 已在基线
+# _baseline_v13220.exe 里含 #134 折叠后的新产物，照常参与逐字节零回归。
+NAME_CHANGED = set()
 
 
 def name_changed(path):

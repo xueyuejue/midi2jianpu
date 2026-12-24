@@ -130,16 +130,39 @@ def xml_parts(xml):
         bars = []
         t = 0
         for mb in re.findall(r'<measure number="[^"]*"[^>]*>(.*?)</measure>', pm, re.S):
+            # 小节时长按「声部游标」逐事件推进（v1.323.0，#135 连带修正）：
+            # 大谱表（<staves>2）的 MusicXML 是 voice1 写满后用 <backup> 回到
+            # 小节头再写 voice2——旧版只把 <note> 的 duration 全加在一起，
+            # 两个声部各 4 拍被算成 8 拍，后一小节的「起点」就翻倍（grand_lyric
+            # 第 2 小节起点 3840 != 实际的 1920），列连续性误报。这里按
+            # <backup>/<forward> 移动游标，小节总长取该小节游标达到的最大值。
+            pos = 0
             tot = 0
             tiny = False
-            for nb in re.findall(r"<note>(.*?)</note>", mb, re.S):
-                if "<chord/>" in nb:
-                    continue
-                du = re.search(r"<duration>(\d+)</duration>", nb)
-                d = int(du.group(1)) if du else 0
-                if "<rest" in nb and 0 < d < gate:
-                    tiny = True
-                tot += d
+            for mv in re.finditer(
+                    r"<note\b.*?</note>|<backup>.*?</backup>|<forward>.*?</forward>",
+                    mb, re.S):
+                tok = mv.group(0)
+                if tok.startswith("<backup>"):
+                    du = re.search(r"<duration>(\d+)</duration>", tok)
+                    if du:
+                        pos -= int(du.group(1))
+                elif tok.startswith("<forward>"):
+                    du = re.search(r"<duration>(\d+)</duration>", tok)
+                    if du:
+                        pos += int(du.group(1))
+                    if pos > tot:
+                        tot = pos
+                else:
+                    if "<chord/>" in tok or "<grace" in tok:
+                        continue
+                    du = re.search(r"<duration>(\d+)</duration>", tok)
+                    d = int(du.group(1)) if du else 0
+                    if "<rest" in tok and 0 < d < gate:
+                        tiny = True
+                    pos += d
+                    if pos > tot:
+                        tot = pos
             bars.append((t, div, tiny))
             t += tot
         out.append(bars)
@@ -332,6 +355,36 @@ def self_test():
     bar_errors(columns(unknown), 0, 480, 240, st2)
     ck(st2["unclassified"] == 1 and st2["checked"] == 0,
        "认不出的列只进 unclassified，不算核过（%r）" % (st2,))
+
+    # 9b. 大谱表双声部（<backup>）：两小节各 4 拍，小节起点应累计 4 拍/小节，
+    #     旧版把 voice1 与 voice2 的 duration 加在一起，第 2 小节起点翻倍（#135）。
+    two_voice = (
+        '<score-partwise><part id="P1"><measure number="1"><attributes>'
+        '<divisions>480</divisions></attributes>'
+        '<note><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff></note>'
+        '<note><pitch><step>D</step><octave>5</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff></note>'
+        '<note><pitch><step>E</step><octave>5</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff></note>'
+        '<note><pitch><step>F</step><octave>5</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff></note>'
+        '<backup><duration>1920</duration></backup>'
+        '<note><pitch><step>C</step><octave>2</octave></pitch><duration>480</duration>'
+        '<voice>2</voice><type>quarter</type><staff>2</staff></note>'
+        '<note><pitch><step>G</step><octave>2</octave></pitch><duration>480</duration>'
+        '<voice>2</voice><type>quarter</type><staff>2</staff></note>'
+        '<note><pitch><step>C</step><octave>2</octave></pitch><duration>480</duration>'
+        '<voice>2</voice><type>quarter</type><staff>2</staff></note>'
+        '<note><pitch><step>G</step><octave>2</octave></pitch><duration>480</duration>'
+        '<voice>2</voice><type>quarter</type><staff>2</staff></note>'
+        '</measure><measure number="2"><note><pitch><step>G</step><octave>5</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>'
+        '</measure></part></score-partwise>')
+    xp_tv = xml_parts(two_voice)
+    ck(len(xp_tv) == 1 and len(xp_tv[0]) == 2 and xp_tv[0][0][0] == 0
+       and xp_tv[0][1][0] == 1920,
+       "大谱表双声部 <backup>：第 2 小节起点 1920（不是 3840）")
 
     # 10. 零样本必须报「没核」，齐全时不报（#24 / #30）
     empty = dict(fixtures=0, measured=0, anchored=0, unclassified=0)
