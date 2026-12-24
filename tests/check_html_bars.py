@@ -386,6 +386,33 @@ def self_test():
        and xp_tv[0][1][0] == 1920,
        "大谱表双声部 <backup>：第 2 小节起点 1920（不是 3840）")
 
+    # 9c. <forward> 分支同样推进声部游标并计入小节总长：旧版只累加 <note>
+    #     的 duration，<forward> 跳过的一段空拍被整节吞掉，后一小节起点前移。
+    def _bar(m1):
+        return ('<score-partwise><part id="P1"><measure number="1"><attributes>'
+                '<divisions>480</divisions></attributes>' + m1 +
+                '</measure><measure number="2"><note><pitch><step>G</step>'
+                '<octave>5</octave></pitch><duration>480</duration>'
+                '<voice>1</voice><type>quarter</type></note>'
+                '</measure></part></score-partwise>')
+
+    fwd_only = _bar('<forward><duration>1920</duration></forward>')
+    xp_fwd = xml_parts(fwd_only)
+    ck(len(xp_fwd) == 1 and len(xp_fwd[0]) == 2
+       and xp_fwd[0][0][0] == 0 and xp_fwd[0][1][0] == 1920,
+       "<forward> 独占小节：第 2 小节起点 1920（不是 0）")
+    fwd_back = _bar(
+        '<note><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type></note>'
+        '<forward><duration>1440</duration></forward>'
+        '<backup><duration>1920</duration></backup>'
+        '<note><pitch><step>C</step><octave>2</octave></pitch><duration>1920</duration>'
+        '<voice>2</voice><type>whole</type><staff>2</staff></note>')
+    xp_fb = xml_parts(fwd_back)
+    ck(len(xp_fb) == 1 and len(xp_fb[0]) == 2
+       and xp_fb[0][0][0] == 0 and xp_fb[0][1][0] == 1920,
+       "<forward> + <backup> 混合：第 2 小节起点 1920（不是 3840）")
+
     # 10. 零样本必须报「没核」，齐全时不报（#24 / #30）
     empty = dict(fixtures=0, measured=0, anchored=0, unclassified=0)
     ck(any("没有素材" in x for x in coverage_errors(empty)),

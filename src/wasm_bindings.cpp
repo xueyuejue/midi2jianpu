@@ -149,7 +149,7 @@ static void applyQuantize(m2j::MidiData& data) {
 }
 
 // 文本 / HTML / MusicXML / 歌词体检四条路径共用的开关流水线，顺序与 CLI
-// 完全一致（loadMidi → transposeData → 渲染开关 → quantizeTiming）。
+// 完全一致（loadMidi → transposeData → quantizeTiming → 渲染开关）。
 //
 // 抽出来的理由就是曾经分叉过两次：v1.176.0 试听漏了量化（听到的是另一套
 // 节奏），v1.187.0 歌词体检漏了量化——量化网格是 div/24，两个差 6 tick 的

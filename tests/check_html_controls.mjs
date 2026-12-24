@@ -31,9 +31,12 @@
  *   3. HTML meta 的「手动指定 X」措辞（CLI 印用户原参数 `--key C#` / `--key am`，
  *      网页印规范化后的调名 `Db` / `A小调`；谱面本身由 (音级, 大小调, 升降号侧)
  *      决定，实测 `<fifths>` 两边相同——这是措辞，不是谱面分叉）。
- * 轨名另有一处「未核」：名字里含 `\` `"` 或 C0/DEL 字节时，CLI 走
- * `escapeForTerminal`（终端必须可见化），网页走 `textContent`（DOM 原样显示，
- * JSON 里 C0/DEL 已被丢掉）——这是两种呈现形态，不是名字分歧，登记后单列。
+ * 轨名的终端转义形态（v1.325.0 起核过）：名字里含 `\` `"` 或 C0/DEL 字节时，
+ * CLI 走 `escapeForTerminal(name, 40)`（终端必须可见化），网页 `track_list`
+ * 给 JSON 原串（`jsonEscape` 把 C0/DEL 折成 \u00XX，JSON.parse 后还原，
+ * DOM 用 textContent 原样显示）。两者是同一份名字的两种呈现形态，因此判据
+ * 用 `expectedTerminalName()` 独立镜像 escapeForTerminal 逐条核对，不再以
+ * 「按成因未核」放过——含转义字符的轨名也能被真实查出错字/漏转义。
  *
  * 用法：node tests/check_html_controls.mjs [--self-test] [--exe <path>] [--page <path>]
  * 退出码非 0 即失败，可直接用于 CI。
@@ -66,9 +69,6 @@ const DEFAULT_PIECES = 4;       // B 组端到端取样份数
 const PRODUCTS = ['文本谱', 'HTML', 'MusicXML'];
 const PREAMBLE = /^共提取 (\d+) 个音符 \(division=(\d+), 拍号=(.+)\) \((.+)\)$/;
 const META_RE = /手动指定 [^\s｜<>()]{1,16}/g;
-
-/** 轨名需要终端转义才可比对的素材：名字里含 \ " 或 C0/DEL 字节（成因见文件头）。 */
-const NAME_ESCAPE_SHAPE = ['hostile_name.mid', 'html_meta_inject.mid'];
 
 // ==================== 纯函数区（--self-test 只跑这一区，不需要产物） ====================
 
@@ -380,6 +380,31 @@ export function nameNeedsEscape(name) {
   return false;
 }
 
+/**
+ * 网页 track_list 的原串 -> CLI --list-tracks 的终端显示形态（v1.325.0）。
+ * 独立镜像 src/notation.cpp 的 truncateUtf8Chars(maxChars) + escapeForTerminal：
+ * 先按码点截断（留 …），再转义 \ " \n \r \t 与其余 C0/DEL（\xNN）。
+ * 这样含转义字符的轨名不必「按成因未核」，可直接逐条对账。
+ */
+export function expectedTerminalName(webName, maxChars = 40) {
+  const cps = Array.from(webName);
+  const cut = maxChars > 0 && cps.length > maxChars;
+  const src = cut ? cps.slice(0, maxChars).join('') : webName;
+  let out = '';
+  for (const ch of src) {
+    const cp = ch.codePointAt(0);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '"') out += '\\"';
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\r') out += '\\r';
+    else if (ch === '\t') out += '\\t';
+    else if (cp < 0x20 || cp === 0x7f)
+      out += '\\x' + cp.toString(16).padStart(2, '0');
+    else out += ch;
+  }
+  return cut ? out + '…' : out;
+}
+
 // ==================== 运行区 ====================
 
 function defaultExe() {
@@ -594,9 +619,8 @@ async function fullAudit() {
   let renders = 0;
   let renderBad = 0;
   let renderRefused = 0;
-  let nameUnverified = 0;
   let nameTruncated = 0;
-  const escapeShaped = [];
+  let escapeVerified = 0;
   const dBad = [];
   for (const f of allPieces) {
     const abs = path.join(FIX, f);
@@ -623,13 +647,11 @@ async function fullAudit() {
       if (!c) { diffs.push(`轨 #${t.i} 网页列了 CLI 没列`); continue; }
       if (c.notes !== (t.notes || 0)) diffs.push(`#${t.i} 旋律音数 CLI=${c.notes} 网页=${t.notes || 0}`);
       const name = t.name || '';
-      if (nameNeedsEscape(name)) {
-        escapeShaped.push({ f, i: t.i });
-      } else {
-        const nm = compareTrackName(c.name, name);
-        if (nm.why) diffs.push(`#${t.i} ${nm.why}`);
-        else if (nm.truncated) nameTruncated++;
-      }
+      const wantName = expectedTerminalName(name, 40);
+      if (c.name !== wantName)
+        diffs.push(`#${t.i} 轨名不符（CLI=${JSON.stringify(c.name)} 期望=${JSON.stringify(wantName)} 网页=${JSON.stringify(name)}）`);
+      else if (Array.from(name).length > 40) nameTruncated++;
+      if (nameNeedsEscape(name)) escapeVerified++;
     }
     for (const c of cliTracks) if (!tracks.find((x) => x.i === c.i)) diffs.push(`轨 #${c.i} CLI 列了 网页没列`);
     if (diffs.length) { listBad++; if (dBad.length < 12) dBad.push({ f, diffs }); }
@@ -662,14 +684,6 @@ async function fullAudit() {
   if (listPieces < MIN_TRACK_PIECES) fail(`轨道列表核过 ${listPieces} 份（下限 ${MIN_TRACK_PIECES}）`);
   if (renders < MIN_TRACK_RENDERS) fail(`逐轨出谱只比过 ${renders} 组（下限 ${MIN_TRACK_RENDERS}）`);
   if (listBad + renderBad > 0) fail(`轨道列表 / 逐轨出谱有 ${listBad + renderBad} 处不同：见上方点名`);
-
-  // 转义形态的名字：必须正好是登记的那两份，多了说明有新形状没登记
-  const shapedFiles = [...new Set(escapeShaped.map((x) => x.f))].sort();
-  const want = NAME_ESCAPE_SHAPE.slice().sort();
-  if (shapedFiles.join('|') !== want.join('|'))
-    fail(`转义形态轨名的素材是 [${shapedFiles.join(', ')}]，登记的是 [${want.join(', ')}]：` +
-         '新增了含 \\ " 或控制字节的轨名，请核对后再登记（否则这些名字被静默漏核）');
-  nameUnverified = escapeShaped.length;
 
   // ---- v1.324.0（#137）弱起与量化的先后顺序：显式点名，不靠取样撞上 ----
   // 网页曾经在 quantizeTiming 之前设 pickupTicks，而 CLI 在量化之后设；
@@ -710,7 +724,7 @@ async function fullAudit() {
     console.log(`网页控件层与 CLI 等价：${groups.length} 组控件取值 × ${pieces.length} 份素材 = ${compared} 组三产物逐字节相同` +
                 `（默认态另比 ${defCompared} 份）；轨道列表 ${listPieces} 份 / 逐轨出谱 ${renders} 组也逐字节相同，` +
                 `两端一致拒绝 ${renderRefused} 例，超长轨名按 40 码位截断比对 ${nameTruncated} 处，` +
-                `转义形态轨名 ${nameUnverified} 处按成因未核（已登记）`);
+                `转义形态轨名 ${escapeVerified} 处按 escapeForTerminal 口径逐条核过`);
   }
   rmSync(tmp, { recursive: true, force: true });
   return errs === 0 ? 0 : 1;
@@ -861,6 +875,16 @@ function selfTest() {
      'compareTrackName: 超长名字少了省略号要报（说明截断形态变了）');
   ck(compareTrackName('Vocal', 'Vocal').ok === true && compareTrackName('Vocal', 'Vox').why !== undefined,
      'compareTrackName: 普通名字逐字比');
+  ck(expectedTerminalName('Vocal') === 'Vocal',
+     'expectedTerminalName: 普通名字原样');
+  ck(expectedTerminalName('say "Q" \\ C:\\dir') === 'say \\"Q\\" \\\\ C:\\\\dir',
+     'expectedTerminalName: 引号与反斜杠按 escapeForTerminal 可见化');
+  ck(expectedTerminalName('A\u001b[31m\nB\t\u007f') === 'A\\x1b[31m\\nB\\t\\x7f',
+     'expectedTerminalName: C0 / DEL / 换行 / TAB 全转义为可见写法');
+  ck(expectedTerminalName('长'.repeat(45)) === '长'.repeat(40) + '…',
+     'expectedTerminalName: 先按 40 码位截断再转义并补省略号');
+  ck(expectedTerminalName('"' + '长'.repeat(45)) === '\\"' + '长'.repeat(39) + '…',
+     'expectedTerminalName: 截断点落在转义字符之后不错位');
 
   if (fails === 0) console.log(`自测通过：${passes} 项`);
   else console.log(`自测失败：${fails} 项`);
