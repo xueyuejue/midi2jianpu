@@ -5,6 +5,7 @@
 // 音名和节奏。这里只认 renderMusicXml() 已经写好的 MusicXML，SVG 走浏览器
 // 原生渲染，CLI / WASM / 网页三端天然共用同一份结果。
 #include "midi2jianpu/staff_svg.hpp"
+#include "midi2jianpu/notation.hpp"   // displayName（v1.322.0，#134）
 
 #include <algorithm>
 #include <cctype>
@@ -1266,11 +1267,11 @@ std::string fitTextToWidth(const std::string& s, int maxWidth) {
     return out;
 }
 
-// 谱名显示文本（v1.315.0）：控制字符（换行/制表/ESC）在 SVG <text> 中会拆行，
-// 一律折成空格；宽度超过 PART_NAME_MAX 时按 utf8Width 口径逐字截断（保留省略号），
-// 避免长名压到第一小节的谱号/调号与小节号。
+// 谱名显示文本（v1.315.0；v1.322.0 #134 改为与文本谱 / HTML / MusicXML 同一
+// 口径）：先走 notation::displayName()（丢控制字符、空白压成单空格去首尾），
+// 宽度超过 PART_NAME_MAX 时再按 utf8Width 逐字截断补省略号，避免压到第一小节。
 std::string fitPartName(const std::string& s) {
-    return fitTextToWidth(foldControlChars(s), PART_NAME_MAX);
+    return fitTextToWidth(displayName(s), PART_NAME_MAX);
 }
 
 struct AnnPlace {

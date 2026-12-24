@@ -123,6 +123,19 @@ def artic_changed(path):
 BEND_HELD_CHANGED = set()   # v1.234.0 临时表已清空（基线已含修复）
 
 
+# v1.322.0：三端页眉谱名统一折叠（#134）——含换行/控制字符的轨名在文本谱、
+# HTML <h3>、MusicXML <part-name> 里本轮起都折成单空格并丢控制字符，SVG 的
+# partname 截断口径与之一致。130 份既有素材里只有 hostile_name.mid 的轨名
+# 含裸换行，它的三端产物本轮**有意**变化（换行折单空格、ESC 丢弃）；下一轮
+# 基线 _baseline_v13220.exe 已含新产物后，清空本表恢复逐字节比对。
+NAME_CHANGED = {"hostile_name.mid"}
+
+
+def name_changed(path):
+    """该素材的三端产物本轮**有意**变化（轨名里的换行/控制字符折叠成单空格）。"""
+    return os.path.basename(str(path)) in NAME_CHANGED
+
+
 def bend_held_changed(path):
     """本轮**有意**变化的弯音素材（保持弯音开始算进谱面）。"""
     return os.path.basename(str(path)) in BEND_HELD_CHANGED
@@ -130,7 +143,8 @@ def bend_held_changed(path):
 
 def ignore(path):
     """零回归比对该素材是否整体不参与：本轮新增，或本轮有意变化。"""
-    return skip(path) or artic_changed(path) or bend_held_changed(path)
+    return (skip(path) or artic_changed(path) or bend_held_changed(path)
+            or name_changed(path))
 
 # v1.144.0 曾经有一张 HTML_CHANGED = {"parts.mid", "overfull.mid"}：那一版把
 # 倚音前面的空拍补成休止列，`--regress` 对这两份既有素材放行了「HTML 有意

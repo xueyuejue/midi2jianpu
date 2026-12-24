@@ -2794,9 +2794,22 @@ std::vector<std::pair<std::string, std::string>> listParts(const MidiData& data)
     return out;
 }
 
+std::string dropControlChars(const std::string& s);
+std::string squeezeWhitespace(const std::string& s);
+
+// 页眉谱名显示口径（v1.322.0，#134）：三端（文本谱 / HTML <h3> / MusicXML
+// <part-name> / SVG partname）共用同一把尺子——先丢控制字符（C0 除 \t\n\r
+// 与 DEL），再把任意空白串（含换行 / TAB / 连续空格）压成一个空格并去首尾。
+// 名字是文件内容，三端各写一套折叠就会给出三种形状：文本谱折好了、HTML 还
+// 把换行原样印成两行、MusicXML 原样保留。SVG 在这一串之上再按像素宽度截断。
+std::string displayName(const std::string& s) {
+    return squeezeWhitespace(dropControlChars(s));
+}
+
 // 单行摘要里容不下换行：把任意空白串压成一个空格，并去掉首尾空白。
 // HTML 本来就会这么折叠，文本谱不会——两端口径在这里对齐。
-static std::string squeezeWhitespace(const std::string& s) {
+// （v1.322.0 起提到 notation.hpp 供三端页眉谱名共享，见 displayName。）
+std::string squeezeWhitespace(const std::string& s) {
     std::string out;
     out.reserve(s.size());
     bool pending = false;   // 前面已经有字，遇到空白就先记一笔
@@ -2822,7 +2835,7 @@ std::string partSummary(const MidiData& data) {
         // 带 ESC 就会在终端里执行。文档口径是丢掉，不是转义；再把剩下的
         // 空白压成一个空格，让文本谱和网页对同一个名字给出同样的形状
         // （HTML 本来就会把连续空白折叠成一个空格）。
-        os << squeezeWhitespace(dropControlChars(parts[i].first));
+        os << displayName(parts[i].first);
         if (!parts[i].second.empty()) os << "·" << parts[i].second;
     }
     return os.str();
@@ -3135,7 +3148,7 @@ std::string formatJianpu(const MidiData& data, const KeyEstimate& key,
         if (it != data.trackNames.end() && !it->second.empty()) {
             // 文档口径：控制字符丢掉、空白压成单空格。这是文本谱里的小标题，
             // 一行一条声部；轨名里的换行/ESC 会把它拆成两行、或把终端染红。
-            label = squeezeWhitespace(dropControlChars(it->second));
+            label = displayName(it->second);
         } else {
             label = isMainTrack ? "旋律轨" : "伴奏轨" + std::to_string(t);
         }
@@ -5030,6 +5043,7 @@ std::string dropControlChars(const std::string& s) {
     }
     return out;
 }
+
 
 std::string escapeForTerminal(const std::string& s, size_t maxChars) {
     // 先按字符（不是字节）截断，再转义：转义后的 `\x1b` 是 4 个字符，

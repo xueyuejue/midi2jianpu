@@ -2739,9 +2739,18 @@ def _place_lyric(text, extend, base_x, right, max_left, ranges_row):
     return lx, shown
 
 
+def _display_name(s):
+    """页眉谱名显示口径（v1.322.0，#134，与 notation.cpp 的 displayName 同源）：
+    丢控制字符（C0 除 \\t\\n\\r 与 DEL），再把任意空白串压成一个空格并去首尾。"""
+    s = ''.join(ch for ch in s if not (ord(ch) < 0x20 and ch not in '\t\n\r')
+                and ord(ch) != 0x7F)
+    return re.sub(r'[ \t\n\r]+', ' ', s).strip()
+
+
 def _fit_part_name(s):
-    """谱名显示文本：控制字符折成空格；超宽按 utf8Width 口径截断并补 …。"""
-    return _fit_text_to_width(_fold_svg_text(s), _PART_NAME_MAX)
+    """谱名显示文本（#134 起与文本谱 / HTML / MusicXML 同源）：先 _display_name，
+    超宽再按 utf8Width 口径截断并补 …。"""
+    return _fit_text_to_width(_display_name(s), _PART_NAME_MAX)
 
 
 def _expected_framework(xml_root):
@@ -4021,6 +4030,12 @@ def self_test():
     check("\n" not in _fit_part_name("Line\nBreak") and
           " " in _fit_part_name("Line\nBreak"),
           "谱名中的换行折成空格，不在 SVG <text> 中拆行")
+    check(_fit_part_name("Line\nBreak") == "Line Break",
+          "谱名空白压成单空格并去首尾（与文本谱页眉 / HTML <h3> / MusicXML 同源）")
+    check(_display_name("  A\t\tB\n C  ") == "A B C",
+          "连续 TAB / 换行 / 首尾空格压成单空格")
+    check(_display_name("A\x01B\x7f C") == "AB C",
+          "控制字符与 DEL 被丢掉（不把噪声塞进三端谱名）")
     fr_xml = ET.fromstring(
         '<score-partwise><part-list><score-part id="P1">'
         '<part-name>Aftertouch Vocal</part-name></score-part></part-list>'

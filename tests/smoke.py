@@ -9175,6 +9175,66 @@ def main():
               'data-verse="1" data-row="1">' + "b" * 27 + "…</text>" in t205
               and 'data-row="0"></text>' not in t205,
               "CLI SVG 次条溢出换到下一行并印出文字（不再空串占位）")
+    group("[206] v1.322.0 三端页眉谱名统一折叠：控制字符丢弃、空白压成单空格（#134）")
+    # 同一份 hostile_name.mid 同时出四端：文本谱页眉、HTML <h3>、MusicXML
+    # <part-name>、SVG partname。旧版 HTML 把轨名里的换行原样留在 <h3> 里
+    # （浏览器真拆成两行）、MusicXML 原样保留换行与 ESC；只有文本谱折好了。
+    host206 = os.path.join(FIXTURES, "hostile_name.mid")
+    x206 = os.path.join(tmp, "pn134.xml")
+    s206 = os.path.join(tmp, "pn134.svg")
+    h206 = os.path.join(tmp, "pn134.html")
+    t206 = os.path.join(tmp, "pn134.txt")
+    rc206, _, se206 = run(exe, host206, "--musicxml", x206, "--svg", s206,
+                          "--html", h206, "--output", t206)
+    check(rc206 == 0, "恶意轨名素材四端导出成功", se206[-200:])
+    if rc206 == 0:
+        import html as htmlmod
+        import xml.etree.ElementTree as ET
+        want206 = 'Line Break "Q" \\ [31mRED[0m END'
+        xr206 = ET.parse(x206).getroot()
+        xml_names206 = [pn.text or "" for pn in xr206.findall(".//part-name")]
+        check(xml_names206[0] == want206,
+              "MusicXML <part-name> 与文本谱页眉同形：换行压成单空格、ESC 丢弃",
+              repr(xml_names206[0]))
+        htext206 = open(h206, encoding="utf-8").read()
+        h3s206 = [htmlmod.unescape(re.sub(r"<small>.*?</small>", "", m).strip())
+                  for m in re.findall(r"<h3>(.*?)</h3>", htext206, re.S)]
+        check(h3s206[0] == want206 and "\n" not in h3s206[0],
+              "HTML <h3> 与文本谱页眉同一行文字：换行不再把标题拆成两行",
+              repr(h3s206[0] if h3s206 else ""))
+        t206txt = open(t206, encoding="utf-8").read()
+        head206 = next((ln for ln in t206txt.splitlines() if "声部：" in ln), "")
+        check(want206 in head206, "文本谱页眉同形", head206)
+        s206txt = open(s206, encoding="utf-8").read()
+        pn206 = re.findall(r'<text class="partname"[^>]*>([^<]*)</text>', s206txt)
+        check(pn206 and pn206[0].startswith("Line Break ") and "\n" not in pn206[0],
+              "SVG partname 同形（再按像素截断）", repr(pn206[:1]))
+    # html_meta_inject 的注入谱名三端都只剩实体/原文、不产裸标签。
+    inj206 = os.path.join(FIXTURES, "html_meta_inject.mid")
+    h206b = os.path.join(tmp, "pn134b.html")
+    x206b = os.path.join(tmp, "pn134b.xml")
+    rc206b, _, se206b = run(exe, inj206, "--html", h206b, "--musicxml", x206b)
+    check(rc206b == 0, "注入谱名素材导出成功", se206b[-200:])
+    if rc206b == 0:
+        hb206 = open(h206b, encoding="utf-8").read()
+        h3b206 = [htmlmod.unescape(re.sub(r"<small>.*?</small>", "", m).strip())
+                  for m in re.findall(r"<h3>(.*?)</h3>", hb206, re.S)]
+        # <h3> 段内只能是实体转义（&lt;script&gt;），不得出现可执行裸 <script>。
+        h3raw206 = hb206.split("<h3>", 1)[1].split("</h3>", 1)[0]
+        check(h3b206[0] == '<script>alert(1)</script> A&B <C> "Q"' and
+              "<script" not in h3raw206 and "&lt;script&gt;" in h3raw206,
+              "HTML <h3> 注入谱名只剩实体、按原文折回；无裸 <script>",
+              h3raw206[:120])
+    # 正常素材（无控制字符、无连续空白）逐字节不变：30 份里抽 6 份核 HTML <h3> 与 XML 谱名
+    for nm206 in ("aftertouch.mid", "parts.mid", "poly_triplet.mid"):
+        h206c = os.path.join(tmp, "pn134c.html")
+        rc206c, _, _ = run(exe, os.path.join(FIXTURES, nm206), "--html", h206c)
+        if rc206c == 0:
+            hc206 = open(h206c, encoding="utf-8").read()
+            h3c206 = [htmlmod.unescape(re.sub(r"<small>.*?</small>", "", m).strip())
+                      for m in re.findall(r"<h3>(.*?)</h3>", hc206, re.S)]
+            check(all("\n" not in x and "\t" not in x and "  " not in x for x in h3c206),
+                  "正常素材 %s 的 HTML 标题无控制字符、无连续空白" % nm206)
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

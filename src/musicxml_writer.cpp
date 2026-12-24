@@ -297,7 +297,8 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
     for (auto& [t, ns] : byTrack) {
         std::string name;
         auto it = data.trackNames.find(t);
-        if (it != data.trackNames.end() && !it->second.empty()) name = it->second;
+        if (it != data.trackNames.end() && !it->second.empty())
+            name = m2j::displayName(it->second);   // #134：与文本谱 / HTML / SVG 同源
         else name = "Part " + std::to_string(t + 1);
         // 声部乐器：取该声部第一个音符的通道与时刻，按时间轴查当时的
         // 0xC0 音色号；中途换乐器的曲子不会整首都标成最后一件乐器。

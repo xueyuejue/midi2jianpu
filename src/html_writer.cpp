@@ -889,7 +889,13 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
         const bool hasSlur = (partOwnsWord && !lyrics.melismas.empty());
         body << "<div class='track'><h3>";
         auto it = data.trackNames.find(t);
-        if (it != data.trackNames.end() && !it->second.empty()) body << htmlEscape(it->second);
+        // 谱名显示口径与文本谱 / MusicXML <part-name> / SVG partname 同源（#134）：
+        // 控制字符丢掉、任意空白串压成单空格。旧版把换行原样留在 <h3> 里，浏览器
+        // 真把标题拆成两行；同一轨名在文本谱页眉是单行的。
+        std::string shown;
+        if (it != data.trackNames.end() && !it->second.empty())
+            shown = m2j::displayName(it->second);
+        if (!shown.empty()) body << htmlEscape(shown);
         else body << ((t == mainTrack) ? "旋律轨" : "伴奏轨 " + std::to_string(t));
         // 复调轨按声部拆成多行：标题要标清楚这是第几声部，否则同一轨名
         // 连着出现三四次，读者会以为是导出错了。

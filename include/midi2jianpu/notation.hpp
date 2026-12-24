@@ -701,6 +701,12 @@ std::string drumInstrumentList(const TrackSummary& s, size_t maxItems = 4,
 std::string dropControlChars(const std::string& s);
 std::string escapeForTerminal(const std::string& s, size_t maxChars = 0);
 
+// 页眉谱名显示口径（v1.322.0，#134）：文本谱页眉、HTML <h3>、MusicXML
+// <part-name>、SVG partname 四处共用——先 dropControlChars，再把任意空白串
+// （换行 / TAB / 连续空格）压成一个空格并去首尾。名字是文件内容，四处各
+// 写一套折叠就会给出不同形状。SVG 在这一串之上再按像素宽度截断。
+std::string displayName(const std::string& s);
+
 // 文本谱专用：段落名（0x06 marker）是文件内容，会被拼进 `[名字] ` 这种行内
 // 标记里。文本谱用 '|' 当小节线、'[' ']' 当标记定界符、换行当行分隔，段落名
 // 一旦含这些字符（DAW 里 "Verse|Chorus" 这类写法很常见）就会撞上语法：

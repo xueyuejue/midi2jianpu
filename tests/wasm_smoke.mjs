@@ -7561,6 +7561,50 @@ check(!t142.includes('3(7 )'),
     'WASM SVG 真实素材歌词无空串、data-row 与基线同步且不越界',
     'n=' + total + ' bad=' + bad);
 }
+
+// ---- v1.322.0：三端页眉谱名统一折叠，HTML <h3> 不再被换行拆行（#134）----
+{
+  const hs = path.join(FIXTURES, 'hostile_name.mid');
+  if (existsSync(hs)) {
+    const g = makeCaller(mod);
+    g.setMidi(new Uint8Array(readFileSync(hs)));
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const htmlH = g.call('midi2jianpu_html', -1, 1);
+    const mH3 = htmlH.match(/<h3>([\s\S]*?)<\/h3>/);
+    const h3 = mH3 ? mH3[1] : '';
+    const wantName = 'Line Break "Q" \\ [31mRED[0m END';
+    check(h3.includes(wantName) && h3.includes('<small>')
+          && !h3.includes('\n') && h3.includes(wantName + ' <small>'),
+      'WASM HTML <h3> 与文本谱页眉同形：换行压成单空格、ESC 丢弃',
+      h3.slice(0, 120));
+    const xmlH = g.call('midi2jianpu_musicxml', -1, 1);
+    check(xmlH.includes('<part-name>' + 'Line Break &quot;Q&quot; \\ [31mRED[0m END</part-name>')
+          && !xmlH.includes('Line\nBreak'),
+      'WASM MusicXML <part-name> 同形（不再原样保留换行/ESC）',
+      (xmlH.match(/<part-name>[^<]*<\/part-name>/) || [''])[0].slice(0, 120));
+    const svgH = g.call('midi2jianpu_staff_svg', -1, 1);
+    const mPart = svgH.match(/<text class="partname"[^>]*>([^<]*)<\/text>/);
+    const partTxt = mPart ? mPart[1] : '';
+    check(partTxt.startsWith('Line Break ') && partTxt.endsWith('…') && !partTxt.includes('\n'),
+      'WASM SVG partname 同形并按像素截断（不再把换行留在属性里）',
+      partTxt.slice(0, 120));
+    // 正常短名不被改坏
+    const af = path.join(FIXTURES, 'aftertouch.mid');
+    if (existsSync(af)) {
+      const g2 = makeCaller(mod);
+      g2.setMidi(new Uint8Array(readFileSync(af)));
+      g2.setLyrics('');
+      g2.setUseMidiLyrics(1);
+      const html2 = g2.call('midi2jianpu_html', -1, 1);
+      const m2 = html2.match(/<h3>([\s\S]*?)<\/h3>/);
+      const t2 = m2 ? m2[1] : '';
+      check(t2.length > 0 && !/[\n\t]/.test(t2) && !t2.includes('  '),
+        'WASM 正常素材 aftertouch 的 HTML 标题无控制字符、无连续空白',
+        t2.slice(0, 120));
+    }
+  }
+}
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

@@ -17635,6 +17635,46 @@ int main() {
                       std::string::npos,
                   "短歌词右侧余宽不足省略号时也换到下一行并印出全文");
         }
+        // v1.322.0：三端页眉谱名统一折叠（#134）。
+        {
+            // 共享口径本身：丢控制字符（C0 除 \t\n\r 与 DEL）、空白压成单空格去首尾。
+            check(displayName("  Line\nBreak\t\tQ  ") == "Line Break Q",
+                  "displayName：换行/TAB/连续空格压成单空格并去首尾");
+            check(displayName(std::string("A\x1b[31m") + "B\x01" "C\x7f D") == "A[31mBC D",
+                  "displayName：ESC / 0x01 / DEL 丢掉，可见文字一个不少");
+            check(displayName("Vocal") == "Vocal" && displayName("") == "",
+                  "displayName：短名与空串原样");
+            // 同一轨名进三端：MusicXML <part-name> 与 HTML <h3> 必须与文本谱页眉同形。
+            MidiData dn;
+            dn.division = 480;
+            dn.timeSig.valid = true;
+            dn.trackNames[0] = std::string("Line\nBreak ") + "\x1b[31m" + "RED";
+            NoteEvent dnNote;
+            dnNote.track = 0; dnNote.channel = 0; dnNote.startTicks = 0;
+            dnNote.durationTicks = 480; dnNote.pitch = 60; dnNote.velocity = 90;
+            dn.notes.push_back(dnNote);
+            const KeyEstimate dk = estimateKey(dn);
+            check(partSummary(dn) == "声部：Line Break [31mRED",
+                  "文本谱页眉：换行压单空格、ESC 丢弃，实际: " + partSummary(dn));
+            const std::string dnXml = renderMusicXml(dn, dk);
+            check(dnXml.find("<part-name>Line Break [31mRED</part-name>") != std::string::npos &&
+                  dnXml.find("Line\nBreak") == std::string::npos &&
+                  dnXml.find("\x1b") == std::string::npos,
+                  "MusicXML <part-name> 与文本谱页眉同形（不再原样保留换行/ESC）");
+            const std::string dnHtml = renderHtml(dn, dk, "t.mid");
+            check(dnHtml.find("<h3>Line Break [31mRED <small>") != std::string::npos &&
+                  dnHtml.find("<h3>Line\nBreak") == std::string::npos &&
+                  dnHtml.find("\x1b") == std::string::npos,
+                  "HTML <h3> 与文本谱页眉同形（换行不再把标题拆成两行）");
+            // 正常短名三端逐字一致、不被新口径改坏。
+            MidiData dn2 = dn;
+            dn2.trackNames[0] = "Vocal";
+            const std::string h2 = renderHtml(dn2, dk, "t.mid");
+            check(h2.find("<h3>Vocal <small>") != std::string::npos &&
+                  partSummary(dn2) == "声部：Vocal" &&
+                  renderMusicXml(dn2, dk).find("<part-name>Vocal</part-name>") != std::string::npos,
+                  "正常短名三端原样（Vocal 不被改坏）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }
