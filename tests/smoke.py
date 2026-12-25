@@ -9301,12 +9301,14 @@ def main():
                              r'data-verse="1" data-row="(\d+)">([^<]*)</text>', t208)
         check(len(rows208) == 16 and all(r[3] for r in rows208),
               "SVG 歌词 16 条且无空串占位", len(rows208))
-        want208 = [("240", "130", "0"), ("252", "130", "0"), ("264", "130", "0"),
-                   ("276", "130", "0"), ("288", "130", "0"), ("300", "130", "0"),
-                   ("312", "130", "0"), ("324", "130", "0"), ("336", "130", "0"),
-                   ("348", "130", "0"), ("302", "144", "1"), ("314", "144", "1"),
-                   ("326", "144", "1"), ("338", "144", "1"), ("350", "144", "1"),
-                   ("333", "158", "2")]
+        # #140 把 C8 上方加线与注记一并抬升后系统整体下移 17px（y 130→147），
+        # 横向避让与行号（row 0/1/2）完全不变。
+        want208 = [("240", "147", "0"), ("252", "147", "0"), ("264", "147", "0"),
+                   ("276", "147", "0"), ("288", "147", "0"), ("300", "147", "0"),
+                   ("312", "147", "0"), ("324", "147", "0"), ("336", "147", "0"),
+                   ("348", "147", "0"), ("302", "161", "1"), ("314", "161", "1"),
+                   ("326", "161", "1"), ("338", "161", "1"), ("350", "161", "1"),
+                   ("333", "175", "2")]
         check([(r[0], r[1], r[2]) for r in rows208] == want208,
               "密集双声部 16 字精确落位（row 0/1/2，不再叠在 276/288/312…）",
               [(r[0], r[1], r[2]) for r in rows208])
@@ -9394,6 +9396,47 @@ def main():
                                        ET.parse(_slrc210).getroot())
         check(not _errs210, "system_block_errors 在修复后的产物上零报错",
               str(_errs210[:3]))
+    group("[211] v1.328.0 系统块顶兜住高音墨迹与注记（#140）")
+    # #139 只兜住系统块底；旧版系统上方可用留白固定 60px，完全没算
+    # 顶谱表向上伸出的高音加线 / 符头 / 朝上符干：beam_octave.mid 与
+    # bend_octave.mid、octave_extremes.mid 共 160 处负坐标墨迹被 viewBox
+    # 裁掉，chords / dense_lyric 的注记正面压在加线上。
+    from check_staff_svg import system_top_errors
+    _names211 = ["beam_octave", "bend_octave", "octave_extremes",
+                 "chords", "dense_lyric"]
+    _texts211 = {}
+    for _name211 in _names211:
+        _mid211 = os.path.join(FIXTURES, _name211 + ".mid")
+        _svg211 = os.path.join(tmp, _name211 + "_140.svg")
+        rc211, _, _ = run(exe, _mid211, "--svg", _svg211)
+        check(rc211 == 0, "%s 导出 SVG 成功（#140）" % _name211)
+        if rc211 == 0:
+            _texts211[_name211] = open(_svg211, encoding="utf-8").read()
+    if len(_texts211) == len(_names211):
+        _neg211 = []
+        for _name211, _t211 in _texts211.items():
+            _neg211 += re.findall(r'(?:cy|y1|y2)="-\d+"', _t211)
+        check(not _neg211, "五份高音/注记素材零负坐标墨迹（旧版 160 处）",
+              str(_neg211[:4]))
+        _h211 = int(re.search(r'height="(\d+)"',
+                              _texts211["beam_octave"]).group(1))
+        check(_h211 == 555, "beam_octave 系统顶撑开后 SVG 高 555（旧版 420）",
+              str(_h211))
+        _bad211 = []
+        for _name211, _t211 in _texts211.items():
+            _errs211 = system_top_errors(ET.fromstring("<r/>"), ET.fromstring(_t211))
+            if _errs211:
+                _bad211.append((_name211, _errs211[:2]))
+        check(not _bad211, "system_top_errors 在五份产物上零报错",
+              str(_bad211[:2]))
+        # 尺子非空洞：手工把注记压到加线上必须被点名
+        _shell211 = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+            '<line class="ledger" x1="236" y1="38" x2="256" y2="38"/>'
+            '<text class="direction" x="246" y="38" font-size="11">♩=120</text>'
+            '</g></svg>')
+        check(bool(system_top_errors(ET.fromstring("<r/>"), _shell211)),
+              "system_top_errors 能抓出注记压住加线")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

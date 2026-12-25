@@ -6959,8 +6959,9 @@ check(!t142.includes('3(7 )'),
   }
   // v1.303.0：休止符没有音高，早先按默认 step=""/octave=4 走音高映射，
   // 高低音谱表的休止符全落到两谱表之间的空档（旧值 107/197/186）。
-  // bend_octave.mid 有 treble(60~100) + bass(210~250) 两谱表，修后休止符
-  // 各自落在本谱表内（77 / 227 / 216），空档 100~210 里一个都不许有。
+  // bend_octave.mid 有 treble + bass 两谱表，修后休止符各自落在本谱表内，
+  // 两谱表空档里一个都不许有。谱线 y 随 #140 系统顶抬升而下移，故按产物
+  // 实际谱线切带，不再写死 100/210。
   const restPath = path.join(FIXTURES, 'bend_octave.mid');
   if (existsSync(restPath)) {
     const g = makeCaller(mod);
@@ -6970,9 +6971,18 @@ check(!t142.includes('3(7 )'),
     const svgR = g.call('midi2jianpu_staff_svg', -1, 1);
     const ry = [...svgR.matchAll(/<path class="rest" d="M\d+ (\d+)/g)]
       .map(m => +m[1]);
-    check(ry.length > 0 && ry.every(y => y < 100 || y > 210),
+    const sy = [...new Set([...svgR.matchAll(
+      /<line class="staff" x1="150" y1="(\d+)"/g)].map(m => +m[1]))].sort((a, b) => a - b);
+    const bands = [];
+    for (const y of sy) {
+      if (bands.length && y - bands[bands.length - 1][1] === 10)
+        bands[bands.length - 1][1] = y;
+      else bands.push([y, y]);
+    }
+    check(bands.length >= 2 && ry.length > 0 &&
+          ry.every(y => bands.some(b => y >= b[0] - 8 && y <= b[1] + 8)),
       '休止符落在本谱表内，不在两谱表空档（随谱号翻转已修）',
-      `restY=${ry.join(',')}`);
+      `restY=${ry.join(',')} bands=${bands.map(b => b.join('..')).join(',')}`);
   }
   // v1.307.0：休止符几何重钉（#119）——线从下往上数，全休止符挂第 4 线
   // （sy+10=70）下方，矩形 70..77 → path y=70；二分休止符坐第 3 线（sy+20=80）
@@ -7653,10 +7663,11 @@ check(!t142.includes('3(7 )'),
     const svgDl = d.call('midi2jianpu_staff_svg', -1, 1);
     const lyD = [...svgDl.matchAll(/<text class="lyric" x="(\d+)" y="(\d+)"[^>]*data-row="(\d+)">([^<]*)<\/text>/g)]
       .map(m => ({ x: +m[1], y: +m[2], row: +m[3], text: m[4] }));
+    // #140 注记抬升后系统整体下移 17px（y 130→147），x 与行号不变
     const want = [
-      [240,130,0],[252,130,0],[264,130,0],[276,130,0],[288,130,0],
-      [300,130,0],[312,130,0],[324,130,0],[336,130,0],[348,130,0],
-      [302,144,1],[314,144,1],[326,144,1],[338,144,1],[350,144,1],[333,158,2]
+      [240,147,0],[252,147,0],[264,147,0],[276,147,0],[288,147,0],
+      [300,147,0],[312,147,0],[324,147,0],[336,147,0],[348,147,0],
+      [302,161,1],[314,161,1],[326,161,1],[338,161,1],[350,161,1],[333,175,2]
     ];
     check(lyD.length === 16
           && lyD.every((l, i) => l.x === want[i][0] && l.y === want[i][1]
@@ -7774,6 +7785,45 @@ check(!t142.includes('3(7 )'),
       ledMax = Math.max(ledMax, +m[1]);
     check(ledMax > 0 && ledMax <= 209,
       `WASM 底谱表最低加线 y=${ledMax} 不越过块底 209`);
+  }
+}
+
+// ---- v1.328.0：系统块顶兜住高音墨迹与注记（#140）----
+{
+  const mid = path.join(FIXTURES, 'beam_octave.mid');
+  if (existsSync(mid)) {
+    const c = makeCaller(mod);
+    c.setMidi(new Uint8Array(readFileSync(mid)));
+    const svg = c.call('midi2jianpu_staff_svg', -1, 1) || '';
+    const hm = svg.match(/height="(\d+)"/);
+    check(hm && +hm[1] === 555,
+      `WASM beam_octave 系统顶撑开后 SVG 高 ${hm ? hm[1] : -1}`);
+    const neg = svg.match(/(?:cy|y1|y2)="-\d+"/g) || [];
+    check(neg.length === 0, `WASM beam_octave 零负坐标墨迹（${neg.length} 处）`);
+    // 独立几何尺子：注记盒与符头/加线/符干盒不得横纵同时相交
+    const inks = [];
+    for (const m of svg.matchAll(
+      /<ellipse class="notehead" cx="([\d.]+)" cy="([\d.]+)"/g))
+      inks.push([+m[1] - 6, +m[1] + 6, +m[2] - 5, +m[2] + 5]);
+    for (const m of svg.matchAll(
+      /<line class="ledger" x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)"/g))
+      inks.push([+m[1], +m[3], +m[2] - 1, +m[2] + 1]);
+    for (const m of svg.matchAll(
+      /<line class="stem" x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)"/g))
+      inks.push([+m[1] - 1, +m[1] + 1,
+        Math.min(+m[2], +m[4]) - 1, Math.max(+m[2], +m[4]) + 1]);
+    let hits = 0;
+    for (const m of svg.matchAll(
+      /<text class="(?:direction|harmony)" x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)</g)) {
+      const x = +m[1], y = +m[2], w = Math.max(1, (m[3] || '').length * 7);
+      const ab = [x, x + w, y - 9, y + 2];
+      for (const ib of inks) {
+        if (Math.max(ab[0], ib[0]) < Math.min(ab[1], ib[1]) &&
+            Math.max(ab[2], ib[2]) < Math.min(ab[3], ib[3])) hits++;
+      }
+    }
+    check(inks.length > 0 && hits === 0,
+      `WASM 注记与高音墨迹零相交（${inks.length} 处墨迹，hits=${hits}）`);
   }
 }
 

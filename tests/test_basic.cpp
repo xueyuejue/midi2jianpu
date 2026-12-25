@@ -17175,9 +17175,12 @@ int main() {
         // v1.313.0：歌词 / 和弦名 / 方向记号的落位与避让（#125）。
         // 坐标口径同 v1.310~312 用例：y_top=60、小节 x0=150、4/4 四颗四分音
         // 的锚点 x=246/271/296/346；注记第 0 行基线 y=38、多一行上移 14px。
-        auto q4 = [](const char* step, const std::string& extra = "") {
+        // 注记落位用中音区（C5~F5）：C6 的上加线会触发 #140 的注记抬升，
+        // 那不是这几条注记坐标断言要测的形状（#140 另有独立用例）。
+        auto q4 = [](const char* step, const std::string& extra = "", int octv = 5) {
             return std::string("<note><pitch><step>") + step +
-                   "</step><octave>6</octave></pitch><duration>480</duration>"
+                   "</step><octave>" + std::to_string(octv) +
+                   "</octave></pitch><duration>480</duration>"
                    "<voice>1</voice><type>quarter</type>" + extra + "</note>";
         };
         const std::string hAnn = renderStaffSvg(
@@ -17233,8 +17236,8 @@ int main() {
         const std::string lAnn = renderStaffSvg(
             slHead +
             q4("C", "<lyric number=\"1\"><text>春</text></lyric>"
-                    "<lyric number=\"2\"><text>spring</text></lyric>") +
-            q4("D", "<lyric number=\"1\"><extend/></lyric>") + slTail);
+                    "<lyric number=\"2\"><text>spring</text></lyric>", 6) +
+            q4("D", "<lyric number=\"1\"><extend/></lyric>", 6) + slTail);
         check(countOf(lAnn, "class=\"lyric\"") == 3 &&
               lAnn.find("<text class=\"lyric\" x=\"240\" y=\"122\" font-size=\"13\" "
                         "data-verse=\"1\" data-row=\"0\">春</text>") != std::string::npos &&
@@ -17831,6 +17834,43 @@ int main() {
             const int hs = heightOf(shallowSvg), hd = heightOf(deepSvg);
             check(hs == 270, "无低音时块高仍是默认 150（SVG 高 270）");
             check(hd == 289, "底谱表墨迹更深时块高撑到 169（SVG 高 289，比默认多 19）");
+        }
+        // v1.328.0: 系统块顶必须兜住顶谱表最高墨迹（#140）：与 #139 的
+        // 底沿对称。高音上方加线越出 yTop 达 95px 时，旧版直接把符头/加线
+        // 画到画布顶部之外（y=-90），还穿过 y=24/38 的注记行。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>"
+                "<direction placement=\"above\"><direction-type><metronome>"
+                "<beat-unit>quarter</beat-unit><per-minute>120</per-minute>"
+                "</metronome></direction-type><sound tempo=\"120\"/></direction>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto whole = [](int octv) {
+                return std::string("<note><pitch><step>C</step><octave>") +
+                    std::to_string(octv) + "</octave></pitch><duration>1920</duration>"
+                    "<voice>1</voice><type>whole</type></note>";
+            };
+            auto heightOf = [](const std::string& svg) {
+                const size_t p = svg.find("height=\"");
+                return p == std::string::npos ? -1 : std::atoi(svg.c_str() + p + 8);
+            };
+            const std::string c5Svg = renderStaffSvg(head + whole(5) + tail);
+            const std::string c8Svg = renderStaffSvg(head + whole(8) + tail);
+            check(c5Svg.find("class=\"staff\" x1=\"150\" y1=\"60\"") != std::string::npos &&
+                  c5Svg.find("class=\"direction\" x=\"246\" y=\"38\"") != std::string::npos &&
+                  heightOf(c5Svg) == 270,
+                  "中音区 C5 的注记与块高保持默认（y=38，SVG 高 270）");
+            check(heightOf(c8Svg) == 336,
+                  "C8 上方加线撑开系统 66px（SVG 高 336）");
+            check(c8Svg.find("cy=\"-") == std::string::npos &&
+                  c8Svg.find("y1=\"-") == std::string::npos &&
+                  c8Svg.find("class=\"ledger\" x1=\"236\" y1=\"36\"") != std::string::npos,
+                  "C8 最高加线落在 y=36，无负坐标墨迹被画布裁切");
+            check(c8Svg.find("class=\"direction\" x=\"246\" y=\"9\"") != std::string::npos,
+                  "注记抬到 C8 最高墨迹之上（基线 9，字顶 0 ≤ 墨迹上沿 31）");
         }
         // v1.323.0: 歌词同行避让两处修正（#135）。
         {

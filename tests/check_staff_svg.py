@@ -1938,12 +1938,78 @@ def _layout_measure(meas):
 
 
 _SYS_EXTRA_CACHE = {}
+_TOP_INK_CACHE = {}
+
+
+def _sys_top_ink(xml_root):
+    """系统顶谱表最高上沿与注记抬升量（#140，v1.328.0）：staff_svg.cpp 的
+    sysTopInk / annLift 镜像。用 _up_ink（#138 的 staffUpInk 镜像）按本系统
+    已撑开的 gap 换算到相对 yTop 的上伸量，再按 x 区间逐对判注记是否真与
+    上墨迹交叠；返回 (top_ink, lift) 两个按系统的列表。"""
+    key = id(xml_root)
+    hit = _TOP_INK_CACHE.get(key)
+    if hit is not None and hit[0] is xml_root:
+        return hit[1]
+    drop, gap, part_h, block_h, block_start = _lyric_layout(xml_root)
+    parts = xml_root.findall("part")
+    systems = len(part_h)
+    state = _clef_state_by_part(xml_root)
+    top_ink = [0] * systems
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            g = gap[sys][pi]
+            for mi in range(sys * BARS_PER_SYSTEM,
+                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                for st in range(1, staves + 1):
+                    for x1, x2, top in _up_ink(meas, staves, clef1, st):
+                        up = -((st - 1) * g + top)
+                        if up > top_ink[sys]:
+                            top_ink[sys] = up
+    lift = [0] * systems
+    for sys in range(systems):
+        if top_ink[sys] <= 0:
+            continue
+        for pi, part in enumerate(parts):
+            if lift[sys]:
+                break
+            measures = part.findall("measure")
+            g = gap[sys][pi]
+            for mi in range(sys * BARS_PER_SYSTEM,
+                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                if lift[sys]:
+                    break
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                places, _ = _layout_measure(meas)
+                for a, pl in zip(_measure_anns(meas), places):
+                    if pl["row"] < 0:
+                        continue
+                    ay_bottom = -_ANN_BASE - pl["row"] * _ANN_ROW_STEP + 2
+                    ax1, ax2 = pl["xrel"], pl["xrel"] + pl["width"]
+                    for st in range(1, staves + 1):
+                        for ix1, ix2, top in _up_ink(meas, staves, clef1, st):
+                            rel_top = (st - 1) * g + top
+                            if ax1 >= ix2 or ax2 <= ix1:
+                                continue
+                            if ay_bottom > rel_top:
+                                lift[sys] = top_ink[sys]
+                                break
+                        if lift[sys]:
+                            break
+                    if lift[sys]:
+                        break
+    val = (top_ink, lift)
+    _TOP_INK_CACHE[key] = (xml_root, val)
+    return val
 
 
 def _sys_extra(xml_root):
-    """每个系统为多行注记额外下移的像素（含自身及之前各系统的累计值）。
-    第 r 行基线 = yTop - 22 - r*14，11px 字顶约再上 9px；系统上方可用
-    20 + 40 = 60px，第 4 行起 need = (rows-1)*14 + 22 + 9 - 60。"""
+    """每个系统为注记带与顶谱表上墨迹额外下移的像素（含累计值，#140）。
+    第 r 行基线 = yTop - lift - 22 - r*14，11px 字顶约再上 9px；系统上方
+    可用 20 + 40 = 60px，总需求 = max(注记带 + lift, inkTop+4)。"""
     key = id(xml_root)
     hit = _SYS_EXTRA_CACHE.get(key)
     if hit is not None and hit[0] is xml_root:
@@ -1960,13 +2026,13 @@ def _sys_extra(xml_root):
             _, r = _layout_measure(meas)
             if r > rows[sys]:
                 rows[sys] = r
+    top_ink, lift = _sys_top_ink(xml_root)
     shift = []
     acc = 0
     for s in range(systems):
-        need = 0
-        if rows[s] > 1:
-            need = ((rows[s] - 1) * _ANN_ROW_STEP + _ANN_BASE + 9 - _ANN_TOP_ROOM)
-        acc += max(0, need)
+        ann_need = ((rows[s] - 1) * _ANN_ROW_STEP + _ANN_BASE + 9) if rows[s] > 0 else 0
+        need = max(ann_need + lift[s], top_ink[s] + 4)
+        acc += max(0, need - _ANN_TOP_ROOM)
         shift.append(acc)
     _SYS_EXTRA_CACHE[key] = (xml_root, shift)
     return shift
@@ -1979,7 +2045,7 @@ def _expected_annotations(xml_root):
     parts = xml_root.findall("part")
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
-    shift = _sys_extra(xml_root)
+    _, lift = _sys_top_ink(xml_root)
     block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     out = []
     for sys in range(systems):
@@ -2002,7 +2068,7 @@ def _expected_annotations(xml_root):
                         cls=cls, kind=a["kind"], wedge_type=a.get("wedge_type", ""),
                         tick=a["tick"], offset=a["offset"], row=pl["row"],
                         staff=a["staff"], x=x0 + pl["xrel"],
-                        y=y_top - _ANN_BASE - pl["row"] * _ANN_ROW_STEP,
+                        y=y_top - lift[sys] - _ANN_BASE - pl["row"] * _ANN_ROW_STEP,
                         width=pl["width"], text=pl["text"],
                         group=(sys, pi, mi)))
     return out
@@ -2844,6 +2910,70 @@ def system_block_errors(xml_root, svg_root):
     return errs
 
 
+def system_top_errors(xml_root, svg_root):
+    """系统上方注记与顶谱表高音墨迹必须互不侵犯且不越出画布（#140，v1.328.0）。
+
+    独立几何尺子：不看实现里的 sysTopInk / annLift，直接从 SVG 实际画出的
+    坐标取墨迹盒（符头 ±6×±5 / 加线 ±1 / 符干 ±1）与注记盒（direction /
+    harmony 文本按显示宽度、wedge 两段斜线），核两项：
+      1. 任何墨迹上沿不得越过画布顶部 y=0（viewBox 会直接裁掉）；
+      2. 任何注记盒不得与墨迹盒横纵同时相交。
+    轻壳自测不写坐标时 positioned==0，直接返回 []。
+    """
+    inks, anns = [], []
+    positioned = 0
+    for el in svg_root.iter():
+        cl = el.get("class") or ""
+        try:
+            if cl == "notehead":
+                cx, cy = float(el.get("cx")), float(el.get("cy"))
+                box = (cx - 6, cx + 6, cy - 5, cy + 5)
+            elif cl == "ledger":
+                yy = float(el.get("y1"))
+                box = (float(el.get("x1")), float(el.get("x2")), yy - 1, yy + 1)
+            elif cl == "stem":
+                x = float(el.get("x1"))
+                y1, y2 = float(el.get("y1")), float(el.get("y2"))
+                box = (x - 1, x + 1, min(y1, y2) - 1, max(y1, y2) + 1)
+            elif cl in ("direction", "harmony"):
+                x, y = float(el.get("x")), float(el.get("y"))
+                w = _display_width(_fold_svg_text(el.text or ""))
+                if w <= 0:
+                    continue
+                box = (x, x + w, y - 9, y + 2)
+                anns.append((cl, el.text or "", box))
+                positioned += 1
+                continue
+            elif cl == "wedge":
+                import re
+                nums = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", el.get("d", ""))]
+                if len(nums) < 6:
+                    continue
+                xs, ys = nums[0::2], nums[1::2]
+                box = (min(xs), max(xs), min(ys) - 2, max(ys) + 2)
+                anns.append((cl, el.get("data-wedge", ""), box))
+                positioned += 1
+                continue
+            else:
+                continue
+        except (TypeError, ValueError):
+            continue
+        inks.append((cl, box))
+        positioned += 1
+    if positioned == 0:
+        return []
+    errs = []
+    for cl, box in inks:
+        if box[2] < 0:
+            errs.append(("墨迹越出画布顶部", cl, box[2], box))
+    for cl, text, ab in anns:
+        for icl, ib in inks:
+            if (max(ab[0], ib[0]) < min(ab[1], ib[1]) and
+                    max(ab[2], ib[2]) < min(ab[3], ib[3])):
+                errs.append(("注记压住" + icl, text, ab, ib))
+    return errs
+
+
 def _key_alter(fifths, step):
     sh, fl = "FCGDAEB", "BEADGCF"
     n = min(abs(fifths), 7)
@@ -3205,6 +3335,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(beam_position_errors(xml_root, svg_root))
     errs.extend(lyric_position_errors(xml_root, svg_root))
     errs.extend(system_block_errors(xml_root, svg_root))
+    errs.extend(system_top_errors(xml_root, svg_root))
     errs.extend(annotation_position_errors(xml_root, svg_root))
     # 方向记号（words / tempo / dynamics）与楔形记号不属 PAIRS：一个
     # <direction> 可带多个 <direction-type>，楔形 stop 只收束不落笔。
@@ -4050,6 +4181,12 @@ def self_test():
         return ('<note><pitch><step>%s</step><octave>6</octave></pitch>'
                 '<duration>480</duration><voice>1</voice><type>quarter</type>%s'
                 '</note>' % (step, extra))
+
+    def qn5_xml(step, extra=""):
+        # 注记落位自测用中音区（C5~F5）：C6 的上加线会触发 #140 的注记抬升，
+        # 那不是这几条注记坐标断言要测的形状（#140 另有独立自测）。
+        return qn_xml(step, extra).replace("<octave>6</octave>",
+                                           "<octave>5</octave>")
     ly_head = ('<score-partwise><part id="P1"><measure number="1">'
                '<attributes><divisions>480</divisions></attributes>')
 
@@ -4117,12 +4254,12 @@ def self_test():
     ha_xml = ET.fromstring(
         ly_head +
         '<harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>' +
-        qn_xml("C") +
+        qn5_xml("C") +
         '<harmony><root><root-step>G</root-step></root><kind>major</kind></harmony>' +
-        qn_xml("D") +
+        qn5_xml("D") +
         '<harmony><root><root-step>A</root-step></root>'
         '<kind>minor</kind><offset>960</offset></harmony>' +
-        qn_xml("E") + qn_xml("F") +
+        qn5_xml("E") + qn5_xml("F") +
         "</measure></part></score-partwise>")
     ha_exp = _expected_annotations(ha_xml)
     check([(e["text"], e["x"], e["y"], e["row"], e["tick"], e["offset"])
@@ -4188,13 +4325,13 @@ def self_test():
         '<wedge type="crescendo" number="1"/></direction-type></direction>'
         '<direction placement="above"><direction-type>'
         '<wedge type="stop" number="1"/></direction-type></direction>' +
-        qn_xml("C") +
+        qn5_xml("C") +
         '<direction placement="above"><direction-type><dynamics><p/></dynamics>'
         '</direction-type><offset>480</offset></direction>' +
-        qn_xml("D") +
+        qn5_xml("D") +
         '<direction placement="above"><direction-type><words>Outro</words>'
         '</direction-type></direction>' +
-        qn_xml("E") + qn_xml("F") +
+        qn5_xml("E") + qn5_xml("F") +
         "</measure></part></score-partwise>")
     wd_exp = _expected_annotations(wd_xml)
     check([(e["cls"], e["kind"], e["tick"], e["offset"], e["x"], e["y"], e["text"])
@@ -4234,7 +4371,7 @@ def self_test():
             '</direction-type></direction>')
     rh_xml = ET.fromstring(
         ly_head + wide % ("A" * 18) + wide % ("B" * 18) + wide % ("C" * 18) +
-        wide % ("D" * 18) + qn_xml("C") +
+        wide % ("D" * 18) + qn5_xml("C") +
         "</measure></part></score-partwise>")
     rh_exp = _expected_annotations(rh_xml)
     check(_sys_extra(rh_xml) == [13] and
@@ -4877,6 +5014,45 @@ def self_test():
     _, g_xs2, _, _, _ = _lyric_layout(xs2_xml)
     check(g_xs2[0][0] == _STAFF_GAP,
           "下一谱表没有向上越出顶线的墨迹时 gap 不撑：%s" % g_xs2[0][0])
+    # ---- v1.328.0：系统块顶兜住高音墨迹与注记（#140）----
+    hi_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>'
+        '<direction placement="above"><direction-type><metronome>'
+        '<beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome>'
+        '</direction-type><sound tempo="120"/></direction>'
+        '<note><pitch><step>C</step><octave>8</octave></pitch><duration>1920</duration>'
+        '<voice>1</voice><type>whole</type></note>'
+        '</measure></part></score-partwise>')
+    hi_top, hi_lift = _sys_top_ink(hi_xml)
+    hi_ann = _expected_annotations(hi_xml)
+    check(hi_top[0] > 60 and hi_lift[0] == hi_top[0] and
+          hi_ann[0]["y"] == _STAFF_TOP + _sys_extra(hi_xml)[0] + 20
+          - hi_lift[0] - _ANN_BASE,
+          "C8 的上方加线撑开系统并抬起注记：inkTop=%s lift=%s" % (hi_top[0], hi_lift[0]))
+    top_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<ellipse class="notehead" cx="246" cy="-65" rx="6" ry="4"/>'
+        '<line class="ledger" x1="236" y1="-70" x2="256" y2="-70"/>'
+        '<line class="ledger" x1="236" y1="38" x2="256" y2="38"/>'
+        '<text class="direction" x="246" y="38" font-size="11">♩=120</text>'
+        '</g></svg>')
+    top_errs = system_top_errors(hi_xml, top_bad)
+    check(any("越出画布顶部" in e[0] for e in top_errs) and
+          any("注记压住" in e[0] for e in top_errs),
+          "独立尺子抓出负坐标墨迹与注记压墨迹（%d 处）" % len(top_errs))
+    top_good = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<ellipse class="notehead" cx="246" cy="85" rx="6" ry="4"/>'
+        '<line class="ledger" x1="236" y1="80" x2="256" y2="80"/>'
+        '<text class="direction" x="246" y="28" font-size="11">♩=120</text>'
+        '</g></svg>')
+    check(system_top_errors(hi_xml, top_good) == [],
+          "墨迹入画布且注记在其上方时独立尺子零报错")
+    check(system_top_errors(hi_xml, ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<line class="staff"/><text class="direction">x</text></g></svg>')) == [],
+        "轻壳自测（无坐标）不空转系统顶判据")
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 

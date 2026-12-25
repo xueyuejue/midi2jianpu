@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
 
-      - name: 单元测试（2599 项）
+      - name: 单元测试（2603 项）
         working-directory: build
         run: ctest --output-on-failure
 
@@ -196,7 +196,7 @@ jobs:
         # 独立代码路径，各自都对、合起来却可能对不上：v1.213.0 的倚音缺陷就是
         # 谱面写弯后 E4、试听播 D4，当时没有任何常驻守护在看这件事。这里比
         # 「每个音的起点的音高多重集」是否相等；连音线续段（<tie type="stop">）
-        # 不算新音，整八度折回（低于 C0 / 弯音修正越界，v1.96/v1.204/v1.210）
+        # 不算新音，整八度折回（低于 C0 / 弯音修正越界，v1.96/v1.204/v1.211）
         # 只对 OCTAVE_FOLD_ALLOWED 点名的素材放行——按形状放行会把真分叉吞掉。
         run: |
           python3 tests/check_xml_player_pitch.py --self-test
@@ -340,14 +340,14 @@ jobs:
           python3 tests/check_lyric_sync.py --self-test
           python3 tests/check_lyric_sync.py
 
-      - name: SVG 五线谱产物对账（239 项自测 + 132 份素材）
+      - name: SVG 五线谱产物对账（243 项自测 + 132 份素材）
         # SVG 只从 MusicXML 再渲染一次；逐份数 SVG 元素并与 XML 标记对账，
         # 顺带核「加 --svg 不改 XML」与「同输入逐字节同输出」。
         run: |
           python3 tests/check_staff_svg.py --self-test
           python3 tests/check_staff_svg.py build/midi2jianpu
 
-      - name: CLI 端到端冒烟（210 组）
+      - name: CLI 端到端冒烟（211 组）
         # 失败项由 tests/ci_report.py 同步写进 annotations 与 step summary。
         run: python3 tests/smoke.py build/midi2jianpu
 

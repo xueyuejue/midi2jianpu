@@ -1362,13 +1362,16 @@ int layoutMeasure(const SvgMeasure& m, std::vector<AnnPlace>& out) {
     return std::max(hRows, dRows);
 }
 
-// 系统上方多行注记的留白（v1.313.0）：第 r 行基线 = yTop - 22 - r*14，
-// 11px 字顶约再上 9px；系统上方可用高度 = 块内 20 + 顶部/系统间距 40 = 60px，
-// 只够 3 行。第 4 行起把整行系统下移 need = (rows-1)*14 + 22 + 9 - 60。
-int sysExtraForRows(int rows) {
-    if (rows <= 1) return 0;
-    const int need = (rows - 1) * ANN_ROW_STEP + ANN_BASE + 9 - 60;
-    return need > 0 ? need : 0;
+// 系统上方留白（v1.313.0 / #140）：第 r 行注记基线 = yTop - lift - 22 -
+// r*14，11px 字顶约再上 9px；顶谱表最高墨迹越出 yTop 的量为 inkTop，
+// 与注记真碰撞时 lift = inkTop。系统上方可用高度 = 块内 20 + 顶部/系统
+// 间距 40 = 60px，故总需求 = max(注记带 + lift, inkTop + 4)。
+// lift=0 且 inkTop=0 时与旧公式逐位相同（仅 rows>=4 才额外下移）。
+int sysExtraForTop(int rows, int inkTop, int lift) {
+    const int annNeed = rows > 0
+        ? (rows - 1) * ANN_ROW_STEP + ANN_BASE + 9 : 0;
+    const int need = std::max(annNeed + lift, inkTop + 4);
+    return need > 60 ? need - 60 : 0;
 }
 
 // 谱表下方最低墨迹（相对本谱表顶线 staffY，v1.320.0）：与 drawNote 同一
@@ -1711,6 +1714,31 @@ std::string render(const std::vector<SvgPart>& parts) {
             }
         }
     }
+    // 系统块顶必须兜住顶谱表向上伸出的墨迹（v1.328.0 / #140）：与 #139 的
+    // 底沿对称，旧版只按「注记行数」算系统上方留白（可用 20 + 40 = 60px），
+    // 完全没算高音谱表的上方加线 / 符头 / 朝上符干。beam_octave.mid /
+    // bend_octave.mid / octave_extremes.mid 最高墨迹越过 yTop 达 150px，
+    // 画布顶部负到 y=-90，被 viewBox 裁掉，还穿过 y=24/38 的注记行。
+    // 用 staffUpInk（#138 的镜像尺子）按本系统已撑开的 gap 取每谱表最高
+    // 上沿，换算到相对 yTop 的伸出量；默认没有越出顶线的素材全为 0，
+    // 注记位置与整张谱逐字节不变。
+    std::vector<int> sysTopInk(systems, 0);
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            const SvgPart& p = parts[pi];
+            const int gap = staffGapSys[sys][pi];
+            for (int mi = sys * BARS_PER_SYSTEM;
+                 mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
+                const SvgMeasure& m = p.measures[mi];
+                for (int st = 1; st <= m.staves; ++st) {
+                    for (const auto& ink : staffUpInk(m, st)) {
+                        const int up = -((st - 1) * gap + ink.top);
+                        if (up > sysTopInk[sys]) sysTopInk[sys] = up;
+                    }
+                }
+            }
+        }
+    }
     std::vector<int> blockHSys(systems, SYSTEM_GAP), blockStart(systems, 0);
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi)
@@ -1731,12 +1759,44 @@ std::string render(const std::vector<SvgPart>& parts) {
             if (sys < systems) sysRows[sys] = std::max(sysRows[sys], rows);
         }
     }
+    // 注记与顶谱表向上墨迹的碰撞判定（#140）：与 #138 同理，按 x 区间
+    // 逐对判，只有真交叠才把该系统注记整组抬到最高墨迹之上；否则注记
+    // 与整张谱逐字节不变。
+    std::vector<int> annLift(systems, 0);
+    for (int sys = 0; sys < systems; ++sys) {
+        if (sysTopInk[sys] <= 0) continue;
+        for (size_t pi = 0; pi < parts.size() && !annLift[sys]; ++pi) {
+            const SvgPart& p = parts[pi];
+            const int gap = staffGapSys[sys][pi];
+            for (int col = 0; col < BARS_PER_SYSTEM && !annLift[sys]; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi >= (int)p.measures.size()) continue;
+                const SvgMeasure& m = p.measures[mi];
+                for (const auto& pl : annPlace[pi][mi]) {
+                    if (pl.row < 0) continue;
+                    // 注记字盒下沿相对 yTop；上墨迹占 [relTop, 0]
+                    const int ayBottom = -ANN_BASE - pl.row * ANN_ROW_STEP + 2;
+                    const int ax1 = pl.xrel, ax2 = pl.xrel + pl.width;
+                    for (int st = 1; st <= m.staves && !annLift[sys]; ++st) {
+                        for (const auto& ink : staffUpInk(m, st)) {
+                            const int relTop = (st - 1) * gap + ink.top;
+                            if (ax1 >= ink.x2 || ax2 <= ink.x1) continue;
+                            if (ayBottom > relTop) {
+                                annLift[sys] = sysTopInk[sys];
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     // 每个系统下移「自身及之前各系统所需留白」之和：系统 s 的顶部离上
     // 一系统块底 = SYSTEM_GAP + 本系统所需留白，上一系统内容不会被压。
     std::vector<int> sysShift(systems, 0);
     int extraTotal = 0;
     for (int s = 0; s < systems; ++s) {
-        extraTotal += sysExtraForRows(sysRows[s]);
+        extraTotal += sysExtraForTop(sysRows[s], sysTopInk[s], annLift[s]);
         sysShift[s] = extraTotal;
     }
     const int W = LEFT + LABEL + BARS_PER_SYSTEM * MEAS_W + LEFT;
@@ -1827,7 +1887,9 @@ std::string render(const std::vector<SvgPart>& parts) {
                     if (pl.row < 0) continue;
                     const SvgAnn& a = m.anns[ai];
                     const int ax = x + pl.xrel;
-                    const int ay = yTop - ANN_BASE - pl.row * ANN_ROW_STEP;
+                    // 注记排在本系统最高墨迹之上（lift=0 时与旧版逐位相同）
+                    const int ay = yTop - annLift[sys] - ANN_BASE
+                                   - pl.row * ANN_ROW_STEP;
                     if (a.kind == AnnKind::Wedge) {
                         // 渐强「<」左窄右宽、渐弱「>」左宽右窄；中轴在基线
                         // 上方 4px（与 11px 文字视觉居中），开口半高 5px。
