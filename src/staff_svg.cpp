@@ -1418,6 +1418,122 @@ std::map<int, int> staffLowestInk(const SvgMeasure& m, int gap) {
     return out;
 }
 
+// 一段越出谱表顶线的墨迹（#138）：x 为相对小节左缘的区间，top 为相对
+// 本谱表顶线的上缘（越负越靠上）。
+struct UpInk {
+    int x1, x2, top;
+};
+
+// 谱表上方墨迹（相对本谱表顶线 staffY，v1.326.0 / #138）：staffLowestInk
+// 的镜像——符头上缘 -5、上方加线 -1、朝上符干 -1（连梁统一后的梁线按
+// planBeams 的 tipY 取）。每一音在 x±10 这一列里取全列最高（最小）的 top，
+// 因为朝上符干从符头一路竖到顶线以上，光看末端会漏掉它穿过歌词带那一截。
+//
+// 只收 top < 0 的列（越过本谱表顶线）逐列返回；调用方再按 x 区间与上一
+// 谱表的歌词字盒逐对求交，只对真交叠的列撑 gap——不能拿整谱表最高的
+// 一个点去一刀切。注意这里必须用「相对顶线」的 top，不能掺 planBeams
+// 的 tipY（那是带 staffY 的绝对值）：调用方会把 gap 当成下谱表顶线，
+// 而 gap 恰好是跨谱表避让要改的量，掺进来就互相咬着（实测会把
+// grand_lyric.mid 的 gap 从 71 连撑到 90）。planBeams 的 tipY 只取相对
+// 部分：dir 与 tipY - staffY，再叠加到 0 上。
+std::vector<UpInk> staffUpInk(const SvgMeasure& m, int staff) {
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    std::map<int, long> pen, lastX;
+    std::vector<int> nxv(m.notes.size());
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const auto& n = m.notes[ni];
+        int nx = 96;
+        if (n.chord) {
+            auto li = lastX.find(n.voice);
+            if (li != lastX.end()) nx = li->second;
+        } else {
+            nx = 96 + (int)(pen[n.voice] * usable / total);
+            pen[n.voice] += n.duration;
+            lastX[n.voice] = nx;
+        }
+        nxv[ni] = nx;
+    }
+    const SvgBeamPlan bp = planBeams(m, nxv, 0, 0);
+    std::vector<UpInk> out;
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const SvgNote& n = m.notes[ni];
+        if (n.rest) continue;
+        // 只看下一行谱表自己的音：同一小节里两行谱表的音都在 m.notes 里，
+        // 不滤会把本行（如第 1 小节高音谱表）的朝上符干当成「下一行」，把
+        // 根本没交叠的素材（grand_lyric.mid 默认歌词）的 gap 撑开。
+        if (std::max(1, n.staff) != staff) continue;
+        const int ny = noteY(m, n, 0);
+        const int nx = nxv[ni];
+        int colTop = ny - 5;                        // 符头上缘
+        if (ny <= -LINE_STEP)                       // 上方加线（x±10）
+            colTop = std::min(colTop, -LINE_STEP - 1);
+        if (n.type != "whole") {
+            const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
+            if (!down) {
+                // planBeams 以 yTop=0、gap=0 调，tipY 已是相对顶线的量。
+                const int tip = bp.tipY[ni] ? bp.tipY[ni] : ny - BEAM_STEM;
+                colTop = std::min(colTop, tip - 1);
+            }
+        }
+        if (colTop < 0) out.push_back(UpInk{nx - 10, nx + 10, colTop});
+    }
+    return out;
+}
+
+// 一段歌词的字盒（相对小节左缘的 x 区间 + 视觉行号，v1.326.0 / #138）：
+// 复刻 drawLyrics → placeLyric 的落位（右移避让 / 右缘截断 / 换行），
+// 给跨谱表避让提供「这一行的字到底占多宽」。返回 (x1, x2, row)。
+struct LyricBox {
+    int x1, x2, row, staff;
+};
+std::vector<LyricBox> lyricBoxes(const SvgMeasure& m, int measureLeft) {
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    const int right = measureLeft + MEAS_W - 2;
+    const int maxLeft = right - LYRIC_MAX;
+    std::map<int, long> pen, lastX;
+    std::vector<int> nxv(m.notes.size());
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const auto& n = m.notes[ni];
+        int nx = measureLeft + 96;
+        if (n.chord) {
+            auto li = lastX.find(n.voice);
+            if (li != lastX.end()) nx = li->second;
+        } else {
+            nx = measureLeft + 96 + (int)(pen[n.voice] * usable / total);
+            pen[n.voice] += n.duration;
+            lastX[n.voice] = nx;
+        }
+        nxv[ni] = nx;
+    }
+    std::vector<LyricBox> out;
+    std::map<int, std::vector<std::pair<int, int>>> ranges;
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const SvgNote& n = m.notes[ni];
+        const int st = std::max(1, n.staff);
+        for (const auto& ly : n.lyrics) {
+            const bool dash = ly.text.empty() && ly.extend;
+            const int lx0 = nxv[ni] - (dash ? 4 : 6);
+            LyricSlot sl;
+            bool placed = false;
+            for (int shift = 0; shift <= 32; ++shift) {
+                if (placeLyric(ly.text, dash, lx0, measureLeft,
+                               st * 100 + ly.row + shift, ranges, sl)) {
+                    sl.row = ly.row + shift;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) sl = LyricSlot{lx0, 0, ly.row, ""};
+            ranges[st * 100 + sl.row].push_back(
+                std::make_pair(sl.lx, sl.lx + sl.w));
+            out.push_back(LyricBox{sl.lx, sl.lx + sl.w, sl.row, st});
+        }
+    }
+    return out;
+}
+
 // 本小节该谱表最多有几行歌词（按 <lyric number> 首次出现顺序分行，与
 // buildScore 的 ly.row 同口径）。用于撑开下方空间，避免末行压到下一行谱表。
 // 预排每小节各谱表的歌词视觉行数（#133）：复用 placeLyric 与 render 相同的
@@ -1496,9 +1612,11 @@ std::string render(const std::vector<SvgPart>& parts) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
             std::map<int, int> lowest, rows;
+            int staffCount = 1;
             for (int mi = sys * BARS_PER_SYSTEM;
                  mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
                 const SvgMeasure& m = p.measures[mi];
+                staffCount = std::max(staffCount, m.staves);
                 for (const auto& kv : staffLowestInk(m, 0))
                     lowest[kv.first] = std::max(lowest[kv.first], kv.second);
                 const auto vrows = lyricVisualRows(
@@ -1518,6 +1636,52 @@ std::string render(const std::vector<SvgPart>& parts) {
                         (rows[st] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
                     staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
                                                     rowsBottom + 4);
+                }
+            }
+            // 跨谱表避让（v1.326.0 / #138）：上一行谱表的歌词不能撞上下一行
+            // 谱表**向上**伸出的墨迹（低音谱表的朝上符干 / 符头 / 上方加线）。
+            // staffLowestInk 只管往下伸的那一侧，所以旧的 gap 公式对「歌词带
+            // 下沿 vs 第二谱表向上墨迹」没有任何约束：grand_staff.mid 加
+            // --lyrics melisma.lrc 时「五」被第二谱表 C2 的朝上符干穿过、
+            // 「七」压住 G2 符头，xml_structure.mid 同形各 2 处。
+            //
+            // 判定必须按 x 区间逐对做（不能拿整谱表最高的一个点）：
+            // grand_staff_wedge.mid / staff_switch.mid 的 gap 已由旧公式撑到
+            // 71，向上墨迹（朝上符干）横向落在第 1 小节 x≈525、歌词在
+            // x=450..527 末行且基线 221，两者根本没交叠；若只看「最高墨迹」
+            // 会把它们的 gap 再撑到 80，导致第二谱表歌词基线整体下移 9px。
+            //
+            // 注意 staffCount 取本系统所有小节的 m.staves，不能用 maxStaves：
+            // 后者只数「有歌词的谱表」，外部 LRC 全部词挂在第一谱表时它是 1，
+            // 循环一次都不跑（修复后实测仍碰撞即此因）。
+            for (int st = 1; st < staffCount; ++st) {
+                if (rows[st] <= 0) continue;
+                // 本谱表在默认 gap 下的歌词带下沿（相对本谱表顶线）。
+                const int lyricBottom = LYRIC_BASE + lyricDrop[sys][pi][st] +
+                    (rows[st] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                for (int mi = sys * BARS_PER_SYSTEM;
+                     mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
+                    const SvgMeasure& m = p.measures[mi];
+                    if (m.staves <= st) continue;
+                    const std::vector<UpInk> up = staffUpInk(m, st + 1);
+                    if (up.empty()) continue;
+                    const int measureLeft = LEFT + LABEL + (mi % BARS_PER_SYSTEM) * MEAS_W;
+                    const std::vector<LyricBox> boxes = lyricBoxes(m, measureLeft);
+                    for (const auto& b : boxes) {
+                        if (b.staff != st) continue;
+                        const int lx1 = b.x1 - measureLeft;
+                        const int lx2 = b.x2 - measureLeft;
+                        for (const auto& ink : up) {
+                            if (lx1 >= ink.x2 || lx2 <= ink.x1) continue;   // 横向不交叠
+                            // 墨迹顶 = 下谱表顶线(gap) + ink.top。当前 gap 下
+                            // 已被歌词带下沿压住才需要撑；不能让歌词带反着
+                            // 落到墨迹上方去（那会越撑越松）。
+                            const int inkTopAbs = staffGapSys[sys][pi] + ink.top;
+                            if (lyricBottom <= inkTopAbs + LYRIC_CLEAR) continue;
+                            staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
+                                                            lyricBottom + LYRIC_CLEAR - ink.top);
+                        }
+                    }
                 }
             }
             if (rows[maxStaves] > 0 && lyricDrop[sys][pi][maxStaves] > 0) {

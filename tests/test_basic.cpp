@@ -17723,6 +17723,59 @@ int main() {
                            "data-row=\"1\">\xe5\xaf\x85</text>") != std::string::npos,
                   "密集双声部首字与换行首字精确坐标（复检收敛后不回退到旧叠字位）");
         }
+        // v1.326.0: 跨谱表避让（#138）：上一行谱表歌词带不得被下一行谱表
+        // 向上越出顶线的墨迹（低音谱表朝上符干 / 符头）穿过。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<staves>2</staves>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto note = [](const char* step, int octv, int voice, int staff,
+                           const std::string& txt) {
+                return std::string("<note><pitch><step>") + step + "</step><octave>" +
+                    std::to_string(octv) + "</octave></pitch><duration>480</duration><voice>" +
+                    std::to_string(voice) + "</voice><type>quarter</type><staff>" +
+                    std::to_string(staff) + "</staff>" +
+                    (txt.empty() ? std::string()
+                                 : std::string("<lyric number=\"1\"><syllabic>single</syllabic>"
+                                               "<text>") + txt + "</text></lyric>") +
+                    "</note>";
+            };
+            // 甲：谱表 2 的 C3 朝上符干越出顶线（top=-10），正落在谱表 1 歌词
+            //     带（x≈236..247）横向范围内 → gap 从 64 撑到 80。
+            const std::string hit = head +
+                note("C", 5, 1, 1, "\xe4\xba\x94") +
+                "<backup><duration>480</duration></backup>" +
+                note("C", 3, 2, 2, "") + tail;
+            const std::string hitSvg = renderStaffSvg(hit);
+            // 谱表 2 顶线 = 谱表 1 顶线(60) + gap：gap=80 → 140 起（五线谱 140..180）
+            check(hitSvg.find("class=\"staff\" x1=\"150\" y1=\"140\"") != std::string::npos &&
+                  hitSvg.find("class=\"staff\" x1=\"150\" y1=\"160\"") != std::string::npos,
+                  "下一谱表朝上符干压到上一谱表歌词带时 gap 撑到 80（staff2 顶线 140）");
+            check(hitSvg.find("class=\"lyric\" x=\"240\" y=\"125\"") != std::string::npos,
+                  "跨谱表避让不改上一谱表歌词基线（staffY+65=125）");
+            // 乙：同一列换到 C2（符干朝下、不越顶线）→ gap 保持默认 64。
+            const std::string miss = head +
+                note("C", 5, 1, 1, "\xe4\xba\x94") +
+                "<backup><duration>480</duration></backup>" +
+                note("C", 2, 2, 2, "") + tail;
+            const std::string missSvg = renderStaffSvg(miss);
+            check(missSvg.find("class=\"staff\" x1=\"150\" y1=\"124\"") != std::string::npos &&
+                  missSvg.find("class=\"staff\" x1=\"150\" y1=\"144\"") != std::string::npos,
+                  "下一谱表没有向上越出顶线的墨迹时 gap 不撑（staff2 顶线仍是 124）");
+            // 丙：谱表 1 没歌词时也没有带可撞，gap 保持 64。
+            const std::string noLy = head +
+                note("C", 5, 1, 1, "") +
+                "<backup><duration>480</duration></backup>" +
+                note("C", 3, 2, 2, "") + tail;
+            const std::string noLySvg = renderStaffSvg(noLy);
+            check(noLySvg.find("class=\"staff\" x1=\"150\" y1=\"124\"") != std::string::npos,
+                  "上一谱表无歌词时不撑 gap（staff2 顶线 124）");
+        }
         // v1.323.0: 歌词同行避让两处修正（#135）。
         {
             const std::string head =

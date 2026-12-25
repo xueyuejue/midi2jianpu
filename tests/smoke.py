@@ -9317,6 +9317,42 @@ def main():
         check(all(int(r[0]) + _display_width(r[3]) <= 358 for r in rows208),
               "16 字全部不越出小节右边界 358",
               max(int(r[0]) + _display_width(r[3]) for r in rows208))
+    group("[209] v1.326.0 跨谱表避让：外部 LRC 下大谱表歌词不撞下一谱表向上墨迹（#138）")
+    # 旧版 staffLowestInk 只管本谱表往下伸的墨迹，第二谱表朝上的符干 / 符头
+    # 伸到第一谱表歌词带里（grand_staff.mid / xml_structure.mid 各 2 处）。
+    mlrc209 = os.path.join(FIXTURES, "melisma.lrc")
+    for _name209 in ("grand_staff.mid", "xml_structure.mid"):
+        _mid209 = os.path.join(FIXTURES, _name209)
+        _x209 = os.path.join(tmp, _name209.replace(".mid", "_138.xml"))
+        _s209 = os.path.join(tmp, _name209.replace(".mid", "_138.svg"))
+        rc209, _, se209 = run(exe, _mid209, "--musicxml", _x209, "--svg", _s209,
+                              "--lyrics", mlrc209)
+        check(rc209 == 0, "%s 加外部歌词导出成功" % _name209, se209[-200:])
+        if rc209 == 0:
+            from check_staff_svg import lyric_position_errors, _STAFF_GAP
+            xr209 = ET.parse(_x209).getroot()
+            sr209 = ET.parse(_s209).getroot()
+            errs209 = lyric_position_errors(xr209, sr209)
+            check(not errs209,
+                  "%s 加外部 LRC 歌词落位零碰撞（低音谱表朝上符干不穿第一谱表歌词）" % _name209,
+                  str(errs209[:4]))
+            t209 = open(_s209, encoding="utf-8").read()
+            # 按 x1 切组取每组最小 y：同一系统里两行谱表共用一个 x1，
+            # 五行一组，两行即两组；staff2 顶线（第二组最小 y）必须比
+            # staff1 顶线（第一组最小 y）大出默认 gap 64 以上。
+            _grp209 = {}
+            for _xm209, _ym209 in re.findall(
+                    r'<line class="staff" x1="(\d+)" y1="(\d+)"', t209):
+                _grp209.setdefault(_xm209, set()).add(int(_ym209))
+            _gap209 = []
+            for _gx209, _gy209 in _grp209.items():
+                _yy209 = sorted(_gy209)
+                if len(_yy209) == 10:
+                    _gap209.append(_yy209[5] - _yy209[0])
+            check(any(g > _STAFF_GAP for g in _gap209),
+                  "%s 的 gap 因跨谱表避让而撑开（staff2 顶线 - staff1 顶线 = %s > 64）"
+                  % (_name209, _gap209 if _gap209 else "?"),
+                  str(sorted(_grp209.items())[:4]))
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

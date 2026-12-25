@@ -2213,6 +2213,174 @@ def _glyph_layout(xml_root):
     return val
 
 
+def _up_ink(meas, staves, clef1, staff):
+    """下一行谱表向上越出顶线的墨迹（#138，v1.326.0）：staff_svg.cpp 的
+    staffUpInk 镜像——只取 <staff> 等于 staff 的音，按 x 列返回 (x1, x2,
+    top)，top 为相对本谱表顶线的最高（最小）上缘。朝上符干 -1、符头上缘
+    -5、上方加线 -1（最靠上那条恒为 -10）。"""
+    total = _measure_ticks(meas)
+    usable = _MEAS_W - 110
+    pen, last_x = {}, {}
+    notes = []
+    for note in meas.findall("note"):
+        voice = _note_voice(note)
+        is_chord = note.find("chord") is not None
+        dur = _dur_text(note)
+        if is_chord:
+            nx = last_x.get(voice, 96)
+        else:
+            nx = 96 + int(pen.get(voice, 0) * usable / total)
+            pen[voice] = pen.get(voice, 0) + dur
+            last_x[voice] = nx
+        st = _staff_of(note)
+        rest = note.find("rest") is not None
+        if rest:
+            ty = note.findtext("type", "quarter") or "quarter"
+            ny = {"whole": 18, "half": 16}.get(ty, 20)
+        else:
+            pit = note.find("pitch")
+            step = pit.findtext("step", "C") if pit is not None else "C"
+            octv = _int_child(pit, "octave", 4) if pit is not None else 4
+            dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+            bottom = 18 if (clef1 == "F" or (staves > 1 and st == 2)) else 30
+            ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
+        notes.append({"voice": voice, "chord": is_chord, "staff": st,
+                      "rest": rest, "x": nx, "y": ny,
+                      "type": note.findtext("type", "") or "",
+                      "beams": [(_attr_int(b, "number", 1),
+                                 (b.text or "").strip())
+                                for b in note.findall("beam")
+                                if (b.text or "").strip()]})
+    # 与 _lyric_layout 同一套 planBeams 口径求 dir / tipY（相对顶线）
+    dirs, tips = {}, {}
+    ev = [i for i, r in enumerate(notes) if not r["chord"] and r["beams"]]
+    e = 0
+    while e < len(ev):
+        a = ev[e]
+        if _beam_state(notes[a], 1) != "begin":
+            e += 1
+            continue
+        grp = [a]
+        j = e + 1
+        gv, gst = notes[a]["voice"], notes[a]["staff"]
+        while j < len(ev):
+            k = ev[j]
+            if notes[k]["voice"] != gv or notes[k]["staff"] != gst:
+                break
+            grp.append(k)
+            if _beam_state(notes[k], 1) == "end":
+                j += 1
+                break
+            j += 1
+        e = j
+        mid = 20
+        best, bestd = 0, abs(notes[grp[0]]["y"] - mid)
+        for t in range(1, len(grp)):
+            d = abs(notes[grp[t]]["y"] - mid)
+            if d > bestd:
+                bestd, best = d, t
+        down = notes[grp[best]]["y"] <= mid
+
+        def stem_x(t):
+            return notes[grp[t]]["x"] + (6 if down else -6)
+
+        tips0 = [notes[k]["y"] + (_BEAM_STEM if down else -_BEAM_STEM)
+                 for k in grp]
+        x_first, x_last = stem_x(0), stem_x(len(grp) - 1)
+        span = x_last - x_first
+
+        def raw(x):
+            if span <= 0:
+                return tips0[0]
+            return tips0[0] + _tdiv((tips0[-1] - tips0[0]) * (x - x_first), span)
+
+        shift = 0
+        for t in range(len(grp)):
+            x = stem_x(t)
+            need = ((notes[grp[t]]["y"] + _BEAM_STEM) - raw(x) if down
+                    else raw(x) - (notes[grp[t]]["y"] - _BEAM_STEM))
+            if need > shift:
+                shift = need
+
+        def base(x):
+            return raw(x) + (shift if down else -shift)
+
+        for t, k in enumerate(grp):
+            dirs[k] = 1 if down else -1
+            tips[k] = base(stem_x(t))
+    out = []
+    for ni, r in enumerate(notes):
+        if r["rest"] or r["staff"] != staff:
+            continue
+        ny = r["y"]
+        col_top = ny - 5
+        if ny <= -_LINE_STEP:
+            col_top = min(col_top, -_LINE_STEP - 1)
+        if r["type"] != "whole":
+            dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
+            if not dn:
+                tip = tips[ni] if ni in tips else ny - _BEAM_STEM
+                col_top = min(col_top, tip - 1)
+        if col_top < 0:
+            out.append((r["x"] - 10, r["x"] + 10, col_top))
+    return out
+
+
+def _lyric_boxes(meas, measure_left):
+    """小节内每条歌词的字盒 (x1, x2, row, staff)（#138，v1.326.0）：
+    staff_svg.cpp 的 lyricBoxes 镜像，复刻 placeLyric 的避让/截断/换行。"""
+    total = _measure_ticks(meas)
+    usable = _MEAS_W - 110
+    right = measure_left + _MEAS_W - 2
+    max_left = right - _lyric_max_width()
+    pen, last_x = {}, {}
+    nxv = []
+    for note in meas.findall("note"):
+        voice = _note_voice(note)
+        is_chord = note.find("chord") is not None
+        dur = _dur_text(note)
+        if is_chord:
+            nx = last_x.get(voice, measure_left + 96)
+        else:
+            nx = measure_left + 96 + (pen.get(voice, 0) * usable) // total
+            pen[voice] = pen.get(voice, 0) + dur
+            last_x[voice] = nx
+        nxv.append((note, nx))
+    out = []
+    ranges = {}
+    verse_row = {}
+    for note, nx in nxv:
+        st = _staff_of(note)
+        for ly in note.findall("lyric"):
+            txt = ly.findtext("text") or ""
+            ext = ly.find("extend") is not None
+            if not txt and not ext:
+                continue
+            num = _attr_int(ly, "number", 1)
+            vr = verse_row.setdefault(st, {})
+            if num not in vr:
+                vr[num] = len(vr)
+            row0 = vr[num]
+            shown = _fold_svg_text(txt if txt else "\u2014")
+            dash = (not txt) and ext
+            lx0 = nx - (4 if dash else 6)
+            placed = None
+            for ovf in range(33):
+                r = row0 + ovf
+                got = _place_lyric(shown, ext, lx0, right, max_left,
+                                   ranges.get((st, r), []))
+                if got is not None:
+                    placed = (r, got[0], got[1])
+                    break
+            if placed is None:
+                placed = (row0, lx0, "")
+            row, lx, shown = placed
+            ranges.setdefault((st, row), []).append(
+                (lx, lx + _display_width(shown)))
+            out.append((lx, lx + _display_width(shown), row, st))
+    return out
+
+
 def _lyric_layout(xml_root):
     """歌词基线避让镜像（#132，v1.320.0）：与 staff_svg.cpp 的
     staffLowestInk / maxLyricRows / render 预排同口径——按系统×声部×谱表
@@ -2369,6 +2537,41 @@ def _lyric_layout(xml_root):
                 if d > 0 and st < max_staves:
                     rb = _LYRIC_BASE + d + (rows[st] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT
                     gap[sys][pi] = max(gap[sys][pi], rb + 4)
+            # 跨谱表避让（#138，v1.326.0）：上一行谱表的歌词带 vs 下一行谱表
+            # 向上越出顶线的墨迹，与 staff_svg.cpp 的 render 预排同口径——
+            # 只在 x 区间有交叠且当前 gap 下真的被压住时才撑。staff_count 取
+            # 本系统所有小节的 staves，不能用 max_staves（外部 LRC 词全挂在
+            # 第一谱表时 max_staves=1，循环一次都不跑）。
+            staff_count = 1
+            for mi in range(sys * BARS_PER_SYSTEM,
+                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                staff_count = max(staff_count, state[pi][mi][0])
+            for st in range(1, staff_count):
+                if rows.get(st, 0) <= 0:
+                    continue
+                lyric_bottom = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
+                                (rows[st] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                for mi in range(sys * BARS_PER_SYSTEM,
+                                min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                    meas = measures[mi]
+                    staves, clef1 = state[pi][mi]
+                    if staves <= st:
+                        continue
+                    up = _up_ink(meas, staves, clef1, st + 1)
+                    if not up:
+                        continue
+                    mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                    for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
+                        if bst != st:
+                            continue
+                        lx1, lx2 = bx1 - mleft, bx2 - mleft
+                        for (ix1, ix2, itop) in up:
+                            if lx1 >= ix2 or lx2 <= ix1:
+                                continue
+                            if lyric_bottom <= gap[sys][pi] + itop + _LYRIC_CLEAR:
+                                continue
+                            gap[sys][pi] = max(gap[sys][pi],
+                                               lyric_bottom + _LYRIC_CLEAR - itop)
             if rows.get(max_staves, 0) > 0 and drop[(sys, pi, max_staves)] > 0:
                 rb = (_LYRIC_BASE + drop[(sys, pi, max_staves)] +
                       (rows[max_staves] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
@@ -4539,6 +4742,40 @@ def self_test():
     d_errs = lyric_position_errors(dense_xml, d_bad)
     check(any(e[0] == "同行歌词叠字" for e in d_errs),
           "独立尺子能抓出密集双声部右移后的同行叠字（旧版 6 处）")
+    # ---- v1.326.0：跨谱表避让（#138）----
+    # 甲：上一行谱表歌词带与下一行谱表向上伸出顶线的墨迹（低音谱表朝上
+    #     符干 / 符头）横向交叠时，gap 必须撑到墨迹顶在歌词带下沿之外。
+    xs_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions><staves>2</staves>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+        '<note><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff>'
+        '<lyric number="1"><text>五</text></lyric></note>'
+        '<backup><duration>480</duration></backup>'
+        '<note><pitch><step>C</step><octave>3</octave></pitch><duration>480</duration>'
+        '<voice>2</voice><type>quarter</type><staff>2</staff></note>'
+        '</measure></part></score-partwise>')
+    _, g_xs, _, _, _ = _lyric_layout(xs_xml)
+    check(g_xs[0][0] > _STAFF_GAP,
+          "下一谱表朝上符干压到上一谱表歌词带时撑开 gap：%s" % g_xs[0][0])
+    # 乙：同一列墨迹不在歌词带横向范围内 / 没有歌词时，gap 保持默认。
+    xs2_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions><staves>2</staves>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+        '<note><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff>'
+        '<lyric number="1"><text>五</text></lyric></note>'
+        '<backup><duration>480</duration></backup>'
+        '<note><pitch><step>C</step><octave>2</octave></pitch><duration>480</duration>'
+        '<voice>2</voice><type>quarter</type><staff>2</staff></note>'
+        '</measure></part></score-partwise>')
+    _, g_xs2, _, _, _ = _lyric_layout(xs2_xml)
+    check(g_xs2[0][0] == _STAFF_GAP,
+          "下一谱表没有向上越出顶线的墨迹时 gap 不撑：%s" % g_xs2[0][0])
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 
@@ -4565,6 +4802,10 @@ def main():
     pieces = sorted(glob.glob(os.path.join(FIXTURES, "*.mid")))
     if len(pieces) < MIN_PIECES:
         print("X 素材不足 %d 份（实测 %d），本次未核" % (MIN_PIECES, len(pieces)))
+        return 1
+    lrc = os.path.join(FIXTURES, "melisma.lrc")
+    if not os.path.exists(lrc):
+        print("X 缺少外部歌词素材: " + lrc)
         return 1
     bad = []
     with tempfile.TemporaryDirectory(prefix="m2j_staff_") as tmp:
@@ -4598,6 +4839,26 @@ def main():
             rc3, _, svg_2 = run(exe, mid, ["--svg", os.path.join(tmp, "a.svg")], tmp)
             if rc3 != 0 or svg_2 != svg_text:
                 bad.append((name, "SVG 逐字节重跑", "rc=%d" % rc3))
+            # 外部 LRC 路径（#138，v1.326.0）：之前主循环只跑默认（内置歌词），
+            # 外部歌词全挂在第一谱表时上一行谱表歌词被下一谱表朝上符干 /
+            # 符头穿过去的碰撞（grand_staff.mid / xml_structure.mid）就漏了。
+            # 注意 run() 固定读 tmp/a.xml 与 tmp/a.svg，输出路径也必须写这两个，
+            # 否则读不到文件（实测报成「外部 LRC 导出失败 rc=0」）。
+            rc4, xml_lrc, svg_lrc = run(
+                exe, mid, ["--musicxml", os.path.join(tmp, "a.xml"),
+                           "--svg", os.path.join(tmp, "a.svg"),
+                           "--lyrics", lrc], tmp)
+            if rc4 != 0 or not xml_lrc or not svg_lrc:
+                bad.append((name, "外部 LRC 导出失败", "rc=%d" % rc4))
+                continue
+            try:
+                xr2 = ET.fromstring(xml_lrc)
+                sr2 = ET.fromstring(svg_lrc)
+            except ET.ParseError as e:
+                bad.append((name, "外部 LRC 严格解析", str(e)))
+                continue
+            for item in lyric_position_errors(xr2, sr2):
+                bad.append((name, "外部 LRC " + item[0], "%s/%s" % (item[1], item[2])))
     if bad:
         print("X SVG 五线谱对账失败 %d 处：" % len(bad))
         for row in bad[:25]:

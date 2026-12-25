@@ -7680,6 +7680,68 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.326.0：跨谱表避让（#138）----
+// 外部 LRC 全挂在第一谱表时，第二谱表朝上符干 / 符头不得穿过第一谱表歌词。
+{
+  const lrcPath = path.join(FIXTURES, 'melisma.lrc');
+  if (existsSync(lrcPath)) {
+    const lrc209 = readFileSync(lrcPath, 'utf8');
+    for (const name of ['grand_staff.mid', 'xml_structure.mid']) {
+      const mid = path.join(FIXTURES, name);
+      if (!existsSync(mid)) continue;
+      const c = makeCaller(mod);
+      c.setMidi(new Uint8Array(readFileSync(mid)));
+      c.setLyrics(lrc209);
+      const svg = c.call('midi2jianpu_staff_svg', -1, 1) || '';
+      // 按 x1 分组（同一系统里五行是一组）：大谱表只有 5 条顶线累加时
+      // 不能用 ys[5] 这种「唯一 y 的第 6 个」——它只在单系统单声部素材里
+      // 才等于 staff2 顶线。这里按 x1 切组，每组取最小 y = 该谱表顶线，
+      // 两谱表就是「staff2 顶线 - staff1 顶线」这个真实 gap。
+      const byX = new Map();
+      for (const mm of svg.matchAll(/<line class="staff" x1="(\d+)" y1="(\d+)"/g)) {
+        const x1 = +mm[1], y = +mm[2];
+        if (!byX.has(x1)) byX.set(x1, new Set());
+        byX.get(x1).add(y);
+      }
+      let gapOk = false;
+      for (const [, ys0] of byX) {
+        const yy = [...ys0].sort((a, b) => a - b);
+        if (yy.length === 10 && yy[5] > yy[0] + 64) { gapOk = true; break; }
+      }
+      check(gapOk, `WASM ${name} 外部 LRC 下跨谱表避让撑开 gap（staff2 顶线 > staff1 顶线 + 64）`,
+        [...byX.keys()].join('/'));
+      // 独立几何尺子：歌词字盒 (x, x+w, y-12, y+2) 与 stem/notehead/ledger 不得相交
+      const shapes = [];
+      for (const m of svg.matchAll(/<ellipse class="notehead" cx="([\-\d.]+)" cy="([\-\d.]+)"/g)) {
+        const cx = +m[1], cy = +m[2];
+        shapes.push(['notehead', cx - 6, cx + 6, cy - 5, cy + 5]);
+      }
+      for (const m of svg.matchAll(/<line class="stem" x1="([\-\d.]+)" y1="([\-\d.]+)" x2="([\-\d.]+)" y2="([\-\d.]+)"/g)) {
+        const x1 = +m[1], y1 = +m[2], x2 = +m[3], y2 = +m[4];
+        shapes.push(['stem', Math.min(x1, x2) - 1, Math.max(x1, x2) + 1,
+                     Math.min(y1, y2) - 1, Math.max(y1, y2) + 1]);
+      }
+      for (const m of svg.matchAll(/<line class="ledger" x1="([\-\d.]+)" y1="([\-\d.]+)" x2="([\-\d.]+)"/g)) {
+        const x1 = +m[1], yy = +m[2], x2 = +m[3];
+        shapes.push(['ledger', Math.min(x1, x2), Math.max(x1, x2), yy - 1, yy + 1]);
+      }
+      const width = t => [...t].reduce((w, ch) => w + (ch.codePointAt(0) >= 0x2E80 ? 11 : 7), 0);
+      let hits = 0;
+      for (const m of svg.matchAll(/<text class="lyric" x="(\d+)" y="(\d+)"[^>]*>([^<]*)<\/text>/g)) {
+        const x0 = +m[1], y0 = +m[2], w = width(m[3]);
+        if (w <= 0) continue;
+        const box = [x0, x0 + w, y0 - 12, y0 + 2];
+        for (const s2 of shapes) {
+          if (Math.max(box[0], s2[1]) < Math.min(box[1], s2[2])
+              && Math.max(box[2], s2[3]) < Math.min(box[3], s2[4])) hits++;
+        }
+      }
+      check(hits === 0, `WASM ${name} 外部 LRC 歌词与 stem/notehead/ledger 零碰撞`,
+        'hits=' + hits);
+    }
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);
