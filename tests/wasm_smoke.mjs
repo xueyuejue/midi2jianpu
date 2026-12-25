@@ -7742,6 +7742,41 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.327.0：系统块高兜住底谱表最低墨迹（#139）----
+// #138 撑开 gap 后底谱表随 gap 下移，part_h 若仍按默认 150，低音 C2 的下
+// 加线会掉到块底 190 之外（y=200）。修复后无条件按 staffCount 与底谱表
+// 真实下沿补 part_h：默认 20+64+65+4=153（SVG 高 273），
+// grand_staff + 外部 LRC 20+80+65+4=169（SVG 高 289）。
+{
+  const mid = path.join(FIXTURES, 'grand_staff.mid');
+  const lrcPath = path.join(FIXTURES, 'melisma.lrc');
+  if (existsSync(mid) && existsSync(lrcPath)) {
+    const lrc = readFileSync(lrcPath, 'utf8');
+    const c0 = makeCaller(mod);
+    c0.setMidi(new Uint8Array(readFileSync(mid)));
+    const svg0 = c0.call('midi2jianpu_staff_svg', -1, 1) || '';
+    const c1 = makeCaller(mod);
+    c1.setMidi(new Uint8Array(readFileSync(mid)));
+    c1.setLyrics(lrc);
+    const svg1 = c1.call('midi2jianpu_staff_svg', -1, 1) || '';
+    const hOf = s => {
+      const m = s.match(/height="(\d+)"/);
+      return m ? +m[1] : -1;
+    };
+    check(hOf(svg0) === 273,
+      `WASM grand_staff 默认块高补到 153（SVG 高 ${hOf(svg0)}）`);
+    check(hOf(svg1) === 289,
+      `WASM grand_staff + 外部 LRC 块高补齐到 169（SVG 高 ${hOf(svg1)}）`);
+    // 独立几何尺子：块底 = 20(TOP) + 20(块内上留白) + 169 = 209，最低下加线
+    // 不得越过去（旧版 y=200 越出块底 190）。
+    let ledMax = -1;
+    for (const m of svg1.matchAll(/<line class="ledger" x1="\d+" y1="(\d+)"/g))
+      ledMax = Math.max(ledMax, +m[1]);
+    check(ledMax > 0 && ledMax <= 209,
+      `WASM 底谱表最低加线 y=${ledMax} 不越过块底 209`);
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

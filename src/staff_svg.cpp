@@ -1684,11 +1684,30 @@ std::string render(const std::vector<SvgPart>& parts) {
                     }
                 }
             }
-            if (rows[maxStaves] > 0 && lyricDrop[sys][pi][maxStaves] > 0) {
-                const int rowsBottom = LYRIC_BASE + lyricDrop[sys][pi][maxStaves] +
-                    (rows[maxStaves] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+            // 块高必须兜住最底下一行谱表的墨迹（#139，v1.327.0）。
+            // 旧式只在「底部谱表自己有歌词且 drop>0」时才重算 part_h：
+            //   * #138 撑开 gap 后底部谱表整块随 gap 下移，外部 LRC 全部词挂
+            //     staff 1 时底谱表没词，part_h 仍是默认 150，低音 C2 的下加线
+            //     掉到块底 190 之外（实测 y=200），压进 SYSTEM_GAP；
+            //   * 极低音（pitch0 / octave_extremes / bend_octave / grand_staff_wedge）
+            //     的下加线本来就超过 150 的默认块高（最多越出 65px）。
+            // 现在一律按 staffCount 与底谱表真实下沿（最低墨迹、有歌词时取
+            // 歌词带下沿的较大者）算一次，取 max 保留默认 PART_H 的余量。
+            //
+            // staffCount 而不是 maxStaves：maxStaves 只数「有歌词的谱表」，
+            // 外部 LRC 下它是 1，底部谱表（staff 2）根本不在其中。
+            {
+                const int bottomSt = staffCount;
+                int bottomExtent = 0;
+                auto li = lowest.find(bottomSt);
+                if (li != lowest.end()) bottomExtent = li->second;
+                if (rows[bottomSt] > 0) {
+                    const int rb = LYRIC_BASE + lyricDrop[sys][pi][bottomSt] +
+                        (rows[bottomSt] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                    bottomExtent = std::max(bottomExtent, rb);
+                }
                 partHSys[sys][pi] = std::max(partHSys[sys][pi],
-                    20 + (maxStaves - 1) * staffGapSys[sys][pi] + rowsBottom + 4);
+                    20 + (staffCount - 1) * staffGapSys[sys][pi] + bottomExtent + 4);
             }
         }
     }

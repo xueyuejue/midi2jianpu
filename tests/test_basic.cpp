@@ -17776,6 +17776,62 @@ int main() {
             check(noLySvg.find("class=\"staff\" x1=\"150\" y1=\"124\"") != std::string::npos,
                   "上一谱表无歌词时不撑 gap（staff2 顶线 124）");
         }
+        // v1.327.0: 块高必须兜住最底下一行谱表的墨迹（#139）：#138 撑开 gap
+        // 后底部谱表整块下移，但 part_h 只在「底谱表自己有歌词且 drop>0」时
+        // 才重算——外部 LRC 全挂 staff 1 时 part_h 仍是 150，低音 C2 的下加线
+        // 掉到块底之外压进 SYSTEM_GAP。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<staves>2</staves>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto note = [](const char* step, int octv, int voice, int staff,
+                           const std::string& txt) {
+                return std::string("<note><pitch><step>") + step + "</step><octave>" +
+                    std::to_string(octv) + "</octave></pitch><duration>480</duration><voice>" +
+                    std::to_string(voice) + "</voice><type>quarter</type><staff>" +
+                    std::to_string(staff) + "</staff>" +
+                    (txt.empty() ? std::string()
+                                 : std::string("<lyric number=\"1\"><syllabic>single</syllabic>"
+                                               "<text>") + txt + "</text></lyric>") +
+                    "</note>";
+            };
+            auto heightOf = [](const std::string& svg) {
+                const size_t p = svg.find("height=\"");
+                return p == std::string::npos ? -1 : std::atoi(svg.c_str() + p + 8);
+            };
+            // 甲：staff1 带词（C5/D5）+ staff2 C3 朝上符干撑开 gap 到 80，
+            //     staff2 只有中音区音 → 块高仍由默认 part_h 150 给出。
+            const std::string shallow = head +
+                note("C", 5, 1, 1, "\xe4\xba\x94") +
+                note("D", 5, 1, 1, "\xe5\x85\xad") +
+                "<backup><duration>960</duration></backup>" +
+                note("C", 3, 2, 2, "") +
+                "<note><rest/><duration>480</duration><voice>2</voice>"
+                "<type>quarter</type><staff>2</staff></note>" + tail;
+            const std::string shallowSvg = renderStaffSvg(shallow);
+            // 乙：同一位置换成 C2（低音谱表下加两线，墨迹掉到 y=200）→ 块高
+            //     必须长大到 169（块底 40+169=209），否则 205 的下沿越出 190。
+            const std::string deep = head +
+                note("C", 5, 1, 1, "\xe4\xba\x94") +
+                note("D", 5, 1, 1, "\xe5\x85\xad") +
+                "<backup><duration>960</duration></backup>" +
+                note("C", 3, 2, 2, "") +
+                note("C", 2, 2, 2, "") + tail;
+            const std::string deepSvg = renderStaffSvg(deep);
+            check(deepSvg.find("class=\"staff\" x1=\"150\" y1=\"140\"") != std::string::npos &&
+                  deepSvg.find("class=\"staff\" x1=\"150\" y1=\"180\"") != std::string::npos,
+                  "底谱表有低音时 gap 仍由 #138 撑到 80（staff2 顶线 140）");
+            check(deepSvg.find("class=\"ledger\" x1=\"286\" y1=\"200\"") != std::string::npos,
+                  "C2 的下加线落在 y=200（块底之外，需块高兜住）");
+            const int hs = heightOf(shallowSvg), hd = heightOf(deepSvg);
+            check(hs == 270, "无低音时块高仍是默认 150（SVG 高 270）");
+            check(hd == 289, "底谱表墨迹更深时块高撑到 169（SVG 高 289，比默认多 19）");
+        }
         // v1.323.0: 歌词同行避让两处修正（#135）。
         {
             const std::string head =

@@ -9353,6 +9353,47 @@ def main():
                   "%s 的 gap 因跨谱表避让而撑开（staff2 顶线 - staff1 顶线 = %s > 64）"
                   % (_name209, _gap209 if _gap209 else "?"),
                   str(sorted(_grp209.items())[:4]))
+    group("[210] v1.327.0 系统块高必须兜住底谱表最低墨迹（#139）")
+    # #138 把 gap 从 64 撑到 80 后，底部谱表整块随 gap 下移；但 part_h 只在
+    # 「底谱表自己有歌词且 drop>0」时才重算——外部 LRC 全部词挂 staff 1 时
+    # 底谱表没词，part_h 仍是默认 150，低音 C2 的下加线掉到块底 190 之外
+    # （实测 y=200）。修复后无条件按 staffCount 与底谱表真实下沿补 part_h：
+    # 默认 20 + 64 + 65 + 4 = 153（SVG 高 270 → 273），
+    # 外部 LRC 撑 gap 后 20 + 80 + 65 + 4 = 169（SVG 高 289）。
+    _mlrc210 = os.path.join(FIXTURES, "melisma.lrc")
+    _mid210 = os.path.join(FIXTURES, "grand_staff.mid")
+    _sdef210 = os.path.join(tmp, "grand_staff_139_def.svg")
+    _slrc210 = os.path.join(tmp, "grand_staff_139_lrc.svg")
+    rc210a, _, _ = run(exe, _mid210, "--svg", _sdef210)
+    rc210b, _, _ = run(exe, _mid210, "--svg", _slrc210, "--lyrics", _mlrc210)
+    check(rc210a == 0 and rc210b == 0, "grand_staff 默认与外部 LRC 导出 SVG 均成功")
+    if rc210a == 0 and rc210b == 0:
+        from check_staff_svg import system_block_errors
+        h210a = int(re.search(r'height="(\d+)"',
+                              open(_sdef210, encoding="utf-8").read()).group(1))
+        t210 = open(_slrc210, encoding="utf-8").read()
+        h210b = int(re.search(r'height="(\d+)"', t210).group(1))
+        check(h210b > h210a,
+              "撑 gap 后系统块高随之增大（%d → %d）" % (h210a, h210b))
+        check(h210a == 273,
+              "默认路径按底谱表最低墨迹补到 153（SVG 高 273 = 20+64+65+4）",
+              str(h210a))
+        check(h210b == 289,
+              "块高按底谱表最低墨迹补齐到 169（SVG 高 289 = 20+80+65+4+块外 120）",
+              str(h210b))
+        # 独立几何尺子：最低的下加线 y=200 必须落在块底 40+169=209 之内。
+        _led210 = [int(y) for y in re.findall(
+            r'<line class="ledger" x1="\d+" y1="(\d+)"', t210)]
+        check(_led210 and max(_led210) <= 209,
+              "C2 的下加线不越过块底（最低 ledger y=%s ≤ 209）"
+              % (max(_led210) if _led210 else "?"), str(sorted(set(_led210))[-4:]))
+        # 判据入口也在同一份产物上跑一遍，防止主循环漏接这条判据
+        _x210 = os.path.join(tmp, "grand_staff_139.xml")
+        run(exe, _mid210, "--musicxml", _x210, "--svg", _slrc210, "--lyrics", _mlrc210)
+        _errs210 = system_block_errors(ET.parse(_x210).getroot(),
+                                       ET.parse(_slrc210).getroot())
+        check(not _errs210, "system_block_errors 在修复后的产物上零报错",
+              str(_errs210[:3]))
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

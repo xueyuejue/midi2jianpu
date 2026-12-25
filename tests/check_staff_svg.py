@@ -2572,11 +2572,18 @@ def _lyric_layout(xml_root):
                                 continue
                             gap[sys][pi] = max(gap[sys][pi],
                                                lyric_bottom + _LYRIC_CLEAR - itop)
-            if rows.get(max_staves, 0) > 0 and drop[(sys, pi, max_staves)] > 0:
-                rb = (_LYRIC_BASE + drop[(sys, pi, max_staves)] +
-                      (rows[max_staves] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
-                part_h[sys][pi] = max(part_h[sys][pi],
-                                      20 + (max_staves - 1) * gap[sys][pi] + rb + 4)
+            # 块高必须兜住最底下一行谱表的墨迹（#139，v1.327.0）：与
+            # staff_svg.cpp 同口径——按 staff_count 与底部谱表真实下沿
+            # （最低墨迹、有歌词时取歌词带下沿的较大者）算一次，取 max
+            # 保留默认 _PART_H 的余量。
+            bottom_ext = lowest.get(staff_count, 0)
+            if rows.get(staff_count, 0) > 0:
+                rb = (_LYRIC_BASE + drop.get((sys, pi, staff_count), 0) +
+                      (rows[staff_count] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                bottom_ext = max(bottom_ext, rb)
+            part_h[sys][pi] = max(
+                part_h[sys][pi],
+                20 + (staff_count - 1) * gap[sys][pi] + bottom_ext + 4)
     block_h = [sum(part_h[sys]) + _SYS_GAP for sys in range(systems)]
     block_start = [0] * systems
     for sys in range(1, systems):
@@ -2760,6 +2767,80 @@ def lyric_collision_errors(svg_root):
             if (max(box[0], eb[0]) < min(box[1], eb[1]) and
                     max(box[2], eb[2]) < min(box[3], eb[3])):
                 errs.append(("歌词压住" + cl, el.text or "", (x0, y0), eb))
+    return errs
+
+
+def system_block_errors(xml_root, svg_root):
+    """系统块高必须兜住本系统的全部墨迹（#139，v1.327.0）。
+
+    背景：#138 为「上一行歌词带 vs 下一行向上墨迹」撑开 staff gap 后，底部
+    谱表整块随 gap 下移；若底部谱表自己没有歌词（外部 LRC 全挂 staff 1），
+    part_h 仍是默认 150，低音 C2 的下加线掉到块底之外、压进 SYSTEM_GAP，
+    下一系统上方有注记行就会撞上。
+
+    判据不读实现里的 lowest：按 SVG 文档顺序，每个系统从「首part首小节
+    第一条谱线（x1 = 小节左缘，y1 = 该系统的 yTop）」起切一片，在这一片里
+    取实际画出的墨迹下沿（符头 +5 / 加线 +1 / 符干 +1 / 歌词 +2），核它不得
+    越过本系统块底（blockY + part_h，由 _lyric_layout 给出）。
+    """
+    drop, gap, part_h, block_h, block_start = _lyric_layout(xml_root)
+    shift = _sys_extra(xml_root)
+    systems = len(part_h)
+    ytops, limits = [], []
+    for s in range(systems):
+        y0 = _STAFF_TOP + block_start[s] + shift[s]
+        ytops.append(y0 + 20)
+        limits.append(y0 + sum(part_h[s]))
+    marks = {}
+    positioned = 0
+    for i, e in enumerate(svg_root.iter()):
+        if (e.get("class") or "") != "staff":
+            continue
+        try:
+            x1, y1 = int(e.get("x1", -1)), int(e.get("y1", -2))
+        except (TypeError, ValueError):
+            continue
+        if x1 < 0:
+            continue  # 轻壳自测不写坐标：无法核几何，整条判据不出声
+        positioned += 1
+        if x1 != _LEFT + _LABEL:
+            continue
+        for s, yt in enumerate(ytops):
+            if s not in marks and y1 == yt:
+                marks[s] = i
+    if positioned == 0:
+        return []
+    if len(marks) != systems:
+        return [("系统块切片不齐", systems, sorted(marks.keys()))]
+    order = sorted(marks.items(), key=lambda kv: kv[1])
+    bounds = [kv[1] for kv in order] + [10 ** 9]
+    errs = []
+    for s in range(systems):
+        lo, hi = bounds[s], bounds[s + 1]
+        worst = None
+        for i, e in enumerate(svg_root.iter()):
+            if i < lo or i >= hi:
+                continue
+            cl = e.get("class") or ""
+            try:
+                if cl == "notehead":
+                    y = float(e.get("cy")) + 5
+                elif cl == "ledger":
+                    y = float(e.get("y1")) + 1
+                elif cl == "stem":
+                    y = max(float(e.get("y1")), float(e.get("y2"))) + 1
+                elif cl == "lyric":
+                    y = float(e.get("y")) + 2
+                else:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if worst is None or y > worst[0]:
+                worst = (y, cl)
+        if worst is None:
+            continue
+        if worst[0] > limits[s]:
+            errs.append(("系统 %d 墨迹越过块底" % s, worst[0], limits[s]))
     return errs
 
 
@@ -3123,6 +3204,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(slur_position_errors(xml_root, svg_root))
     errs.extend(beam_position_errors(xml_root, svg_root))
     errs.extend(lyric_position_errors(xml_root, svg_root))
+    errs.extend(system_block_errors(xml_root, svg_root))
     errs.extend(annotation_position_errors(xml_root, svg_root))
     # 方向记号（words / tempo / dynamics）与楔形记号不属 PAIRS：一个
     # <direction> 可带多个 <direction-type>，楔形 stop 只收束不落笔。
@@ -4009,6 +4091,25 @@ def self_test():
         ("240", "122", "1", "0", "春"),
         ("240", "122", "2", "0", "spring")]))) >= 1,
         "两段歌词挤在同一行（旧版只留最后一条）被点名")
+    # ---- v1.327.0：系统块高兜住墨迹（#139）----
+    # ly_xml 是 1 系统 1 谱表无低音素材：part_h 仍是默认 150 → 块底 40+150=190，
+    # yTop=60。谱线 y1=60 用来切系统片，符头 cy+5 是墨迹下沿。
+    def blk_svg(cy):
+        return ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+            '<line class="staff" x1="150" y1="60" x2="360" y2="60"/>'
+            '<line class="staff" x1="150" y1="100" x2="360" y2="100"/>'
+            '<ellipse class="notehead" cx="246" cy="%d" rx="6" ry="4"/>'
+            '</g></svg>' % cy)
+    check(system_block_errors(ly_xml, blk_svg(100)) == [],
+          "墨迹下沿（cy+5=105）在块底 190 之内时不报错")
+    check(len(system_block_errors(ly_xml, blk_svg(190))) == 1,
+          "墨迹下沿（cy+5=195）越过块底 190 被点名")
+    check(len(system_block_errors(ly_xml, ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<line class="staff" x1="150" y1="70" x2="360" y2="70"/>'
+        '</g></svg>'))) == 1,
+          "谱线不在 yTop=60 上、切不出系统片时被点名（不静默放过）")
     # ---- v1.313.0：和弦名 / 方向记号落位与避让（#125）----
     # 4/4 四颗四分音（x0=150，tick 0/480/960/1920 → 锚点 x=246/271/296/346）：
     # C major(49) 占 246..295；G major 锚点 271 冲突右移到 298..347；A minor
