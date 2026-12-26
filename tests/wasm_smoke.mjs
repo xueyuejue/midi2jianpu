@@ -7867,6 +7867,99 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.330.0：演奏法记号纳入四向墨迹预算与避让（#142）----
+{
+  const lrcPath = path.join(FIXTURES, 'melisma.lrc');
+  const midTp = path.join(FIXTURES, 'track_pedal.mid');
+  const midOe = path.join(FIXTURES, 'octave_extremes.mid');
+  if (existsSync(lrcPath) && existsSync(midTp) && existsSync(midOe)) {
+    const exportSvg = (mid, lrc) => {
+      const c = makeCaller(mod);
+      c.setMidi(new Uint8Array(readFileSync(mid)));
+      c.setLyrics(lrc ? readFileSync(lrc, 'utf8') : '');
+      return c.call('midi2jianpu_staff_svg', -1, 1) || '';
+    };
+    // 独立几何尺子：从 SVG 实际画出的记号形状取盒、弧线 80 点采样，
+    // 不读实现里的外推量。
+    const scan = (svg) => {
+      const arts = [], arcs = [], lyrics = [];
+      const boxOf = (tag, attrs) => {
+        if (tag === 'circle')
+          return [+attrs.cx - 2, +attrs.cx + 2, +attrs.cy - 2, +attrs.cy + 2];
+        if (tag === 'line')
+          return [Math.min(+attrs.x1, +attrs.x2) - 1,
+            Math.max(+attrs.x1, +attrs.x2) + 1,
+            Math.min(+attrs.y1, +attrs.y2) - 1,
+            Math.max(+attrs.y1, +attrs.y2) + 1];
+        if (tag === 'polygon' || tag === 'polyline') {
+          const ns = (attrs.points || '').split(/[ ,]+/).map(Number);
+          if (ns.length < 4) return null;
+          const xs = ns.filter((_, i) => i % 2 === 0);
+          const ys = ns.filter((_, i) => i % 2 === 1);
+          return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        }
+        if (tag === 'text') {
+          const w = [...(attrs.text || '')].reduce((a, ch) =>
+            a + (ch.codePointAt(0) >= 0x2E80 ? 11 : 7), 0);
+          return w > 0 ? [+attrs.x, +attrs.x + w, +attrs.y - 9, +attrs.y + 2] : null;
+        }
+        return null;
+      };
+      for (const m of svg.matchAll(/<(circle|line|polygon|polyline|text) class="artic"([^>]*?)(?:\/>|>([^<]*)<)/g)) {
+        const attrs = {};
+        for (const a of m[2].matchAll(/(\w[\w-]*)="([^"]*)"/g)) attrs[a[1]] = a[2];
+        attrs.text = m[3] || '';
+        const b = boxOf(m[1], attrs);
+        if (b) arts.push(b);
+      }
+      for (const m of svg.matchAll(/<path class="(slur|tie)" d="M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)"\/>/g)) {
+        const v = [2, 3, 4, 5, 6, 7].map(i => +m[i]);
+        const pts = [];
+        for (let i = 0; i <= 80; i++) {
+          const t = i / 80, u = 1 - t;
+          pts.push([u * u * v[0] + 2 * u * t * v[2] + t * t * v[4],
+                    u * u * v[1] + 2 * u * t * v[3] + t * t * v[5]]);
+        }
+        arcs.push(pts);
+      }
+      for (const m of svg.matchAll(/<text class="lyric" x="([\d.-]+)" y="([\d.-]+)"[^>]*>([^<]*)</g)) {
+        const w = [...m[3]].reduce((a, ch) =>
+          a + (ch.codePointAt(0) >= 0x2E80 ? 11 : 7), 0);
+        if (w > 0) lyrics.push([+m[1], +m[1] + w, +m[2] - 12, +m[2] + 2]);
+      }
+      const overlap = (a, b) =>
+        Math.max(a[0], b[0]) < Math.min(a[1], b[1]) &&
+        Math.max(a[2], b[2]) < Math.min(a[3], b[3]);
+      let lyArts = 0, arcArts = 0;
+      for (const lb of lyrics) for (const ab of arts) if (overlap(lb, ab)) lyArts++;
+      for (const ab of arts)
+        for (const pts of arcs)
+          for (const [x, y] of pts)
+            if (ab[0] <= x && x <= ab[1] && ab[2] <= y && y <= ab[3]) { arcArts++; break; }
+      return { arts: arts.length, arcs: arcs.length, lyrics: lyrics.length, lyArts, arcArts };
+    };
+
+    const svgTpLrc = exportSvg(midTp, lrcPath);
+    const g1 = scan(svgTpLrc);
+    check(svgTpLrc.includes('points="243,130 249,130 246,122"') &&
+      g1.arts > 0 && g1.lyrics > 0 && g1.lyArts === 0,
+      `WASM track_pedal 外部 LRC 歌词与演奏法记号零相交（${g1.arts} 记号/${g1.lyrics} 字，hits=${g1.lyArts}）`,
+      g1);
+    const svgTpDef = exportSvg(midTp, null);
+    const g2 = scan(svgTpDef);
+    check(svgTpDef.includes('points="243,142 249,142 246,134"') &&
+      g2.arts > 0 && g2.arcs > 0 && g2.arcArts === 0,
+      `WASM 同侧延音线把记号外推 12px（y=134..142），弧线零相交（${g2.arts} 记号/${g2.arcs} 弧，hits=${g2.arcArts}）`,
+      g2);
+    const svgOeLrc = exportSvg(midOe, lrcPath);
+    const g3 = scan(svgOeLrc);
+    check(svgOeLrc.includes('points="663,72 669,72 666,80"') &&
+      g3.arts > 0 && g3.arcs > 0 && g3.arcArts === 0 && g3.lyArts === 0,
+      `WASM 同侧连音线把记号外推 19px（y=72..80），弧顶零相交（${g3.arts} 记号/${g3.arcs} 弧，hits=${g3.arcArts}）`,
+      g3);
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

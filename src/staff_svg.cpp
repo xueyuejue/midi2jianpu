@@ -592,6 +592,23 @@ const int ANN_GAP = 3;
 const int ANN_RIGHT = MEAS_W - 2;
 const int WEDGE_W = 18;
 const int WEDGE_H = 5;
+// 演奏法记号（#142，v1.330.0）：记号中心在符头外侧 16px（符干对侧），
+// 各符号从中心向外的最大外伸——圆点 2、tenuto 线 1、多边形类（staccatissimo
+// / accent / marcato / strong-accent）4、文字类（tr / 未知原名）5（基线 +3
+// 再留 2px 字底）。drawArticulations 与四向墨迹预算共用这一把尺子。
+const int ART_GAP = 16;
+int articExtent(const std::vector<std::string>& marks) {
+    int ext = 0;
+    for (const auto& name : marks) {
+        int e = 5;
+        if (name == "staccato") e = 2;
+        else if (name == "tenuto") e = 1;
+        else if (name == "staccatissimo" || name == "accent" ||
+                 name == "strong-accent" || name == "marcato") e = 4;
+        if (e > ext) ext = e;
+    }
+    return ext;
+}
 // 谱名标签可用宽度（v1.315.0）：标签区 LABEL=110，右侧留 8px 空白；
 // 超长谱名会盖住第一小节的小节号与谱号，超限时按 utf8Width 口径截断并补 …。
 const int PART_NAME_MAX = LABEL - 8;
@@ -825,9 +842,10 @@ void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y, int staffY)
 // 符干朝上则下方；同音多个记号沿 x 等距排开。每个元素带 data-mark=XML 原名，
 // 供检查器按名配对；未识别的记号显式印原名并带 data-mark，不静默丢。
 void drawArticulations(std::ostringstream& o, const SvgNote& n,
-                       int x, int y, bool down) {
+                       int x, int y, bool down, int push = 0) {
     if (n.rest || n.articulations.empty()) return;
-    const int ay = down ? y - 16 : y + 16;
+    // push（#142）：同侧有延音线时把记号推到弧线外侧，避免笔画互相穿过。
+    const int ay = down ? y - ART_GAP - push : y + ART_GAP + push;
     const int cnt = (int)n.articulations.size();
     const int start = x - ((cnt - 1) * 14) / 2;
     for (int i = 0; i < cnt; ++i) {
@@ -1101,7 +1119,8 @@ SvgBeamPlan planBeams(const SvgMeasure& m, const std::vector<int>& xs, int yTop,
 }
 
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
-              int x, int y, int staffY, int stemDir = 0, int beamTipY = 0) {
+              int x, int y, int staffY, int stemDir = 0, int beamTipY = 0,
+              int artPush = 0) {
     const bool hollow = (n.type == "whole" || n.type == "half");
     o << "<ellipse class=\"notehead\" cx=\"" << x << "\" cy=\"" << y
       << "\" rx=\"6\" ry=\"4\" transform=\"rotate(-20 " << x << " " << y
@@ -1128,7 +1147,7 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     // 临时记号不再在 drawNote 里按 alter 见一个画一个：是否该印由本小节
     // 有效调号与同音高临时记号作用域决定，位置由 layoutAccidentals() 统一排
     // （v1.314.0，见 render 中的 drawAccidental）。
-    drawArticulations(o, n, x, y, down);
+    drawArticulations(o, n, x, y, down, artPush);
     (void)m;
 }
 
@@ -1416,12 +1435,16 @@ std::map<int, int> staffLowestInk(const SvgMeasure& m, int gap) {
                 const int lastLedger = 50 + ((ny - 50) / LINE_STEP) * LINE_STEP;
                 bot = std::max(bot, lastLedger + 1);
             }
+            const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
             if (n.type != "whole") {
-                const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
                 const int tip = bp.tipY[ni] ? bp.tipY[ni]
                                             : ny + (down ? BEAM_STEM : -BEAM_STEM);
                 if (down) bot = std::max(bot, tip + 1);
             }
+            // 演奏法记号落符头下方（符干朝上）时也是墨迹（#142）
+            if (!down && !n.articulations.empty())
+                bot = std::max(bot, ny + ART_GAP +
+                                    articExtent(n.articulations));
         }
         out[st] = std::max(out[st], bot);
     }
@@ -1478,14 +1501,18 @@ std::vector<UpInk> staffUpInk(const SvgMeasure& m, int staff) {
         int colTop = ny - 5;                        // 符头上缘
         if (ny <= -LINE_STEP)                       // 上方加线（x±10）
             colTop = std::min(colTop, -LINE_STEP - 1);
+        const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
         if (n.type != "whole") {
-            const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
             if (!down) {
                 // planBeams 以 yTop=0、gap=0 调，tipY 已是相对顶线的量。
                 const int tip = bp.tipY[ni] ? bp.tipY[ni] : ny - BEAM_STEM;
                 colTop = std::min(colTop, tip - 1);
             }
         }
+        // 演奏法记号落符头上方（符干朝下）时也是墨迹（#142）
+        if (down && !n.articulations.empty())
+            colTop = std::min(colTop, ny - ART_GAP -
+                                        articExtent(n.articulations));
         if (colTop < 0) out.push_back(UpInk{nx - 10, nx + 10, colTop});
     }
     return out;
@@ -2127,6 +2154,33 @@ std::string render(const std::vector<SvgPart>& parts) {
                 const std::vector<int> accv =
                     layoutAccidentals(m, nxv, nyv, axv);
                 const SvgBeamPlan beamPlan = planBeams(m, nxv, yTop, gap);
+                // 弧线（延音线 / 连音线）与演奏法记号同侧时，记号推到弧线
+                // 外侧（#142）：弧线在记号整个 x 范围内的最外沿不超过「端点
+                // 离符头 GAP + 弧顶半高 ARCH/2」，记号内缘再留 3px，故外推
+                // 量 = GAP + ARCH/2 + 3 + 记号外伸 - ART_GAP（延音线 8+ext、
+                // 连音线 15+ext，上下同式）。起音事件只带 open（终点尚未
+                // 配对），按最坏弧高推对起止两端都成立；无同侧弧线时外推
+                // 量为 0，逐字节不变。
+                auto artPushFor = [&](size_t ni) -> int {
+                    const auto& n = m.notes[ni];
+                    if (n.rest || n.articulations.empty()) return 0;
+                    const int nyRel = geom.nyRel[ni];
+                    const int syRel = (std::max(1, n.staff) - 1) * gap;
+                    const bool down = beamPlan.dir[ni]
+                        ? (beamPlan.dir[ni] > 0) : stemDown(nyRel, syRel);
+                    const int side = down ? -1 : 1;
+                    const int ext = articExtent(n.articulations);
+                    int push = 0;
+                    for (const auto& ev : arcs.notes[sys][pi][col][ni]) {
+                        const int tSide = ev.stop ? ev.side : ev.open.side;
+                        if (tSide != side) continue;
+                        const int need = ev.tie
+                            ? TIE_GAP + TIE_ARCH / 2 + 3 - ART_GAP
+                            : SLUR_GAP + SLUR_ARCH / 2 + 3 - ART_GAP;
+                        if (need + ext > push) push = need + ext;
+                    }
+                    return push;
+                };
                 for (size_t ni = 0; ni < m.notes.size(); ++ni) {
                     const auto& n = m.notes[ni];
                     const int nx = nxv[ni];
@@ -2134,7 +2188,8 @@ std::string render(const std::vector<SvgPart>& parts) {
                     const int ny = nyv[ni];
                     if (n.rest) drawRest(o, n, nx, ny, sy);
                     else drawNote(o, m, n, nx, ny, sy,
-                                  beamPlan.dir[ni], beamPlan.tipY[ni]);
+                                  beamPlan.dir[ni], beamPlan.tipY[ni],
+                                  artPushFor(ni));
                     if (!n.rest && accv[ni] != ACC_NONE)
                         drawAccidental(o, axv[ni], ny + 5, accv[ni]);
                     drawLyrics(o, n, nx, sy, x, lyricRanges,

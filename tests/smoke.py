@@ -9475,6 +9475,64 @@ def main():
         _errs212 = system_top_errors(ET.fromstring("<r/>"), _shell212)
         check(any("注记压住slur" in e[0] for e in _errs212),
               "独立尺子抓出注记压住连音线弧顶")
+    group("[213] v1.330.0 演奏法记号纳入四向墨迹预算与避让（#142）")
+    # 符干对侧的演奏法记号此前不在 staffLowestInk / staffUpInk 里：外部
+    # LRC 下 6 份素材 11 处歌词压在 staccatissimo/accent/tr 上；同侧延音线
+    # 与连音线的弧线穿过记号（track_pedal 2 处、octave_extremes 1 处）。
+    from check_staff_svg import lyric_collision_errors, artic_arc_errors
+    _lrc213 = os.path.join(FIXTURES, "melisma.lrc")
+    _names213 = ["expression", "soft_pedal", "track_conductor", "track_empty",
+                 "track_leak_base", "track_pedal"]
+    _svg213 = {}
+    for _name213 in _names213:
+        _mid213 = os.path.join(FIXTURES, _name213 + ".mid")
+        _out213 = os.path.join(tmp, _name213 + "_142.svg")
+        rc213, _, _ = run(exe, _mid213, "--svg", _out213, "--lyrics", _lrc213)
+        check(rc213 == 0, "%s 外部 LRC 导出 SVG 成功（#142）" % _name213)
+        if rc213 == 0:
+            _svg213[_name213] = open(_out213, encoding="utf-8").read()
+    if len(_svg213) == len(_names213):
+        _bad213 = []
+        for _name213, _t213 in _svg213.items():
+            _r213 = ET.fromstring(_t213)
+            _e1 = lyric_collision_errors(_r213)
+            _e2 = artic_arc_errors(_r213)
+            if _e1 or _e2:
+                _bad213.append((_name213, _e1[:1], _e2[:1]))
+        check(not _bad213,
+              "六份外部 LRC 产物歌词/弧线不再压住演奏法记号（旧版 11 处）",
+              str(_bad213[:2]))
+        _h213 = int(re.search(r'height="(\d+)"', _svg213["expression"]).group(1))
+        check(_h213 == 760, "expression 外部 LRC 歌词下推后 SVG 高仍为 760",
+              str(_h213))
+        check('points="243,130 249,130 246,122"' in _svg213["track_pedal"],
+              "track_pedal 外部 LRC 下延音线在反而上方，记号不外推")
+    _out213b = os.path.join(tmp, "track_pedal_142_def.svg")
+    rc213b, _, _ = run(exe, os.path.join(FIXTURES, "track_pedal.mid"),
+                       "--svg", _out213b)
+    check(rc213b == 0, "track_pedal 默认路径导出 SVG 成功（#142）")
+    if rc213b == 0:
+        _tdef213 = open(_out213b, encoding="utf-8").read()
+        check('points="243,142 249,142 246,134"' in _tdef213 and
+              not artic_arc_errors(ET.fromstring(_tdef213)),
+              "同侧延音线把记号外推 12px（y=134..142），弧线零相交")
+    _out213c = os.path.join(tmp, "octave_extremes_142.svg")
+    rc213c, _, _ = run(exe, os.path.join(FIXTURES, "octave_extremes.mid"),
+                       "--svg", _out213c, "--lyrics", _lrc213)
+    check(rc213c == 0, "octave_extremes 外部 LRC 导出 SVG 成功（#142）")
+    if rc213c == 0:
+        _toe213 = open(_out213c, encoding="utf-8").read()
+        check('points="663,72 669,72 666,80"' in _toe213 and
+              not artic_arc_errors(ET.fromstring(_toe213)),
+              "同侧连音线把记号外推 19px（y=72..80），弧顶零相交")
+    _shell213 = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<polygon class="artic" data-mark="staccatissimo"'
+        ' points="243,130 249,130 246,122"/>'
+        '<path class="tie" d="M246 124 Q351 138 456 124"/>'
+        '</g></svg>')
+    check(bool(artic_arc_errors(_shell213)),
+          "独立尺子能抓出演奏法记号压住延音线")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

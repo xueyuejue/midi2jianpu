@@ -17918,6 +17918,73 @@ int main() {
             check(heightOf(c8Sl) == 359 && heightOf(c8No) == 336,
                   "C8 弧顶比最高加线更高时一并纳入上沿预算（336 → 359）");
         }
+        // v1.330.0: 演奏法记号纳入四向墨迹预算与避让（#142）：符干对侧的
+        // 演奏法记号此前不在 staffLowestInk / staffUpInk 里，歌词下移、系统
+        // 块底/块顶都看不见它；与延音线同侧时记号也压在弧线上。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto note = [](const char* step, int octv, const char* type, int dur,
+                           const char* art, const char* tie,
+                           const char* lyric) {
+                std::string s = std::string("<note><pitch><step>") + step +
+                    "</step><octave>" + std::to_string(octv) +
+                    "</octave></pitch><duration>" + std::to_string(dur) +
+                    "</duration><voice>1</voice><type>" + type + "</type>";
+                if (tie && *tie)
+                    s += std::string("<tie type=\"") + tie + "\"/>";
+                std::string nots;
+                if (tie && *tie)
+                    nots += std::string("<tied type=\"") + tie + "\"/>";
+                if (art && *art)
+                    nots += std::string("<articulations><") + art + "/></articulations>";
+                if (!nots.empty()) s += "<notations>" + nots + "</notations>";
+                if (lyric && *lyric)
+                    s += std::string("<lyric number=\"1\"><text>") + lyric +
+                         "</text></lyric>";
+                return s + "</note>";
+            };
+            auto heightOf = [](const std::string& svg) {
+                const size_t p = svg.find("height=\"");
+                return p == std::string::npos ? -1 : std::atoi(svg.c_str() + p + 8);
+            };
+            const std::string artLy = renderStaffSvg(
+                head + note("E", 4, "quarter", 480, "staccatissimo", "", "\xE4\xB8\x80") + tail);
+            const std::string noArtLy = renderStaffSvg(
+                head + note("E", 4, "quarter", 480, "", "", "\xE4\xB8\x80") + tail);
+            check(artLy.find("class=\"lyric\" x=\"240\" y=\"135\"") != std::string::npos &&
+                  noArtLy.find("class=\"lyric\" x=\"240\" y=\"122\"") != std::string::npos &&
+                  artLy.find("points=\"243,120 249,120 246,112\"") != std::string::npos,
+                  "符干朝上的 staccatissimo 计入向下墨迹，歌词基线由 122 推到 135");
+            const std::string tieArt = renderStaffSvg(
+                head + note("E", 4, "quarter", 480, "staccatissimo", "start", "") +
+                note("E", 4, "quarter", 480, "", "stop", "") +
+                note("E", 4, "quarter", 480, "", "", "") +
+                note("E", 4, "quarter", 480, "", "", "") + tail);
+            check(tieArt.find("points=\"243,132 249,132 246,124\"") != std::string::npos &&
+                  tieArt.find("class=\"tie\" d=\"M246 114 Q258 128 271 114\"") != std::string::npos,
+                  "同侧延音线把演奏法记号推到弧线外侧（记号 y=124..132，弧顶 121）");
+            const std::string dir = "<direction placement=\"above\"><direction-type>"
+                                    "<words>ff</words></direction-type></direction>";
+            const std::string hiArt = renderStaffSvg(
+                head + dir + note("C", 8, "whole", 1920, "accent", "", "") + tail);
+            const std::string hiNoArt = renderStaffSvg(
+                head + dir + note("C", 8, "whole", 1920, "", "", "") + tail);
+            check(heightOf(hiArt) == 351 && heightOf(hiNoArt) == 336 &&
+                  hiArt.find("class=\"direction\" x=\"246\" y=\"9\"") != std::string::npos,
+                  "符干朝下的 accent 计入向上墨迹：块顶预算 336 → 351");
+            const std::string lowArt = renderStaffSvg(
+                head + note("C", 2, "whole", 1920, "staccatissimo", "", "") + tail);
+            const std::string lowNoArt = renderStaffSvg(
+                head + note("C", 2, "whole", 1920, "", "", "") + tail);
+            check(heightOf(lowArt) == 284 && heightOf(lowNoArt) == 270 &&
+                  lowArt.find("points=\"243,200 249,200 246,192\"") != std::string::npos,
+                  "极低音下方的 staccatissimo 计入块底墨迹：SVG 高 270 → 284（加 14）");
+        }
         // v1.323.0: 歌词同行避让两处修正（#135）。
         {
             const std::string head =

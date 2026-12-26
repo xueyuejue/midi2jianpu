@@ -204,6 +204,12 @@ _LEFT, _LABEL, _MEAS_W = 40, 110, 210
 _PART_NAME_MAX = _LABEL - 8
 _ELLIPSIS_W = 7
 _SLUR_GAP, _SLUR_ARCH, _SLUR_EDGE = 20, 16, 12
+# 演奏法记号几何（#142，v1.330.0）：中心离符头外侧 16px（符干对侧），各符号
+# 从中心向外的最大外伸见 _artic_extent；延音线-记号避让的保守外推量 = TIE_GAP +
+# TIE_ARCH/2 + 3 + ext - _ART_GAP。
+_ART_GAP = 16
+_ART_EXT = {"staccato": 2, "tenuto": 1, "staccatissimo": 4, "accent": 4,
+            "strong-accent": 4, "marcato": 4}
 # 延音线几何（#123，见 staff_svg.cpp 的 TIE_GAP / TIE_ARCH / TIE_EDGE）：
 # 端点离符头 14px，控制点在两端更外一侧再外移 14px，跨行续接离小节边 12px。
 _TIE_GAP, _TIE_ARCH, _TIE_EDGE = 14, 14, 12
@@ -2442,7 +2448,8 @@ def _up_ink(meas, staves, clef1, staff):
             dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
             bottom = 18 if (clef1 == "F" or (staves > 1 and st == 2)) else 30
             ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
-        notes.append({"voice": voice, "chord": is_chord, "staff": st,
+        notes.append({"note": note, "voice": voice, "chord": is_chord,
+                      "staff": st,
                       "rest": rest, "x": nx, "y": ny,
                       "type": note.findtext("type", "") or "",
                       "beams": [(_attr_int(b, "number", 1),
@@ -2514,14 +2521,63 @@ def _up_ink(meas, staves, clef1, staff):
         col_top = ny - 5
         if ny <= -_LINE_STEP:
             col_top = min(col_top, -_LINE_STEP - 1)
+        dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
         if r["type"] != "whole":
-            dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
             if not dn:
                 tip = tips[ni] if ni in tips else ny - _BEAM_STEM
                 col_top = min(col_top, tip - 1)
+        # 演奏法记号落符头上方（符干朝下）时计入向上墨迹（#142）
+        if dn:
+            marks = _xml_articulations(r["note"])
+            if marks:
+                col_top = min(col_top, ny - _ART_GAP - _artic_extent(marks))
         if col_top < 0:
             out.append((r["x"] - 10, r["x"] + 10, col_top))
     return out
+
+
+def _artic_extent(marks):
+    """演奏法记号从中心向外的最大外伸（#142）：圆点 2、tenuto 线 1、多边形类 4、
+    文字类 5（基线 +3 再留 2px 字底）。与 staff_svg.cpp 的 articExtent 同口径。"""
+    ext = 0
+    for name in marks:
+        e = _ART_EXT.get(name, 5)
+        if e > ext:
+            ext = e
+    return ext
+
+
+def _svg_artic_box(el):
+    """演奏法记号在 SVG 上实际画出的几何盒（#142）：圆点 ±2、tenuto 线 ±1、
+    多边形 / 折线取顶点极值、文字按显示宽度 + 基线上 9 下 2。轻壳 / 未知
+    形状返回 None。"""
+    tag = el.tag.split("}")[-1]
+    try:
+        if tag == "circle":
+            cx, cy = float(el.get("cx")), float(el.get("cy"))
+            return (cx - 2, cx + 2, cy - 2, cy + 2)
+        if tag == "line":
+            x1, x2 = float(el.get("x1")), float(el.get("x2"))
+            y1, y2 = float(el.get("y1")), float(el.get("y2"))
+            return (min(x1, x2) - 1, max(x1, x2) + 1,
+                    min(y1, y2) - 1, max(y1, y2) + 1)
+        if tag in ("polygon", "polyline"):
+            import re
+            nums = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?",
+                                                 el.get("points", ""))]
+            if len(nums) < 4:
+                return None
+            xs, ys = nums[0::2], nums[1::2]
+            return (min(xs), max(xs), min(ys), max(ys))
+        if tag == "text":
+            x, y = float(el.get("x")), float(el.get("y"))
+            w = _display_width(_fold_svg_text(el.text or ""))
+            if w <= 0:
+                return None
+            return (x, x + w, y - 9, y + 2)
+    except (TypeError, ValueError):
+        return None
+    return None
 
 
 def _lyric_boxes(meas, measure_left):
@@ -2706,11 +2762,16 @@ def _lyric_layout(xml_root):
                         bot = max(bot, ny + 5)
                         if ny >= 50:
                             bot = max(bot, 50 + ((ny - 50) // _LINE_STEP) * _LINE_STEP + 1)
+                        dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
                         if r["type"] != "whole":
-                            dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
                             tip = tips[ni] if ni in tips else ny + (_BEAM_STEM if dn else -_BEAM_STEM)
                             if dn:
                                 bot = max(bot, tip + 1)
+                        # 演奏法记号落符头下方（符干朝上）时计入向下墨迹（#142）
+                        if not dn:
+                            marks = _xml_articulations(r["note"])
+                            if marks:
+                                bot = max(bot, ny + _ART_GAP + _artic_extent(marks))
                     lowest[st] = max(lowest.get(st, 0), bot)
                 vr = {}
                 for note in meas.findall("note"):
@@ -2934,7 +2995,8 @@ def lyric_collision_errors(svg_root):
     直接从 SVG 实际画出的墨迹盒核——歌词 13px 字顶约 -12、底约 +2；
     符头 ±5、加线 ±1、符干描边 ±1。横向与纵向都重叠即报红。"""
     shapes = [el for el in svg_root.iter()
-              if (el.get("class") or "") in ("notehead", "ledger", "stem")]
+              if (el.get("class") or "") in ("notehead", "ledger", "stem",
+                                             "artic")]
     errs = []
     for el in svg_root.iter():
         if (el.get("class") or "") != "lyric":
@@ -2950,7 +3012,11 @@ def lyric_collision_errors(svg_root):
         for e in shapes:
             cl = e.get("class")
             try:
-                if cl == "notehead":
+                if cl == "artic":
+                    eb = _svg_artic_box(e)
+                    if eb is None:
+                        continue
+                elif cl == "notehead":
                     cx, cy = float(e.get("cx")), float(e.get("cy"))
                     eb = (cx - 6, cx + 6, cy - 5, cy + 5)
                 elif cl == "ledger":
@@ -3029,6 +3095,11 @@ def system_block_errors(xml_root, svg_root):
                     y = max(float(e.get("y1")), float(e.get("y2"))) + 1
                 elif cl == "lyric":
                     y = float(e.get("y")) + 2
+                elif cl == "artic":
+                    eb = _svg_artic_box(e)
+                    if eb is None:
+                        continue
+                    y = eb[3]
                 else:
                     continue
             except (TypeError, ValueError):
@@ -3069,6 +3140,10 @@ def system_top_errors(xml_root, svg_root):
                 x = float(el.get("x1"))
                 y1, y2 = float(el.get("y1")), float(el.get("y2"))
                 box = (x - 1, x + 1, min(y1, y2) - 1, max(y1, y2) + 1)
+            elif cl == "artic":
+                box = _svg_artic_box(el)
+                if box is None:
+                    continue
             elif cl in ("direction", "harmony"):
                 x, y = float(el.get("x")), float(el.get("y"))
                 w = _display_width(_fold_svg_text(el.text or ""))
@@ -3131,6 +3206,47 @@ def system_top_errors(xml_root, svg_root):
             for x, y in pts:
                 if ab[0] <= x <= ab[1] and ab[2] <= y <= ab[3]:
                     errs.append(("注记压住" + acl, text, ab, (x, y, d)))
+                    break
+    return errs
+
+
+def artic_arc_errors(svg_root):
+    """演奏法记号与延音线 / 连音线不得相交（#142，v1.330.0）：独立几何尺子，
+    从 SVG 实际画出的记号盒与弧线 80 点贝塞尔采样核，不读实现里的外推量。
+    轻壳无坐标时返回 []。"""
+    arts, arcs = [], []
+    positioned = 0
+    for el in svg_root.iter():
+        cl = el.get("class") or ""
+        if cl == "artic":
+            b = _svg_artic_box(el)
+            if b is not None:
+                arts.append((el.get("data-mark") or "", b))
+                positioned += 1
+        elif cl in ("slur", "tie"):
+            import re
+            m = re.fullmatch(
+                r"M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)",
+                (el.get("d") or "").strip())
+            if m is None:
+                continue
+            v = [float(z) for z in m.groups()]
+            pts = []
+            for i in range(81):
+                t = i / 80
+                u = 1 - t
+                pts.append((u * u * v[0] + 2 * u * t * v[2] + t * t * v[4],
+                            u * u * v[1] + 2 * u * t * v[3] + t * t * v[5]))
+            arcs.append((cl, el.get("d", ""), pts))
+            positioned += 1
+    if positioned == 0:
+        return []
+    errs = []
+    for mark, b in arts:
+        for acl, d, pts in arcs:
+            for x, y in pts:
+                if b[0] <= x <= b[1] and b[2] <= y <= b[3]:
+                    errs.append(("演奏法压住" + acl, mark, b, (x, y, d)))
                     break
     return errs
 
@@ -3495,6 +3611,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(slur_position_errors(xml_root, svg_root))
     errs.extend(beam_position_errors(xml_root, svg_root))
     errs.extend(lyric_position_errors(xml_root, svg_root))
+    errs.extend(artic_arc_errors(svg_root))
     errs.extend(system_block_errors(xml_root, svg_root))
     errs.extend(system_top_errors(xml_root, svg_root))
     errs.extend(annotation_position_errors(xml_root, svg_root))
@@ -5252,6 +5369,116 @@ def self_test():
     check(any("弧线越出画布顶部" in e[0]
               for e in system_top_errors(arc_xml, arc_neg)),
           "独立尺子抓出延音线越出画布顶")
+    # ---- v1.330.0：演奏法记号纳入四向墨迹预算与避让（#142）----
+    art_note = ('<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+                '<duration>480</duration><voice>1</voice><type>quarter</type>%s'
+                '</note>')
+    art_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        art_note % ("E", 4,
+                    '<notations><articulations><staccatissimo/></articulations>'
+                    '</notations><lyric number="1"><text>一</text></lyric>') +
+        '</measure></part></score-partwise>')
+    noart_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        art_note % ("E", 4,
+                    '<lyric number="1"><text>一</text></lyric>') +
+        '</measure></part></score-partwise>')
+    d_art, _, _, _, _ = _lyric_layout(art_xml)
+    d_no, _, _, _, _ = _lyric_layout(noart_xml)
+    check(d_art[(0, 0, 1)] == 13 and d_no[(0, 0, 1)] == 0,
+          "符干朝上的 staccatissimo 计入向下墨迹并下推歌词：drop=%s→%s" %
+          (d_no[(0, 0, 1)], d_art[(0, 0, 1)]))
+    hi_art = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        art_note % ("C", 6,
+                    '<notations><articulations><accent/></articulations>'
+                    '</notations>') +
+        '</measure></part></score-partwise>')
+    hi_noart = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        art_note % ("C", 6, '') +
+        '</measure></part></score-partwise>')
+    up_art = _up_ink(hi_art.find("part").find("measure"), 1, "G", 1)
+    up_no = _up_ink(hi_noart.find("part").find("measure"), 1, "G", 1)
+    check(bool(up_art) and bool(up_no) and up_art[0][2] == -40 and
+          up_no[0][2] == -25,
+          "符干朝下的 accent 计入向上墨迹：top=%s→%s" %
+          (up_no[0][2] if up_no else None, up_art[0][2] if up_art else None))
+    art_ly_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="lyric" x="267" y="130" font-size="13" data-verse="1"'
+        ' data-row="0">一</text>'
+        '<polygon class="artic" data-mark="staccatissimo"'
+        ' points="264,124 270,124 267,116"/>'
+        '</g></svg>')
+    check(any("歌词压住artic" in e[0] for e in lyric_collision_errors(art_ly_bad)),
+          "独立尺子抓出歌词压住演奏法记号")
+    art_arc_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<polygon class="artic" data-mark="staccatissimo"'
+        ' points="243,130 249,130 246,122"/>'
+        '<path class="tie" d="M246 124 Q351 138 456 124"/>'
+        '</g></svg>')
+    art_arc_ok = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<polygon class="artic" data-mark="staccatissimo"'
+        ' points="243,130 249,130 246,122"/>'
+        '<path class="tie" d="M246 160 Q351 174 456 160"/>'
+        '</g></svg>')
+    check(any("演奏法压住tie" in e[0] for e in artic_arc_errors(art_arc_bad)) and
+          artic_arc_errors(art_arc_ok) == [],
+          "独立尺子抓出演奏法压住延音线，错开后零报错")
+    blk_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>'
+        '<note><pitch><step>C</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type></note>'
+        '</measure></part></score-partwise>')
+    blk_art_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<line class="staff" x1="150" y1="60" x2="400" y2="60"/>'
+        '<polygon class="artic" data-mark="staccatissimo"'
+        ' points="243,198 249,198 246,190"/>'
+        '</g></svg>')
+    blk_art_ok = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<line class="staff" x1="150" y1="60" x2="400" y2="60"/>'
+        '<polygon class="artic" data-mark="staccatissimo"'
+        ' points="243,186 249,186 246,178"/>'
+        '</g></svg>')
+    check(any("墨迹越过块底" in e[0] for e in system_block_errors(blk_xml, blk_art_bad)) and
+          system_block_errors(blk_xml, blk_art_ok) == [],
+          "独立尺子按演奏法记号核块底：越界报错、块内零报错")
+    top_art_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<line class="staff" x1="150" y1="60" x2="400" y2="60"/>'
+        '<polygon class="artic" data-mark="accent"'
+        ' points="243,-2 249,2 243,6"/>'
+        '<text class="direction" x="246" y="38" font-size="11">ff</text>'
+        '</g></svg>')
+    check(any("墨迹越出画布顶部" in e[0]
+              for e in system_top_errors(blk_xml, top_art_bad)) and
+          any("注记压住artic" in e[0]
+              for e in system_top_errors(blk_xml, ET.fromstring(
+                  '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+                  '<line class="staff" x1="150" y1="60" x2="400" y2="60"/>'
+                  '<polygon class="artic" data-mark="accent"'
+                  ' points="243,32 249,36 243,40"/>'
+                  '<text class="direction" x="246" y="38" font-size="11">ff</text>'
+                  '</g></svg>'))),
+          "独立尺子按演奏法记号核画布顶与注记避让")
+    check(artic_arc_errors(ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<circle class="artic" data-mark="staccato"/></g></svg>')) == [] and
+          _svg_artic_box(ET.fromstring(
+              '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+              '<circle class="artic"/></g></svg>')) is None,
+          "轻壳自测（无坐标）不空转演奏法判据")
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 
