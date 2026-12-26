@@ -9437,6 +9437,44 @@ def main():
             '</g></svg>')
         check(bool(system_top_errors(ET.fromstring("<r/>"), _shell211)),
               "system_top_errors 能抓出注记压住加线")
+    group("[212] v1.329.0 系统上方避让纳入连音线弧顶（#141）")
+    # #140 的上墨迹只算符头 / 加线 / 符干，外部 LRC 下 11 处注记被上方
+    # slur 弧线穿过（voice_trio / tempo_ramp / chords / poly_triplet /
+    # section_struct / staff_switch）。弧线计划抽成共用 planArcs，绘制与
+    # 预排同一把尺子，独立几何尺子补上二次贝塞尔 80 点采样。
+    from check_staff_svg import system_top_errors
+    _names212 = ["beam_octave", "chords", "grand_staff_wedge",
+                 "octave_extremes", "poly_triplet", "section_struct",
+                 "staff_switch", "tempo_ramp", "voice_trio"]
+    _lrc212 = os.path.join(FIXTURES, "melisma.lrc")
+    _svg212 = {}
+    for _name212 in _names212:
+        _mid212 = os.path.join(FIXTURES, _name212 + ".mid")
+        _out212 = os.path.join(tmp, _name212 + "_141.svg")
+        rc212, _, _ = run(exe, _mid212, "--svg", _out212, "--lyrics", _lrc212)
+        check(rc212 == 0, "%s 外部 LRC 导出 SVG 成功（#141）" % _name212)
+        if rc212 == 0:
+            _svg212[_name212] = open(_out212, encoding="utf-8").read()
+    if len(_svg212) == len(_names212):
+        _bad212 = []
+        for _name212, _t212 in _svg212.items():
+            _errs212 = system_top_errors(ET.fromstring("<r/>"), ET.fromstring(_t212))
+            if _errs212:
+                _bad212.append((_name212, _errs212[:2]))
+        check(not _bad212,
+              "system_top_errors 在九份弧线/注记产物上零相交（旧版 11 处）",
+              str(_bad212[:2]))
+        _h212 = int(re.search(r'height="(\d+)"', _svg212["voice_trio"]).group(1))
+        check(_h212 == 287, "voice_trio 外部 LRC 注记抬到弧顶之上（SVG 高 287）",
+              str(_h212))
+        _shell212 = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+            '<text class="direction" x="246" y="40" font-size="11">ff</text>'
+            '<path class="slur" d="M246 50 Q258 24 271 40"/>'
+            '</g></svg>')
+        _errs212 = system_top_errors(ET.fromstring("<r/>"), _shell212)
+        check(any("注记压住slur" in e[0] for e in _errs212),
+              "独立尺子抓出注记压住连音线弧顶")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

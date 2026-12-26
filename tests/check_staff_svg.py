@@ -1941,6 +1941,124 @@ _SYS_EXTRA_CACHE = {}
 _TOP_INK_CACHE = {}
 
 
+def _arc_up_slices(xml_root):
+    """系统上方连音线 / 延音线弧顶切片（#141，v1.329.0）：staff_svg.cpp 的
+    planArcs + arcUpInk 镜像。只依赖 _lyric_layout（gap/part_h/block_start），
+    不碰 _sys_extra，避免与 _sys_top_ink 互相递归。返回按系统的
+    [(x1, x2, top)]，top 已加本 part 的 partOffset 统一到「系统顶谱表 yTop」
+    基准；只留越过顶线（top<0）的 8 段切片。"""
+    drop, gap, part_h, block_h, block_start = _lyric_layout(xml_root)
+    parts = xml_root.findall("part")
+    systems = len(part_h)
+    state = _clef_state_by_part(xml_root)
+    out = [[] for _ in range(systems)]
+
+    def sample_arc(tie, x1, y1, x2, y2, side):
+        if side >= 0:
+            return []
+        g = (_tie_geom if tie else _slur_geom)(x1, y1, x2, y2, side)
+        slices = []
+        for i in range(8):
+            t0, t1 = i / 8, (i + 1) / 8
+            xs, ys = [], []
+            for k in range(5):
+                t = t0 + (t1 - t0) * k / 4
+                u = 1 - t
+                xx = u * u * g[0] + 2 * u * t * g[2] + t * t * g[4]
+                yy = u * u * g[1] + 2 * u * t * g[3] + t * t * g[5]
+                xs.append(int(xx + 0.5) if xx >= 0 else int(xx - 0.5))
+                ys.append(int(yy + 0.5) if yy >= 0 else int(yy - 0.5))
+            top = min(ys)
+            if top < 0:
+                slices.append((min(xs), max(xs), top))
+        return slices
+
+    sl_by_part = [{} for _ in parts]
+    tt_by_part = [{} for _ in parts]
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            g = gap[sys][pi]
+            part_offset = sum(part_h[sys][:pi])
+            sl, tt = sl_by_part[pi], tt_by_part[pi]
+            for kv in sl.values():
+                kv["lx"] = _LEFT + _LABEL + 96 - _SLUR_EDGE
+                kv["ly"] = (kv["staff"] - 1) * g + kv["rel"]
+            for kv in tt.values():
+                kv["lx"] = _LEFT + _LABEL + 96 - _TIE_EDGE
+                kv["ly"] = (kv["staff"] - 1) * g + kv["rel"]
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                mleft = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                notes = meas.findall("note")
+                for note in notes:
+                    voice = _note_voice(note)
+                    is_chord = note.find("chord") is not None
+                    if is_chord:
+                        nx = last_x.get(voice, mleft + 96)
+                    else:
+                        nx = mleft + 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + _dur_text(note)
+                        last_x[voice] = nx
+                    staves, clef1 = state[pi][mi]
+                    staff = _staff_of(note)
+                    sy = (staff - 1) * g
+                    if note.find("rest") is not None:
+                        ty = note.findtext("type", "quarter") or "quarter"
+                        ny = {"whole": 18, "half": 16}.get(ty, 20)
+                    else:
+                        pit = note.find("pitch")
+                        step = pit.findtext("step", "C") if pit is not None else "C"
+                        octv = _int_child(pit, "octave", 4) if pit is not None else 4
+                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                        ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    for typ, num, place in _tie_events(note):
+                        if typ == "stop":
+                            st = tt.pop(_tie_key(note, voice, num, staff), None)
+                            if st is not None:
+                                for x1, x2, top in sample_arc(
+                                        True, st["lx"], st["ly"], nx, ny, st["side"]):
+                                    out[sys].append((x1, x2, top + part_offset))
+                        elif typ == "start":
+                            tt[_tie_key(note, voice, num, staff)] = {
+                                "side": _slur_side(note, ny, sy, place),
+                                "staff": staff, "lx": nx, "ly": ny, "rel": ny - sy}
+                    for typ, num, place in _slur_events(note):
+                        if typ == "stop":
+                            st = sl.pop((voice, num), None)
+                            if st is not None:
+                                for x1, x2, top in sample_arc(
+                                        False, st["lx"], st["ly"], nx, ny, st["side"]):
+                                    out[sys].append((x1, x2, top + part_offset))
+                        elif typ == "start":
+                            sl[(voice, num)] = {
+                                "side": _slur_side(note, ny, sy, place),
+                                "staff": staff, "lx": nx, "ly": ny, "rel": ny - sy}
+            cols_here = min(BARS_PER_SYSTEM, max(0, len(measures) - sys * BARS_PER_SYSTEM))
+            if cols_here > 0:
+                edge_x = _LEFT + _LABEL + cols_here * _MEAS_W - _SLUR_EDGE
+                for st in sl.values():
+                    for x1, x2, top in sample_arc(
+                            False, st["lx"], st["ly"], edge_x, st["ly"], st["side"]):
+                        out[sys].append((x1, x2, top + part_offset))
+                    st["lx"] = edge_x
+                    st["rel"] = st["ly"] - (st["staff"] - 1) * g
+                for st in tt.values():
+                    for x1, x2, top in sample_arc(
+                            True, st["lx"], st["ly"], edge_x, st["ly"], st["side"]):
+                        out[sys].append((x1, x2, top + part_offset))
+                    st["lx"] = edge_x
+                    st["rel"] = st["ly"] - (st["staff"] - 1) * g
+    return out
+
+
 def _sys_top_ink(xml_root):
     """系统顶谱表最高上沿与注记抬升量（#140，v1.328.0）：staff_svg.cpp 的
     sysTopInk / annLift 镜像。用 _up_ink（#138 的 staffUpInk 镜像）按本系统
@@ -1954,8 +2072,12 @@ def _sys_top_ink(xml_root):
     parts = xml_root.findall("part")
     systems = len(part_h)
     state = _clef_state_by_part(xml_root)
+    arc_slices = _arc_up_slices(xml_root)
     top_ink = [0] * systems
     for sys in range(systems):
+        for _x1, _x2, top in arc_slices[sys]:
+            if -top > top_ink[sys]:
+                top_ink[sys] = -top
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
             g = gap[sys][pi]
@@ -1999,6 +2121,16 @@ def _sys_top_ink(xml_root):
                                 break
                         if lift[sys]:
                             break
+                    # #141：上方连音线 / 延音线弧顶（绝对 x，已统一到系统顶基准）
+                    if not lift[sys]:
+                        mleft = _LEFT + _LABEL + (mi - sys * BARS_PER_SYSTEM) * _MEAS_W
+                        abx1, abx2 = mleft + ax1, mleft + ax2
+                        for ix1, ix2, top in arc_slices[sys]:
+                            if abx1 >= ix2 or abx2 <= ix1:
+                                continue
+                            if ay_bottom > top:
+                                lift[sys] = top_ink[sys]
+                                break
                     if lift[sys]:
                         break
     val = (top_ink, lift)
@@ -2914,13 +3046,15 @@ def system_top_errors(xml_root, svg_root):
     """系统上方注记与顶谱表高音墨迹必须互不侵犯且不越出画布（#140，v1.328.0）。
 
     独立几何尺子：不看实现里的 sysTopInk / annLift，直接从 SVG 实际画出的
-    坐标取墨迹盒（符头 ±6×±5 / 加线 ±1 / 符干 ±1）与注记盒（direction /
-    harmony 文本按显示宽度、wedge 两段斜线），核两项：
-      1. 任何墨迹上沿不得越过画布顶部 y=0（viewBox 会直接裁掉）；
-      2. 任何注记盒不得与墨迹盒横纵同时相交。
+    坐标取墨迹盒（符头 ±6×±5 / 加线 ±1 / 符干 ±1）、注记盒（direction /
+    harmony 文本按显示宽度、wedge 两段斜线）与弧线（slur/tie 的二次贝塞尔
+    80 点采样，#141），核三项：
+      1. 任何墨迹 / 弧线上沿不得越过画布顶部 y=0（viewBox 会直接裁掉）；
+      2. 任何注记盒不得与墨迹盒横纵同时相交；
+      3. 任何注记盒不得与连音线 / 延音线曲线相交。
     轻壳自测不写坐标时 positioned==0，直接返回 []。
     """
-    inks, anns = [], []
+    inks, anns, arcs = [], [], []
     positioned = 0
     for el in svg_root.iter():
         cl = el.get("class") or ""
@@ -2954,6 +3088,23 @@ def system_top_errors(xml_root, svg_root):
                 anns.append((cl, el.get("data-wedge", ""), box))
                 positioned += 1
                 continue
+            elif cl in ("slur", "tie"):
+                import re
+                m = re.fullmatch(
+                    r"M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)",
+                    (el.get("d") or "").strip())
+                if m is None:
+                    continue
+                v = [float(z) for z in m.groups()]
+                pts = []
+                for i in range(81):
+                    t = i / 80
+                    u = 1 - t
+                    pts.append((u * u * v[0] + 2 * u * t * v[2] + t * t * v[4],
+                                u * u * v[1] + 2 * u * t * v[3] + t * t * v[5]))
+                arcs.append((cl, el.get("d", ""), pts))
+                positioned += 1
+                continue
             else:
                 continue
         except (TypeError, ValueError):
@@ -2966,11 +3117,21 @@ def system_top_errors(xml_root, svg_root):
     for cl, box in inks:
         if box[2] < 0:
             errs.append(("墨迹越出画布顶部", cl, box[2], box))
+    for cl, d, pts in arcs:
+        for x, y in pts:
+            if y < 0:
+                errs.append(("弧线越出画布顶部", cl, y, d))
+                break
     for cl, text, ab in anns:
         for icl, ib in inks:
             if (max(ab[0], ib[0]) < min(ab[1], ib[1]) and
                     max(ab[2], ib[2]) < min(ab[3], ib[3])):
                 errs.append(("注记压住" + icl, text, ab, ib))
+        for acl, d, pts in arcs:
+            for x, y in pts:
+                if ab[0] <= x <= ab[1] and ab[2] <= y <= ab[3]:
+                    errs.append(("注记压住" + acl, text, ab, (x, y, d)))
+                    break
     return errs
 
 
@@ -5053,6 +5214,44 @@ def self_test():
         '<svg xmlns="http://www.w3.org/2000/svg"><g>'
         '<line class="staff"/><text class="direction">x</text></g></svg>')) == [],
         "轻壳自测（无坐标）不空转系统顶判据")
+    # ---- v1.329.0：系统上方避让纳入连音线 / 延音线弧顶（#141）----
+    arc_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>'
+        '<direction placement="above"><direction-type><words>ff</words>'
+        '</direction-type></direction>'
+        '<note><pitch><step>C</step><octave>8</octave></pitch><duration>960</duration>'
+        '<voice>1</voice><type>quarter</type>'
+        '<notations><slur type="start"/></notations></note>'
+        '<note><pitch><step>C</step><octave>8</octave></pitch><duration>960</duration>'
+        '<voice>1</voice><type>quarter</type>'
+        '<notations><slur type="stop"/></notations></note>'
+        '</measure></part></score-partwise>')
+    arc_slices = _arc_up_slices(arc_xml)
+    check(any(top < 0 for _s in arc_slices for _x1, _x2, top in _s),
+          "弧顶越过顶线时镜像产出上沿切片（%d 段）" %
+          sum(len(s) for s in arc_slices))
+    arc_hit = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="direction" x="246" y="40" font-size="11">ff</text>'
+        '<path class="slur" d="M246 50 Q258 24 271 40"/>'
+        '</g></svg>')
+    check(any("注记压住slur" in e[0] for e in system_top_errors(arc_xml, arc_hit)),
+          "独立尺子抓出连音线弧顶穿过注记")
+    arc_clear = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="direction" x="246" y="40" font-size="11">ff</text>'
+        '<path class="slur" d="M246 90 Q258 64 271 80"/>'
+        '</g></svg>')
+    check(system_top_errors(arc_xml, arc_clear) == [],
+          "弧线避开注记带时独立尺子零报错")
+    arc_neg = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<path class="tie" d="M246 -10 Q258 -30 271 -10"/>'
+        '</g></svg>')
+    check(any("弧线越出画布顶部" in e[0]
+              for e in system_top_errors(arc_xml, arc_neg)),
+          "独立尺子抓出延音线越出画布顶")
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 

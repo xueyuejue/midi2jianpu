@@ -17872,6 +17872,52 @@ int main() {
             check(c8Svg.find("class=\"direction\" x=\"246\" y=\"9\"") != std::string::npos,
                   "注记抬到 C8 最高墨迹之上（基线 9，字顶 0 ≤ 墨迹上沿 31）");
         }
+        // v1.329.0: 系统上方避让纳入连音线 / 延音线弧顶（#141）：#140 的
+        // staffUpInk 只含符头 / 加线 / 符干，外部 LRC 下 11 处注记被上方
+        // slur 弧顶穿过。弧线计划抽成共用 planArcs，绘制与预排同尺子。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>"
+                "<direction placement=\"above\"><direction-type><words>ff</words>"
+                "</direction-type></direction>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto pair = [](int octv, bool slur) {
+                std::string s;
+                for (int i = 0; i < 2; ++i) {
+                    s += "<note><pitch><step>C</step><octave>" + std::to_string(octv) +
+                         "</octave></pitch><duration>960</duration><voice>1</voice>"
+                         "<type>quarter</type>";
+                    if (slur)
+                        s += std::string("<notations><slur type=\"") +
+                             (i == 0 ? "start" : "stop") + "\"/></notations>";
+                    s += "</note>";
+                }
+                return s;
+            };
+            auto heightOf = [](const std::string& svg) {
+                const size_t p = svg.find("height=\"");
+                return p == std::string::npos ? -1 : std::atoi(svg.c_str() + p + 8);
+            };
+            const std::string c6No = renderStaffSvg(head + pair(6, false) + tail);
+            const std::string c6Sl = renderStaffSvg(head + pair(6, true) + tail);
+            const std::string c8No = renderStaffSvg(head + pair(8, false) + tail);
+            const std::string c8Sl = renderStaffSvg(head + pair(8, true) + tail);
+            check(heightOf(c6No) == 270 &&
+                  c6No.find("class=\"direction\" x=\"246\" y=\"13\"") != std::string::npos,
+                  "C6 无连音线时注记与块高保持 #140 口径（y=13，SVG 高 270）");
+            check(heightOf(c6Sl) == 289 &&
+                  c6Sl.find("class=\"direction\" x=\"246\" y=\"9\"") != std::string::npos &&
+                  c6Sl.find("class=\"slur\" d=\"M246 39 Q271 23 296 39\"") != std::string::npos,
+                  "C6 上方连音线把系统撑到 289，注记抬到 y=9");
+            check(c6Sl.find("y=\"-") == std::string::npos &&
+                  c6Sl.find("cy=\"-") == std::string::npos,
+                  "连音线弧顶与注记零碰撞且不越画布顶（弧顶约 31 > 注记盒下沿 11）");
+            check(heightOf(c8Sl) == 359 && heightOf(c8No) == 336,
+                  "C8 弧顶比最高加线更高时一并纳入上沿预算（336 → 359）");
+        }
         // v1.323.0: 歌词同行避让两处修正（#135）。
         {
             const std::string head =

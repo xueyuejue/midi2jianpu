@@ -7827,6 +7827,46 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.329.0：系统上方避让纳入连音线弧顶（#141）----
+{
+  const lrcPath = path.join(FIXTURES, 'melisma.lrc');
+  const mid = path.join(FIXTURES, 'voice_trio.mid');
+  if (existsSync(lrcPath) && existsSync(mid)) {
+    const c = makeCaller(mod);
+    c.setMidi(new Uint8Array(readFileSync(mid)));
+    c.setLyrics(readFileSync(lrcPath, 'utf8'));
+    const svg = c.call('midi2jianpu_staff_svg', -1, 1) || '';
+    const hm = svg.match(/height="(\d+)"/);
+    check(hm && +hm[1] === 287,
+      `WASM voice_trio 外部 LRC 注记抬到弧顶之上（SVG 高 ${hm ? hm[1] : -1}）`);
+    // 独立几何尺子：注记盒与 slur/tie 的二次贝塞尔曲线零相交，弧线不越顶
+    const arcs = [];
+    for (const m of svg.matchAll(
+      /<path class="(slur|tie)" d="M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)"\/>/g)) {
+      const v = [1, 2, 3, 4, 5, 6].map(i => +m[i]);
+      const pts = [];
+      for (let i = 0; i <= 80; i++) {
+        const t = i / 80, u = 1 - t;
+        pts.push([u * u * v[0] + 2 * u * t * v[2] + t * t * v[4],
+                  u * u * v[1] + 2 * u * t * v[3] + t * t * v[5]]);
+      }
+      arcs.push([m[1], pts]);
+    }
+    let hits = 0, neg = 0;
+    for (const [cl, pts] of arcs)
+      for (const [x, y] of pts) if (y < 0) neg++;
+    for (const m of svg.matchAll(
+      /<text class="(?:direction|harmony)" x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)</g)) {
+      const x = +m[1], y = +m[2], w = Math.max(1, (m[3] || '').length * 7);
+      for (const [cl, pts] of arcs)
+        for (const [px, py] of pts)
+          if (x <= px && px <= x + w && y - 9 <= py && py <= y + 2) hits++;
+    }
+    check(arcs.length > 0 && neg === 0 && hits === 0,
+      `WASM 注记与连音线弧顶零相交、弧线不越画布顶（${arcs.length} 段，hits=${hits}，neg=${neg}）`);
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

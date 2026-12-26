@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -920,16 +922,25 @@ int slurSide(const SvgNote& n, const std::string& placement, int y, int staffY) 
     return stemDown(y, staffY) ? -1 : 1;
 }
 
-// 一段弧：两端各外移 SLUR_GAP，控制点按两端更外的一侧再外移 SLUR_ARCH，
-// 横向取两端正中——起止不等高时弧顶也在正中，不再只按起音高度。
-void drawSlurSeg(std::ostringstream& o, int x1, int y1, int x2, int y2, int side) {
-    const int ay = y1 + side * SLUR_GAP;
-    const int by = y2 + side * SLUR_GAP;
+// 一段弧的二次贝塞尔六值（#141）：两端各外移 GAP，控制点按两端更外的一侧
+// 再外移 ARCH，横向取两端正中——起止不等高时弧顶也在正中。绘制与预排
+// （系统上方避让）共用这一把尺子，避免两处各算一套弧顶。
+struct ArcGeom { int x1, ay, qx, qy, x2, by; };
+ArcGeom arcSegGeom(bool tie, int x1, int y1, int x2, int y2, int side) {
+    const int gap = tie ? TIE_GAP : SLUR_GAP;
+    const int arch = tie ? TIE_ARCH : SLUR_ARCH;
+    const int ay = y1 + side * gap;
+    const int by = y2 + side * gap;
     const int qx = (x1 + x2) / 2;
-    const int qy = (side < 0) ? (std::min(ay, by) - SLUR_ARCH)
-                              : (std::max(ay, by) + SLUR_ARCH);
-    o << "<path class=\"slur\" d=\"M" << x1 << " " << ay << " Q" << qx << " "
-      << qy << " " << x2 << " " << by << "\"/>\n";
+    const int qy = (side < 0) ? (std::min(ay, by) - arch)
+                              : (std::max(ay, by) + arch);
+    return ArcGeom{x1, ay, qx, qy, x2, by};
+}
+
+void drawSlurSeg(std::ostringstream& o, int x1, int y1, int x2, int y2, int side) {
+    const ArcGeom g = arcSegGeom(false, x1, y1, x2, y2, side);
+    o << "<path class=\"slur\" d=\"M" << g.x1 << " " << g.ay << " Q" << g.qx << " "
+      << g.qy << " " << g.x2 << " " << g.by << "\"/>\n";
 }
 
 // 延音线（#123）。旧版固定画在符头 y-14 上方（符干朝上时弧线压住符干）、
@@ -937,13 +948,9 @@ void drawSlurSeg(std::ostringstream& o, int x1, int y1, int x2, int y2, int side
 // 只剩一段 nx-24 的幽灵短线（130 份素材 68 段），和弦同声部多颗音共用
 // voice 时后一颗把前一颗的起音顶掉（16 对）。
 void drawTieSeg(std::ostringstream& o, int x1, int y1, int x2, int y2, int side) {
-    const int ay = y1 + side * TIE_GAP;
-    const int by = y2 + side * TIE_GAP;
-    const int qx = (x1 + x2) / 2;
-    const int qy = (side < 0) ? (std::min(ay, by) - TIE_ARCH)
-                              : (std::max(ay, by) + TIE_ARCH);
-    o << "<path class=\"tie\" d=\"M" << x1 << " " << ay << " Q" << qx << " "
-      << qy << " " << x2 << " " << by << "\"/>\n";
+    const ArcGeom g = arcSegGeom(true, x1, y1, x2, y2, side);
+    o << "<path class=\"tie\" d=\"M" << g.x1 << " " << g.ay << " Q" << g.qx << " "
+      << g.qy << " " << g.x2 << " " << g.by << "\"/>\n";
 }
 
 // 延音线配对键：同一颗音可同时挂多条（和弦各音、number 不同），必须带
@@ -1597,6 +1604,180 @@ int maxLyricRows(const SvgMeasure& m, int staff) {
     return mx;
 }
 
+// 音符几何（#141）：绘制与弧线预排共用，避免两处各算一次 x / y。
+// nyRel 是相对本谱表顶线（yTop=0）的 y，绘制时直接加 yTop。
+struct SvgNoteGeom {
+    std::vector<int> nxv;   // 绝对 x
+    std::vector<int> nyRel; // 相对 yTop 的 y
+};
+SvgNoteGeom planNoteGeom(const SvgMeasure& m, int x, int gap) {
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    std::map<int, long> pen, lastX;
+    SvgNoteGeom g;
+    g.nxv.resize(m.notes.size());
+    g.nyRel.resize(m.notes.size());
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const SvgNote& n = m.notes[ni];
+        int nx = x + 96;
+        if (n.chord) {
+            auto li = lastX.find(n.voice);
+            if (li != lastX.end()) nx = li->second;
+        } else {
+            nx = x + 96 + (int)(pen[n.voice] * usable / total);
+            pen[n.voice] += n.duration;
+            lastX[n.voice] = nx;
+        }
+        g.nxv[ni] = nx;
+        g.nyRel[ni] = noteY(m, n, (std::max(1, n.staff) - 1) * gap);
+    }
+    return g;
+}
+
+// 连音线 / 延音线事件（#141）：配对与跨行续接只在 planArcs 里做一遍，绘制
+// 与系统上方避让共用同一份弧线计划；y 一律相对 yTop，绘制时加 yTop。
+struct ArcEvent {
+    bool tie = false;   // true=延音线 / false=连音线
+    bool stop = false;  // true=画弧线段，false=登记起点
+    int number = 1;
+    int x1 = 0, y1 = 0, x2 = 0, y2 = 0, side = -1;
+    SvgSlurOpen open;
+};
+struct ArcPlan {
+    std::vector<std::vector<std::vector<std::vector<std::vector<ArcEvent>>>>> notes; // [sys][pi][col][ni]
+    std::vector<std::vector<std::vector<ArcEvent>>> tail;               // [sys][pi]
+};
+ArcPlan planArcs(const std::vector<SvgPart>& parts,
+                 const std::vector<std::vector<int>>& staffGapSys) {
+    const int systems = (int)staffGapSys.size();
+    ArcPlan plan;
+    plan.notes.resize(systems);
+    plan.tail.resize(systems);
+    // 未闭合弧按 part 跨谱行保留（与绘制循环旧口径一致）。
+    std::vector<std::map<std::pair<int, int>, SvgSlurOpen>> slurOpen(parts.size());
+    std::vector<std::map<std::string, SvgSlurOpen>> tieOpen(parts.size());
+    for (int sys = 0; sys < systems; ++sys) {
+        plan.notes[sys].resize(parts.size());
+        plan.tail[sys].resize(parts.size());
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            const SvgPart& p = parts[pi];
+            const int gap = staffGapSys[sys][pi];
+            plan.notes[sys][pi].resize(BARS_PER_SYSTEM);
+            auto& slurs = slurOpen[pi];
+            auto& ties = tieOpen[pi];
+            // 跨谱行续接（相对 yTop）：新行左端起，高度按相对本谱表顶线的 relY。
+            for (auto& kv : slurs) {
+                const int syNew = (kv.second.staff - 1) * gap;
+                kv.second.lx = LEFT + LABEL + 96 - SLUR_EDGE;
+                kv.second.ly = syNew + kv.second.relY;
+            }
+            for (auto& kv : ties) {
+                const int syNew = (kv.second.staff - 1) * gap;
+                kv.second.lx = LEFT + LABEL + 96 - TIE_EDGE;
+                kv.second.ly = syNew + kv.second.relY;
+            }
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi >= (int)p.measures.size()) continue;
+                const SvgMeasure& m = p.measures[mi];
+                const int x = LEFT + LABEL + col * MEAS_W;
+                const SvgNoteGeom g = planNoteGeom(m, x, gap);
+                plan.notes[sys][pi][col].resize(m.notes.size());
+                for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                    const SvgNote& n = m.notes[ni];
+                    const int nx = g.nxv[ni], ny = g.nyRel[ni];
+                    const int sy = (std::max(1, n.staff) - 1) * gap;
+                    auto& evs = plan.notes[sys][pi][col][ni];
+                    for (const auto& tv : n.ties) {
+                        if (tv.type != "stop") continue;
+                        auto it = ties.find(tieKey(n, tv.number));
+                        if (it == ties.end()) continue;
+                        ArcEvent e; e.tie = true; e.stop = true; e.number = tv.number;
+                        e.x1 = it->second.lx; e.y1 = it->second.ly;
+                        e.x2 = nx; e.y2 = ny; e.side = it->second.side;
+                        evs.push_back(e);
+                        ties.erase(it);
+                    }
+                    for (const auto& tv : n.ties) {
+                        if (tv.type != "start") continue;
+                        ArcEvent e; e.tie = true; e.stop = false; e.number = tv.number;
+                        e.open.side = slurSide(n, tv.placement, ny, sy);
+                        e.open.staff = std::max(1, n.staff);
+                        e.open.lx = nx; e.open.ly = ny; e.open.relY = ny - sy;
+                        evs.push_back(e);
+                        ties[tieKey(n, tv.number)] = e.open;
+                    }
+                    for (const auto& sv : n.slurs) {
+                        if (sv.type != "stop") continue;
+                        auto it = slurs.find(std::make_pair(n.voice, sv.number));
+                        if (it == slurs.end()) continue;
+                        ArcEvent e; e.tie = false; e.stop = true; e.number = sv.number;
+                        e.x1 = it->second.lx; e.y1 = it->second.ly;
+                        e.x2 = nx; e.y2 = ny; e.side = it->second.side;
+                        evs.push_back(e);
+                        slurs.erase(it);
+                    }
+                    for (const auto& sv : n.slurs) {
+                        if (sv.type != "start") continue;
+                        ArcEvent e; e.tie = false; e.stop = false; e.number = sv.number;
+                        e.open.side = slurSide(n, sv.placement, ny, sy);
+                        e.open.staff = std::max(1, n.staff);
+                        e.open.lx = nx; e.open.ly = ny; e.open.relY = ny - sy;
+                        evs.push_back(e);
+                        slurs[std::make_pair(n.voice, sv.number)] = e.open;
+                    }
+                }
+            }
+            int colsHere = (int)p.measures.size() - sys * BARS_PER_SYSTEM;
+            if (colsHere > BARS_PER_SYSTEM) colsHere = BARS_PER_SYSTEM;
+            if (colsHere > 0) {
+                const int edgeX = LEFT + LABEL + colsHere * MEAS_W - SLUR_EDGE;
+                for (auto& kv : slurs) {
+                    ArcEvent e; e.tie = false; e.stop = true;
+                    e.x1 = kv.second.lx; e.y1 = kv.second.ly;
+                    e.x2 = edgeX; e.y2 = kv.second.ly; e.side = kv.second.side;
+                    plan.tail[sys][pi].push_back(e);
+                    kv.second.lx = edgeX;
+                    kv.second.relY = kv.second.ly - (kv.second.staff - 1) * gap;
+                }
+                for (auto& kv : ties) {
+                    ArcEvent e; e.tie = true; e.stop = true;
+                    e.x1 = kv.second.lx; e.y1 = kv.second.ly;
+                    e.x2 = edgeX; e.y2 = kv.second.ly; e.side = kv.second.side;
+                    plan.tail[sys][pi].push_back(e);
+                    kv.second.lx = edgeX;
+                    kv.second.relY = kv.second.ly - (kv.second.staff - 1) * gap;
+                }
+            }
+        }
+    }
+    return plan;
+}
+
+// 弧线向上伸出的墨迹切片（#141，v1.329.0）：只对 side<0（上方）的弧，
+// 沿二次贝塞尔按 t 切成 8 段、每段取最小 y（相对 yTop）；只留越过顶线
+// （top<0）的段，交给系统上方避让按 x 区间逐对判，不用整条弧的包围盒
+// 一刀切（#140 已证那样会误抬正常素材）。
+void arcUpInk(bool tie, int x1, int y1, int x2, int y2, int side,
+              std::vector<UpInk>& out) {
+    if (side >= 0) return;
+    const ArcGeom g = arcSegGeom(tie, x1, y1, x2, y2, side);
+    const int N = 8;
+    for (int i = 0; i < N; ++i) {
+        const double t0 = (double)i / N, t1 = (double)(i + 1) / N;
+        int xl = INT_MAX, xr = INT_MIN, top = INT_MAX;
+        for (int k = 0; k <= 4; ++k) {
+            const double t = t0 + (t1 - t0) * k / 4, u = 1 - t;
+            const int xx = (int)std::llround(u * u * g.x1 + 2 * u * t * g.qx +
+                                             t * t * g.x2);
+            const int yy = (int)std::llround(u * u * g.ay + 2 * u * t * g.qy +
+                                             t * t * g.by);
+            xl = std::min(xl, xx); xr = std::max(xr, xx); top = std::min(top, yy);
+        }
+        if (top < 0) out.push_back(UpInk{xl, xr, top});
+    }
+}
+
 std::string render(const std::vector<SvgPart>& parts) {
     int bars = 0;
     for (const auto& p : parts) bars = std::max(bars, (int)p.measures.size());
@@ -1722,8 +1903,34 @@ std::string render(const std::vector<SvgPart>& parts) {
     // 用 staffUpInk（#138 的镜像尺子）按本系统已撑开的 gap 取每谱表最高
     // 上沿，换算到相对 yTop 的伸出量；默认没有越出顶线的素材全为 0，
     // 注记位置与整张谱逐字节不变。
+    // 弧线计划（#141）：与绘制共用同一份配对/续接/几何，y 相对 yTop。
+    const ArcPlan arcs = planArcs(parts, staffGapSys);
+    // 弧线 y 相对各自 part 的 yTop；同一系统多个 part 时把本 part 的
+    // partOffset 一并加上，统一到「系统顶谱表 yTop」基准再与注记比较。
+    std::vector<std::vector<UpInk>> arcInk(systems);
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            int partOffset = 0;
+            for (size_t q = 0; q < pi; ++q) partOffset += partHSys[sys][q];
+            auto pushArc = [&](const ArcEvent& ev) {
+                if (!ev.stop) return;
+                const size_t before = arcInk[sys].size();
+                arcUpInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2,
+                         ev.side, arcInk[sys]);
+                for (size_t k = before; k < arcInk[sys].size(); ++k)
+                    arcInk[sys][k].top += partOffset;
+            };
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col)
+                for (size_t ni = 0; ni < arcs.notes[sys][pi][col].size(); ++ni)
+                    for (const auto& ev : arcs.notes[sys][pi][col][ni])
+                        pushArc(ev);
+            for (const auto& ev : arcs.tail[sys][pi]) pushArc(ev);
+        }
+    }
     std::vector<int> sysTopInk(systems, 0);
     for (int sys = 0; sys < systems; ++sys) {
+        for (const auto& ink : arcInk[sys])
+            if (-ink.top > sysTopInk[sys]) sysTopInk[sys] = -ink.top;
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
             const int gap = staffGapSys[sys][pi];
@@ -1787,6 +1994,19 @@ std::string render(const std::vector<SvgPart>& parts) {
                             }
                         }
                     }
+                    // #141：上方连音线 / 延音线的弧顶同样会穿过注记带，
+                    // 弧线 x 已是绝对坐标，注记 x 需加上小节左缘。
+                    if (!annLift[sys]) {
+                        const int abx1 = LEFT + LABEL + col * MEAS_W + ax1;
+                        const int abx2 = LEFT + LABEL + col * MEAS_W + ax2;
+                        for (const auto& ink : arcInk[sys]) {
+                            if (abx1 >= ink.x2 || abx2 <= ink.x1) continue;
+                            if (ayBottom > ink.top) {
+                                annLift[sys] = sysTopInk[sys];
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1813,11 +2033,6 @@ std::string render(const std::vector<SvgPart>& parts) {
       << H << "\" fill=\"#fff\"/>\n"
       << "<g class=\"score\" fill=\"#111\" stroke=\"#111\">\n";
 
-    // 跨谱行未闭合的连音线 / 延音线（按 part 记；slur 键为 (voice, number)，
-    // 延音线键还带谱表与音高，见 tieKey）。
-    std::vector<std::map<std::pair<int, int>, SvgSlurOpen>> slurOpen(parts.size());
-    std::vector<std::map<std::string, SvgSlurOpen>> tieOpen(parts.size());
-
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
@@ -1826,18 +2041,6 @@ std::string render(const std::vector<SvgPart>& parts) {
             const int gap = staffGapSys[sys][pi];
             const int blockY = TOP + blockStart[sys] + sysShift[sys] + partOffset;
             const int yTop = blockY + 20;
-            auto& slurs = slurOpen[pi];
-            auto& ties = tieOpen[pi];
-            for (auto& kv : slurs) {
-                const int syNew = yTop + (kv.second.staff - 1) * gap;
-                kv.second.lx = LEFT + LABEL + 96 - SLUR_EDGE;
-                kv.second.ly = syNew + kv.second.relY;
-            }
-            for (auto& kv : ties) {
-                const int syNew = yTop + (kv.second.staff - 1) * gap;
-                kv.second.lx = LEFT + LABEL + 96 - TIE_EDGE;
-                kv.second.ly = syNew + kv.second.relY;
-            }
             label(o, "partname", LEFT, blockY + 26, fitPartName(p.name), 13);
             // 谱号 / 调号 / 拍号按乐谱惯例只在「本行首小节」以及「记号发生
             // 变化的小节」画，不能每小节重复贴一遍。游标活在本行本声部内：
@@ -1914,29 +2117,11 @@ std::string render(const std::vector<SvgPart>& parts) {
                     }
                 }
 
-                const long total = measureTicks(m);
-                std::map<int, long> pen, lastX;
-                const int usable = MEAS_W - 110;
-                std::vector<int> nxv(m.notes.size());
-                for (size_t ni = 0; ni < m.notes.size(); ++ni) {
-                    const auto& n = m.notes[ni];
-                    int nx = x + 96;
-                    if (n.chord) {
-                        auto li = lastX.find(n.voice);
-                        if (li != lastX.end()) nx = li->second;
-                    } else {
-                        nx = x + 96 + (int)(pen[n.voice] * usable / total);
-                        pen[n.voice] += n.duration;
-                        lastX[n.voice] = nx;
-                    }
-                    nxv[ni] = nx;
-                }
+                const SvgNoteGeom geom = planNoteGeom(m, x, gap);
+                const std::vector<int>& nxv = geom.nxv;
                 std::vector<int> nyv(m.notes.size());
-                for (size_t ni = 0; ni < m.notes.size(); ++ni) {
-                    const auto& n = m.notes[ni];
-                    const int sy = yTop + (std::max(1, n.staff) - 1) * gap;
-                    nyv[ni] = noteY(m, n, sy);
-                }
+                for (size_t ni = 0; ni < m.notes.size(); ++ni)
+                    nyv[ni] = yTop + geom.nyRel[ni];
                 std::map<int, std::vector<std::pair<int, int>>> lyricRanges;
                 std::vector<int> axv;
                 const std::vector<int> accv =
@@ -1954,48 +2139,16 @@ std::string render(const std::vector<SvgPart>& parts) {
                         drawAccidental(o, axv[ni], ny + 5, accv[ni]);
                     drawLyrics(o, n, nx, sy, x, lyricRanges,
                                lyricDrop[sys][pi][std::max(1, n.staff)]);
-                    // 先消费 stop 再登记 start：同一颗音同时带 stop + start 时，
-                    // 倒过来写会拿「本音刚登记的 start」去接本音的 stop，画出
-                    // 一条零长度弧线并把真正的上一段连音线吞掉（#87 同类）。
-                    // 延音线按 (voice, number, staff, 音高) 配对：先消费 stop
-                    // 再登记 start（中段音同时带两者）；孤立 stop 不画幽灵弧。
-                    for (const auto& tv : n.ties) {
-                        if (tv.type != "stop") continue;
-                        auto it = ties.find(tieKey(n, tv.number));
-                        if (it == ties.end()) continue;
-                        drawTieSeg(o, it->second.lx, it->second.ly, nx, ny,
-                                   it->second.side);
-                        ties.erase(it);
-                    }
-                    for (const auto& tv : n.ties) {
-                        if (tv.type != "start") continue;
-                        SvgSlurOpen st;
-                        st.side = slurSide(n, tv.placement, ny, sy);
-                        st.staff = std::max(1, n.staff);
-                        st.lx = nx;
-                        st.ly = ny;
-                        st.relY = ny - sy;
-                        ties[tieKey(n, tv.number)] = st;
-                    }
-                    // 连音线按 (voice, number) 配对：先消费 stop 再登记 start；
-                    // 无起音的孤立 stop 不画幽灵弧（旧版会补一段 nx-24 短弧）。
-                    for (const auto& sv : n.slurs) {
-                        if (sv.type != "stop") continue;
-                        auto it = slurs.find(std::make_pair(n.voice, sv.number));
-                        if (it == slurs.end()) continue;
-                        drawSlurSeg(o, it->second.lx, it->second.ly, nx, ny,
-                                    it->second.side);
-                        slurs.erase(it);
-                    }
-                    for (const auto& sv : n.slurs) {
-                        if (sv.type != "start") continue;
-                        SvgSlurOpen st;
-                        st.side = slurSide(n, sv.placement, ny, sy);
-                        st.staff = std::max(1, n.staff);
-                        st.lx = nx;
-                        st.ly = ny;
-                        st.relY = ny - sy;
-                        slurs[std::make_pair(n.voice, sv.number)] = st;
+                    // 弧线事件由 planArcs 按「先 stop 再 start」排好；绘制只
+                    // 消费其中的 stop 段，不再另写一份配对状态机（#141）。
+                    for (const auto& ev : arcs.notes[sys][pi][col][ni]) {
+                        if (!ev.stop) continue;
+                        if (ev.tie)
+                            drawTieSeg(o, ev.x1, ev.y1 + yTop, ev.x2,
+                                       ev.y2 + yTop, ev.side);
+                        else
+                            drawSlurSeg(o, ev.x1, ev.y1 + yTop, ev.x2,
+                                        ev.y2 + yTop, ev.side);
                     }
                 }
                 for (const auto& sg : beamPlan.segs) {
@@ -2010,25 +2163,14 @@ std::string render(const std::vector<SvgPart>& parts) {
                 if (mi + 1 == bars) line(o, "barline", x + MEAS_W - 5, yTop,
                                          x + MEAS_W - 5, bottom, 1);
             }
-            // 行末仍未闭合的连音线：画一段到本行右边界，跨行带到下一行续上。
-            int colsHere = (int)p.measures.size() - sys * BARS_PER_SYSTEM;
-            if (colsHere > BARS_PER_SYSTEM) colsHere = BARS_PER_SYSTEM;
-            if (colsHere > 0) {
-                const int edgeX = LEFT + LABEL + colsHere * MEAS_W - SLUR_EDGE;
-                for (auto& kv : slurs) {
-                    drawSlurSeg(o, kv.second.lx, kv.second.ly, edgeX,
-                                kv.second.ly, kv.second.side);
-                    kv.second.lx = edgeX;
-                    kv.second.relY = kv.second.ly -
-                        (yTop + (kv.second.staff - 1) * gap);
-                }
-                for (auto& kv : ties) {
-                    drawTieSeg(o, kv.second.lx, kv.second.ly, edgeX,
-                               kv.second.ly, kv.second.side);
-                    kv.second.lx = edgeX;
-                    kv.second.relY = kv.second.ly -
-                        (yTop + (kv.second.staff - 1) * gap);
-                }
+            // 行末仍未闭合的弧线：按 planArcs 计划画到本行右边界。
+            for (const auto& ev : arcs.tail[sys][pi]) {
+                if (ev.tie)
+                    drawTieSeg(o, ev.x1, ev.y1 + yTop, ev.x2, ev.y2 + yTop,
+                               ev.side);
+                else
+                    drawSlurSeg(o, ev.x1, ev.y1 + yTop, ev.x2, ev.y2 + yTop,
+                                ev.side);
             }
         }
     }
