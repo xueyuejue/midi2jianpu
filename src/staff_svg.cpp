@@ -1668,6 +1668,7 @@ struct ArcEvent {
     bool stop = false;  // true=画弧线段，false=登记起点
     int number = 1;
     int x1 = 0, y1 = 0, x2 = 0, y2 = 0, side = -1;
+    int staff = 1;      // 弧所属谱表（向下弧取两端较低者，供歌词避让 #143）
     SvgSlurOpen open;
 };
 struct ArcPlan {
@@ -1722,6 +1723,7 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                         ArcEvent e; e.tie = true; e.stop = true; e.number = tv.number;
                         e.x1 = it->second.lx; e.y1 = it->second.ly;
                         e.x2 = nx; e.y2 = ny; e.side = it->second.side;
+                        e.staff = std::max(it->second.staff, std::max(1, n.staff));
                         evs.push_back(e);
                         ties.erase(it);
                     }
@@ -1730,6 +1732,7 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                         ArcEvent e; e.tie = true; e.stop = false; e.number = tv.number;
                         e.open.side = slurSide(n, tv.placement, ny, sy);
                         e.open.staff = std::max(1, n.staff);
+                        e.staff = e.open.staff;
                         e.open.lx = nx; e.open.ly = ny; e.open.relY = ny - sy;
                         evs.push_back(e);
                         ties[tieKey(n, tv.number)] = e.open;
@@ -1741,6 +1744,7 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                         ArcEvent e; e.tie = false; e.stop = true; e.number = sv.number;
                         e.x1 = it->second.lx; e.y1 = it->second.ly;
                         e.x2 = nx; e.y2 = ny; e.side = it->second.side;
+                        e.staff = std::max(it->second.staff, std::max(1, n.staff));
                         evs.push_back(e);
                         slurs.erase(it);
                     }
@@ -1749,6 +1753,7 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                         ArcEvent e; e.tie = false; e.stop = false; e.number = sv.number;
                         e.open.side = slurSide(n, sv.placement, ny, sy);
                         e.open.staff = std::max(1, n.staff);
+                        e.staff = e.open.staff;
                         e.open.lx = nx; e.open.ly = ny; e.open.relY = ny - sy;
                         evs.push_back(e);
                         slurs[std::make_pair(n.voice, sv.number)] = e.open;
@@ -1763,6 +1768,7 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                     ArcEvent e; e.tie = false; e.stop = true;
                     e.x1 = kv.second.lx; e.y1 = kv.second.ly;
                     e.x2 = edgeX; e.y2 = kv.second.ly; e.side = kv.second.side;
+                    e.staff = kv.second.staff;
                     plan.tail[sys][pi].push_back(e);
                     kv.second.lx = edgeX;
                     kv.second.relY = kv.second.ly - (kv.second.staff - 1) * gap;
@@ -1771,6 +1777,7 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                     ArcEvent e; e.tie = true; e.stop = true;
                     e.x1 = kv.second.lx; e.y1 = kv.second.ly;
                     e.x2 = edgeX; e.y2 = kv.second.ly; e.side = kv.second.side;
+                    e.staff = kv.second.staff;
                     plan.tail[sys][pi].push_back(e);
                     kv.second.lx = edgeX;
                     kv.second.relY = kv.second.ly - (kv.second.staff - 1) * gap;
@@ -1805,6 +1812,16 @@ void arcUpInk(bool tie, int x1, int y1, int x2, int y2, int side,
     }
 }
 
+// 向下弧线的最低墨迹（#143，v1.331.0）：side>0 的弧在谱表下方，歌词带 /
+// 系统块底原先只算符头/加线/符干/演奏法记号，看不到它——poly_triplet 与
+// voice_trio 的外部 LRC 里有 8 个歌词字被下方延音线穿过。控制点取两端
+// 更外侧再外移 ARCH，弧线最低点不超过「两端较高者 + GAP + ARCH/2」
+// （凸组合上界，起止不等高时也成立，取整精确且与判据同一把尺子）；换算到
+// 弧所属谱表（两端取较低谱表）相对顶线的量，并入该谱表 lowest。
+int arcDownDepth(bool tie) {
+    return tie ? TIE_GAP + TIE_ARCH / 2 : SLUR_GAP + SLUR_ARCH / 2;
+}
+
 std::string render(const std::vector<SvgPart>& parts) {
     int bars = 0;
     for (const auto& p : parts) bars = std::max(bars, (int)p.measures.size());
@@ -1819,6 +1836,31 @@ std::string render(const std::vector<SvgPart>& parts) {
         std::vector<int>(parts.size(), PART_H));
     std::vector<std::vector<std::map<int, int>>> lyricDrop(
         systems, std::vector<std::map<int, int>>(parts.size()));
+    // 向下弧线预排（#143）：先用初始间距规划一次弧线，取每个系统×part×
+    // 谱表下方弧线最低墨迹（相对该谱表顶线）。同一谱表内弧线相对本谱表的
+    // 深度与谱表间距无关（间距平移同时作用于符头与弧线），预排用初始 gap
+    // 与最终 gap 同值，因此并入 lowest 后不会因歌词自身撑开 gap 而失效。
+    const ArcPlan preArcs = planArcs(parts, staffGapSys);
+    std::vector<std::vector<std::map<int, int>>> arcDown(
+        systems, std::vector<std::map<int, int>>(parts.size()));
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            const int gap = staffGapSys[sys][pi];
+            auto pushDown = [&](const ArcEvent& ev) {
+                if (!ev.stop || ev.side <= 0) return;
+                const int rel = std::max(ev.y1, ev.y2) + arcDownDepth(ev.tie) -
+                                (ev.staff - 1) * gap;
+                auto& m = arcDown[sys][pi];
+                auto it = m.find(ev.staff);
+                if (it == m.end() || rel > it->second) m[ev.staff] = rel;
+            };
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col)
+                for (size_t ni = 0; ni < preArcs.notes[sys][pi][col].size(); ++ni)
+                    for (const auto& ev : preArcs.notes[sys][pi][col][ni])
+                        pushDown(ev);
+            for (const auto& ev : preArcs.tail[sys][pi]) pushDown(ev);
+        }
+    }
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
@@ -1835,6 +1877,9 @@ std::string render(const std::vector<SvgPart>& parts) {
                 for (const auto& kv : vrows)
                     rows[kv.first] = std::max(rows[kv.first], kv.second);
             }
+            // 向下弧线计入本系统该谱表的最低墨迹（#143）。
+            for (const auto& kv : arcDown[sys][pi])
+                lowest[kv.first] = std::max(lowest[kv.first], kv.second);
             int maxStaves = 1;
             for (const auto& kv : rows) maxStaves = std::max(maxStaves, kv.first);
             for (int st = 1; st <= maxStaves; ++st) {

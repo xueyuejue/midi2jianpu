@@ -9533,6 +9533,62 @@ def main():
         '</g></svg>')
     check(bool(artic_arc_errors(_shell213)),
           "独立尺子能抓出演奏法记号压住延音线")
+    group("[214] v1.331.0 歌词基线避让纳入向下弧线（#143）")
+    # 向下延音线 / 连音线此前不在 staffLowestInk 的预算里：外部 LRC 下
+    # poly_triplet 与 voice_trio 共 8 个歌词字被下方延音线穿过；polyphony
+    # 的向下延音线也把歌词带整体再让 6px。
+    from check_staff_svg import lyric_arc_errors
+    _lrc214 = os.path.join(FIXTURES, "melisma.lrc")
+    _names214 = ["poly_triplet", "voice_trio", "polyphony"]
+    _h214 = {"poly_triplet": 442, "voice_trio": 287, "polyphony": 270}
+    _svg214 = {}
+    for _name214 in _names214:
+        _mid214 = os.path.join(FIXTURES, _name214 + ".mid")
+        _out214 = os.path.join(tmp, _name214 + "_143.svg")
+        rc214, _, _ = run(exe, _mid214, "--svg", _out214, "--lyrics", _lrc214)
+        check(rc214 == 0, "%s 外部 LRC 导出 SVG 成功（#143）" % _name214)
+        if rc214 == 0:
+            _svg214[_name214] = open(_out214, encoding="utf-8").read()
+    if len(_svg214) == len(_names214):
+        _bad214 = []
+        for _name214, _t214 in _svg214.items():
+            _e214 = lyric_arc_errors(ET.fromstring(_t214))
+            if _e214:
+                _bad214.append((_name214, _e214[:1]))
+        check(not _bad214,
+              "三份外部 LRC 产物歌词不再被向下延音线穿过（旧版 8 处）",
+              str(_bad214[:2]))
+        check(_svg214["poly_triplet"].count('class="lyric"') == 7 and
+              'class="lyric" x="240" y="168"' in _svg214["poly_triplet"] and
+              'class="tie" d="M246 146 Q258 160 271 146"' in _svg214["poly_triplet"],
+              "poly_triplet 歌词由 y=152 下移到 168（避让弧顶 153）")
+        check('class="lyric" x="240" y="198"' in _svg214["voice_trio"] and
+              'class="tie" d="M246 176 Q351 190 456 176"' in _svg214["voice_trio"],
+              "voice_trio 歌词由 y=182 下移到 198（避让弧顶 183）")
+        check('class="lyric" x="240" y="171"' in _svg214["polyphony"] and
+              'class="tie" d="M716 149 Q796 163 876 149"' in _svg214["polyphony"],
+              "polyphony 向下延音线把歌词带再让 6px（165→171）")
+        for _name214, _t214 in _svg214.items():
+            _hgot214 = int(re.search(r'height="(\d+)"', _t214).group(1))
+            check(_hgot214 == _h214[_name214],
+                  "%s 仅下推歌词、SVG 高度不变（%d）" % (_name214, _hgot214),
+                  str(_hgot214))
+    _shell214 = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="lyric" x="240" y="152" font-size="13" data-verse="1"'
+        ' data-row="0">一</text>'
+        '<path class="tie" d="M246 146 Q258 160 271 146"/>'
+        '</g></svg>')
+    check(bool(lyric_arc_errors(_shell214)),
+          "独立尺子能抓出歌词压住延音线")
+    _shell214ok = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="lyric" x="240" y="168" font-size="13" data-verse="1"'
+        ' data-row="0">一</text>'
+        '<path class="tie" d="M246 146 Q258 160 271 146"/>'
+        '</g></svg>')
+    check(not lyric_arc_errors(_shell214ok),
+          "歌词下移到 168 后独立尺子零报错")
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

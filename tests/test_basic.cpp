@@ -17985,6 +17985,59 @@ int main() {
                   lowArt.find("points=\"243,200 249,200 246,192\"") != std::string::npos,
                   "极低音下方的 staccatissimo 计入块底墨迹：SVG 高 270 → 284（加 14）");
         }
+        // v1.331.0: 歌词基线避让纳入向下弧线（#143）：向下延音线 / 连音线
+        // 此前不在 staffLowestInk 的预算里（符头/加线/符干/演奏法记号之后的
+        // 又一层下方墨迹），外部 LRC 下 poly_triplet / voice_trio 各有歌词
+        // 被下方延音线穿过。弧线最低点按「两端较低者 + GAP + ARCH/2」计入。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto note = [](const char* step, int octv, const std::string& mid,
+                           const char* lyric) {
+                std::string s = std::string("<note><pitch><step>") + step +
+                    "</step><octave>" + std::to_string(octv) +
+                    "</octave></pitch><duration>480</duration><voice>1</voice>"
+                    "<type>quarter</type>" + mid;
+                if (lyric && *lyric)
+                    s += std::string("<lyric number=\"1\"><text>") + lyric +
+                         "</text></lyric>";
+                return s + "</note>";
+            };
+            const std::string tieSt =
+                "<tie type=\"start\"/><notations><tied type=\"start\"/></notations>";
+            const std::string tieSp =
+                "<tie type=\"stop\"/><notations><tied type=\"stop\"/></notations>";
+            const std::string slurSt = "<notations><slur type=\"start\"/></notations>";
+            const std::string slurSp = "<notations><slur type=\"stop\"/></notations>";
+            const std::string lyOnly = renderStaffSvg(
+                head + note("E", 4, "", "\xE4\xB8\x80") + tail);
+            const std::string tieLy = renderStaffSvg(
+                head + note("E", 4, tieSt, "") +
+                note("E", 4, tieSp, "\xE4\xB8\x80") + tail);
+            check(lyOnly.find("class=\"lyric\" x=\"240\" y=\"122\"") != std::string::npos &&
+                  tieLy.find("class=\"lyric\" x=\"290\" y=\"136\"") != std::string::npos &&
+                  tieLy.find("class=\"tie\" d=\"M246 114 Q271 128 296 114\"") != std::string::npos,
+                  "向下的延音线计入下方墨迹，歌词基线由 122 推到 136（弧顶 121）");
+            const std::string slurLy = renderStaffSvg(
+                head + note("E", 4, slurSt, "") +
+                note("E", 4, slurSp, "\xE4\xB8\x80") + tail);
+            check(slurLy.find("class=\"lyric\" x=\"290\" y=\"143\"") != std::string::npos &&
+                  slurLy.find("class=\"slur\" d=\"M246 120 Q271 136 296 120\"") != std::string::npos,
+                  "向下的连音线计入下方墨迹，歌词基线推到 143（弧顶 128）");
+            const std::string upTie = renderStaffSvg(
+                head + note("C", 5, tieSt, "") +
+                note("C", 5, tieSp, "\xE4\xB8\x80") + tail);
+            const std::string upPlain = renderStaffSvg(
+                head + note("C", 5, "", "\xE4\xB8\x80") + tail);
+            check(upTie.find("class=\"lyric\" x=\"290\" y=\"125\"") != std::string::npos &&
+                  upPlain.find("class=\"lyric\" x=\"240\" y=\"125\"") != std::string::npos &&
+                  upTie.find("class=\"tie\" d=\"M246 61 Q271 47 296 61\"") != std::string::npos,
+                  "向上的延音线不改变歌词基线（仍为 125）");
+        }
         // v1.323.0: 歌词同行避让两处修正（#135）。
         {
             const std::string head =

@@ -2635,6 +2635,121 @@ def _lyric_boxes(meas, measure_left):
     return out
 
 
+def _arc_down_ink(xml_root):
+    """向下弧线最低墨迹镜像（#143，v1.331.0）：与 staff_svg.cpp 的
+    preArcs + arcDownDepth 同口径。用默认谱表间距（_STAFF_GAP）规划一次
+    弧线，只收 side>0（弧在谱表下方）的 stop 段与行末续接段；最低点上界取
+    「两端较低者 + GAP + ARCH//2」（延音线 21、连音线 28），换算到弧所属
+    谱表（两端取较低谱表）相对顶线的量。返回 {(sys, part_idx, staff): bottom}。
+    """
+    parts = xml_root.findall("part")
+    if not parts:
+        return {}
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+    gap = _STAFF_GAP
+    out = {}
+    open_sl = [dict() for _ in parts]
+    open_t = [dict() for _ in parts]
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            sl, tt = open_sl[pi], open_t[pi]
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                x0 = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                for note in meas.findall("note"):
+                    voice = _note_voice(note)
+                    is_chord = note.find("chord") is not None
+                    try:
+                        dur = int(note.findtext("duration", "0") or 0)
+                    except ValueError:
+                        dur = 0
+                    if is_chord:
+                        nx = last_x.get(voice, x0 + 96)
+                    else:
+                        nx = x0 + 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    stel = note.find("staff")
+                    staff = int(stel.text) if stel is not None and stel.text else 1
+                    if staff < 1:
+                        staff = 1
+                    if note.find("rest") is not None:
+                        ty = note.findtext("type", "quarter") or "quarter"
+                        ny_rel = {"whole": 18, "half": 16}.get(ty, 20)
+                    else:
+                        pit = note.find("pitch")
+                        step = pit.findtext("step", "C") if pit is not None else "C"
+                        try:
+                            octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
+                        except ValueError:
+                            octv = 4
+                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                        ny_rel = 40 - (dia - bottom) * (_LINE_STEP // 2)
+
+                    def mark(st1, rel1, st2, rel2, depth):
+                        s_lo = max(st1, st2)
+                        top = max((st1 - 1) * gap + rel1,
+                                  (st2 - 1) * gap + rel2)
+                        bot = top + depth - (s_lo - 1) * gap
+                        k = (sys, pi, s_lo)
+                        if k not in out or bot > out[k]:
+                            out[k] = bot
+
+                    # 延音线：先 stop 再 start（与 planArcs 同序）
+                    for typ, num, place in _tie_events(note):
+                        if typ == "stop":
+                            st = tt.pop(_tie_key(note, voice, num, staff), None)
+                            if st is not None and st["side"] > 0:
+                                mark(st["staff"], st["rel"], staff, ny_rel,
+                                     _TIE_GAP + _TIE_ARCH // 2)
+                    for typ, num, place in _tie_events(note):
+                        if typ == "start":
+                            tt[_tie_key(note, voice, num, staff)] = {
+                                "side": _slur_side(note, ny_rel, 0, place),
+                                "staff": staff, "rel": ny_rel,
+                            }
+                    # 连音线：先 stop 再 start
+                    for typ, num, place in _slur_events(note):
+                        if typ == "stop":
+                            st = sl.pop((voice, num), None)
+                            if st is not None and st["side"] > 0:
+                                mark(st["staff"], st["rel"], staff, ny_rel,
+                                     _SLUR_GAP + _SLUR_ARCH // 2)
+                    for typ, num, place in _slur_events(note):
+                        if typ == "start":
+                            sl[(voice, num)] = {
+                                "side": _slur_side(note, ny_rel, 0, place),
+                                "staff": staff, "rel": ny_rel,
+                            }
+            cols_here = min(BARS_PER_SYSTEM,
+                            max(0, len(measures) - sys * BARS_PER_SYSTEM))
+            if cols_here > 0:
+                for st in tt.values():
+                    if st["side"] > 0:
+                        k = (sys, pi, st["staff"])
+                        bot = st["rel"] + _TIE_GAP + _TIE_ARCH // 2
+                        if k not in out or bot > out[k]:
+                            out[k] = bot
+                for st in sl.values():
+                    if st["side"] > 0:
+                        k = (sys, pi, st["staff"])
+                        bot = st["rel"] + _SLUR_GAP + _SLUR_ARCH // 2
+                        if k not in out or bot > out[k]:
+                            out[k] = bot
+    return out
+
+
 def _lyric_layout(xml_root):
     """歌词基线避让镜像（#132，v1.320.0）：与 staff_svg.cpp 的
     staffLowestInk / maxLyricRows / render 预排同口径——按系统×声部×谱表
@@ -2649,6 +2764,9 @@ def _lyric_layout(xml_root):
     gap = [[_STAFF_GAP] * len(parts) for _ in range(systems)]
     part_h = [[_PART_H] * len(parts) for _ in range(systems)]
     drop = {}
+    arc_down = {}
+    for (asys, api, ast), abot in _arc_down_ink(xml_root).items():
+        arc_down.setdefault((asys, api), {})[ast] = abot
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
@@ -2785,6 +2903,8 @@ def _lyric_layout(xml_root):
                         if num not in vr.setdefault(st, {}):
                             vr[st][num] = len(vr[st])
                         rows[st] = max(rows.get(st, 0), vr[st][num] + 1)
+            for ast, abot in arc_down.get((sys, pi), {}).items():
+                lowest[ast] = max(lowest.get(ast, 0), abot)
             max_staves = max([1] + list(rows.keys()))
             for st in range(1, max_staves + 1):
                 if rows.get(st, 0) <= 0:
@@ -3034,6 +3154,54 @@ def lyric_collision_errors(svg_root):
     return errs
 
 
+def lyric_arc_errors(svg_root):
+    """歌词与延音线 / 连音线不得相交（#143，v1.331.0）：独立几何尺子，从
+    SVG 实际画出的歌词字盒（纵向 y-12..y+2）与弧线 80 点贝塞尔采样核，
+    不读实现里的 drop 或弧线下沿公式。轻壳无坐标时返回 []。"""
+    lyrs, arcs = [], []
+    positioned = 0
+    for el in svg_root.iter():
+        cl = el.get("class") or ""
+        if cl == "lyric":
+            try:
+                x0, y0 = float(el.get("x")), float(el.get("y"))
+            except (TypeError, ValueError):
+                continue
+            w = _display_width(_fold_svg_text(el.text or ""))
+            if w <= 0:
+                continue
+            lyrs.append((el.text or "", (x0, x0 + w, y0 - _LYRIC_INK_TOP,
+                                         y0 + _LYRIC_INK_BOT)))
+            positioned += 1
+        elif cl in ("slur", "tie"):
+            import re
+            m = re.fullmatch(
+                r"M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)",
+                (el.get("d") or "").strip())
+            if m is None:
+                continue
+            v = [float(z) for z in m.groups()]
+            pts = []
+            for i in range(81):
+                t = i / 80
+                u = 1 - t
+                pts.append((u * u * v[0] + 2 * u * t * v[2] + t * t * v[4],
+                            u * u * v[1] + 2 * u * t * v[3] + t * t * v[5]))
+            arcs.append((cl, el.get("d", ""), pts))
+            positioned += 1
+    if positioned == 0:
+        return []
+    errs = []
+    for txt, b in lyrs:
+        for acl, d, pts in arcs:
+            for x, y in pts:
+                if b[0] <= x <= b[1] and b[2] <= y <= b[3]:
+                    errs.append(("歌词压住" + acl, txt, b, (x, y, d)))
+                    break
+    return errs
+
+
+
 def system_block_errors(xml_root, svg_root):
     """系统块高必须兜住本系统的全部墨迹（#139，v1.327.0）。
 
@@ -3100,6 +3268,16 @@ def system_block_errors(xml_root, svg_root):
                     if eb is None:
                         continue
                     y = eb[3]
+                elif cl in ("slur", "tie"):
+                    import re
+                    m = re.fullmatch(
+                        r"M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)",
+                        (e.get("d") or "").strip())
+                    if m is None:
+                        continue
+                    v = [float(z) for z in m.groups()]
+                    y = max((1 - t) ** 2 * v[1] + 2 * (1 - t) * t * v[3] +
+                            t * t * v[5] for t in (i / 80 for i in range(81)))
                 else:
                     continue
             except (TypeError, ValueError):
@@ -3612,6 +3790,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(beam_position_errors(xml_root, svg_root))
     errs.extend(lyric_position_errors(xml_root, svg_root))
     errs.extend(artic_arc_errors(svg_root))
+    errs.extend(lyric_arc_errors(svg_root))
     errs.extend(system_block_errors(xml_root, svg_root))
     errs.extend(system_top_errors(xml_root, svg_root))
     errs.extend(annotation_position_errors(xml_root, svg_root))
@@ -5479,6 +5658,110 @@ def self_test():
               '<svg xmlns="http://www.w3.org/2000/svg"><g>'
               '<circle class="artic"/></g></svg>')) is None,
           "轻壳自测（无坐标）不空转演奏法判据")
+    # ---- v1.331.0：歌词基线避让纳入向下弧线（#143）----
+    tie_low_start = (
+        '<note><pitch><step>E</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<tie type="start"/><notations><tied type="start"/></notations></note>')
+    tie_low_stop = (
+        '<note><pitch><step>E</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<tie type="stop"/><notations><tied type="stop"/></notations>'
+        '<lyric number="1"><text>一</text></lyric></note>')
+    tie_plain = (
+        '<note><pitch><step>E</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<lyric number="1"><text>一</text></lyric></note>')
+    ly_tie_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        tie_low_start + tie_low_stop + '</measure></part></score-partwise>')
+    ly_none_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        tie_plain + '</measure></part></score-partwise>')
+    d_tie, _, _, _, _ = _lyric_layout(ly_tie_xml)
+    d_none, _, _, _, _ = _lyric_layout(ly_none_xml)
+    check(d_tie[(0, 0, 1)] == 14 and d_none[(0, 0, 1)] == 0 and
+          _arc_down_ink(ly_tie_xml) == {(0, 0, 1): 61},
+          "向下延音线计入最低墨迹并下推歌词：drop=%s→%s，弧底=%s" %
+          (d_none[(0, 0, 1)], d_tie[(0, 0, 1)], _arc_down_ink(ly_tie_xml)))
+    slur_low_start = (
+        '<note><pitch><step>E</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<notations><slur type="start"/></notations></note>')
+    slur_low_stop = (
+        '<note><pitch><step>E</step><octave>4</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<notations><slur type="stop"/></notations>'
+        '<lyric number="1"><text>一</text></lyric></note>')
+    ly_slur_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        slur_low_start + slur_low_stop + '</measure></part></score-partwise>')
+    d_slur, _, _, _, _ = _lyric_layout(ly_slur_xml)
+    check(d_slur[(0, 0, 1)] == 21 and
+          _arc_down_ink(ly_slur_xml) == {(0, 0, 1): 68},
+          "向下连音线计入最低墨迹并下推歌词：drop=%s，弧底=%s" %
+          (d_slur[(0, 0, 1)], _arc_down_ink(ly_slur_xml)))
+    tie_up_start = (
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<tie type="start"/><notations><tied type="start"/></notations></note>')
+    tie_up_stop = (
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<tie type="stop"/><notations><tied type="stop"/></notations>'
+        '<lyric number="1"><text>一</text></lyric></note>')
+    tie_up_plain = (
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<duration>480</duration><voice>1</voice><type>quarter</type>'
+        '<lyric number="1"><text>一</text></lyric></note>')
+    ly_up_xml = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        tie_up_start + tie_up_stop + '</measure></part></score-partwise>')
+    ly_up_plain = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions></attributes>' +
+        tie_up_plain + '</measure></part></score-partwise>')
+    d_up, _, _, _, _ = _lyric_layout(ly_up_xml)
+    d_up0, _, _, _, _ = _lyric_layout(ly_up_plain)
+    check(_arc_down_ink(ly_up_xml) == {} and d_up == d_up0,
+          "向上延音线不改变歌词下移量：drop=%s" % d_up.get((0, 0, 1)))
+    ly_arc_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="lyric" x="240" y="152" font-size="13" data-verse="1"'
+        ' data-row="0">一</text>'
+        '<path class="tie" d="M246 146 Q258 160 271 146"/>'
+        '</g></svg>')
+    ly_arc_ok = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="lyric" x="240" y="172" font-size="13" data-verse="1"'
+        ' data-row="0">一</text>'
+        '<path class="tie" d="M246 146 Q258 160 271 146"/>'
+        '</g></svg>')
+    check(any("歌词压住tie" in e[0] for e in lyric_arc_errors(ly_arc_bad)) and
+          lyric_arc_errors(ly_arc_ok) == [],
+          "独立尺子抓出歌词压住延音线，下移后零报错")
+    blk_arc_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<line class="staff" x1="150" y1="60" x2="400" y2="60"/>'
+        '<path class="tie" d="M246 196 Q351 216 456 196"/>'
+        '</g></svg>')
+    blk_arc_ok = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<line class="staff" x1="150" y1="60" x2="400" y2="60"/>'
+        '<path class="tie" d="M246 170 Q351 190 456 170"/>'
+        '</g></svg>')
+    check(any("墨迹越过块底" in e[0]
+              for e in system_block_errors(blk_xml, blk_arc_bad)) and
+          system_block_errors(blk_xml, blk_arc_ok) == [],
+          "独立尺子按延音线核块底：越界报错、块内零报错")
+    check(lyric_arc_errors(ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="lyric">一</text><path class="tie"/></g></svg>')) == [],
+        "轻壳自测（无坐标）不空转歌词弧线判据")
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 

@@ -7960,6 +7960,61 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.331.0：歌词基线避让纳入向下弧线（#143）----
+{
+  const lrcPath = path.join(FIXTURES, 'melisma.lrc');
+  const cases = [
+    ['poly_triplet', 442, 168],
+    ['voice_trio', 287, 198],
+    ['polyphony', 270, 171],
+  ];
+  if (existsSync(lrcPath)) {
+    const scanLyArc = (svg) => {
+      const lyrs = [], arcs = [];
+      const dw = (t) => {
+        let w = 0;
+        for (const ch of t) w += ch.codePointAt(0) >= 0x2E80 ? 11 : 7;
+        return w;
+      };
+      for (const m of svg.matchAll(/<text class="lyric" x="([\d.-]+)" y="([\d.-]+)"[^>]*>([^<]*)</g)) {
+        const w = dw(m[3]);
+        if (w > 0) lyrs.push([+m[1], +m[1] + w, +m[2] - 12, +m[2] + 2]);
+      }
+      for (const m of svg.matchAll(/<path class="(?:slur|tie)" d="M(-?\d+) (-?\d+) Q(-?\d+) (-?\d+) (-?\d+) (-?\d+)"\/>/g)) {
+        const v = [1, 2, 3, 4, 5, 6].map(i => +m[i]);
+        const pts = [];
+        for (let i = 0; i <= 80; i++) {
+          const t = i / 80, u = 1 - t;
+          pts.push([u * u * v[0] + 2 * u * t * v[2] + t * t * v[4],
+                    u * u * v[1] + 2 * u * t * v[3] + t * t * v[5]]);
+        }
+        arcs.push(pts);
+      }
+      let hits = 0;
+      for (const b of lyrs)
+        for (const pts of arcs)
+          for (const [x, y] of pts)
+            if (b[0] <= x && x <= b[1] && b[2] <= y && y <= b[3]) { hits++; break; }
+      return { nLy: lyrs.length, nArc: arcs.length, hits };
+    };
+    for (const [name, wantH, wantY] of cases) {
+      const mid = path.join(FIXTURES, name + '.mid');
+      if (!existsSync(mid)) continue;
+      const c = makeCaller(mod);
+      c.setMidi(new Uint8Array(readFileSync(mid)));
+      c.setLyrics(readFileSync(lrcPath, 'utf8'));
+      const svg = c.call('midi2jianpu_staff_svg', -1, 1) || '';
+      const hm = svg.match(/height="(\d+)"/);
+      const g = scanLyArc(svg);
+      check(hm && +hm[1] === wantH &&
+        svg.includes(`class="lyric" x="240" y="${wantY}"`) &&
+        g.nLy > 0 && g.nArc > 0 && g.hits === 0,
+        `WASM ${name} 向下弧线下推歌词到 y=${wantY}、高 ${wantH}、弧线零相交（${g.nLy} 字/${g.nArc} 弧，hits=${g.hits}）`,
+        g);
+    }
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);
