@@ -315,7 +315,11 @@ static std::string restColumns(long gapTicks, int division, double restBeats,
     // 1780 tick 这类位置时天天遇到）。
     const double nearest = nearestRestBeats(gapTicks, division);
     const bool smallOver = nearest > restBeats && nearest - restBeats <= 0.125 + 1e-9;
-    if (!exact && (barFinal || smallOver))
+    // 延伸到小节末（barFinal）也不许「填满」到误差超过 1/8 拍的档位：
+    // 3/2 小节尾巴 335 tick（2.79 拍）吸到 3 拍，整小节读成 6.125 拍，
+    // 文本谱 exactRest 那边拆成 2.75 拍、留一个不足 1/8 拍的洞。
+    // 误差门槛与 smallOver 同源（v1.332.0）。
+    if (!exact && smallOver)
         return withDyn(withChord(noteColumn("0", 0, 0, restBeats, "", "", nullptr, oct),
                                  chord), dyn);
     if (!exact && !greedyRestBeats(gapTicks, division, parts))
@@ -922,7 +926,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
         // 简谱的 `-` 是「延长一拍」，不能跨过小节线：一个 6 拍的长音若整个画在
         // 一个小节里，该小节就凭空多出 2 拍，小节线位置随之全部错位。
         // 切分后首段照常写数字，后续段（cont）只画 `-`。
-        struct HNote { NoteEvent n; bool cont; bool trip; };
+        struct HNote { NoteEvent n; bool cont; bool trip; bool grace; };
         std::vector<HNote> seq;
         for (size_t i = 0; i < merged.size(); i++) {
             const auto& n = merged[i];
@@ -936,7 +940,13 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                 NoteEvent seg = n;
                 seg.startTicks = s;
                 seg.durationTicks = segEnd - s;
-                seq.push_back({seg, cont, cont ? false : (i < trip.size() ? trip[i] : false)});
+                // 倚音标记按**原始音符**判定（v1.332.0）：倚音跨小节切开后
+                // 续段的 startTicks 已经挪到新小节，再按 seg.startTicks 去查
+                // graceNotes_ 就查不到，续段会被当成普通音符画成一列 `-%%`
+                // （parts.mid --pickup 1 第 2 小节读成 4.125 拍）。
+                const bool segGrace = expr.isGraceNote(n.startTicks, n.channel);
+                seq.push_back({seg, cont, cont ? false : (i < trip.size() ? trip[i] : false),
+                               segGrace});
                 s = segEnd;
                 cont = true;
             }
@@ -1327,7 +1337,7 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
             // 倚音（装饰音）：本身不单独占一格，只在它后面的主音上用小字上标
             // 呈现。但「不占列」不等于「整组跳过」——小节线、空小节补齐、
             // 前面的休止都得照常走一遍，否则倚音前面那段空拍会被整段吞掉。
-            const bool grace = expr.isGraceNote(n.startTicks, n.channel);
+            const bool grace = grp[0]->grace;
 
             if (bar != curBar) {
                 flushBeam();                                  // 小节线截断减时线
@@ -1343,7 +1353,13 @@ std::string renderHtml(const MidiData& data, const KeyEstimate& key,
                 if (curBar >= 0) {
                     long prevBarEnd = grid.barEnd(curBar);
                     long tailGap = prevBarEnd - prevEnd;
-                    if (tailGap >= restGateTicks(data.division)) {
+                    // 门限按**整段 gap**（prevEnd → 下一音头）判，与文本谱
+                    // emitRestUntil 同口径（v1.332.0）：整段 >= 门限就进入，
+                    // 逐小节切出来的那一段哪怕是 120 tick（0.25 拍）也要补。
+                    // 旧版拿 tailGap 单独比门限，跨小节拆开后尾巴不足半拍就
+                    // 被跳过，html_rests.mid --pickup 3 第 3 小节读成 3.75 拍。
+                    const long wholeGap = n.startTicks - prevEnd;
+                    if (tailGap > 0 && wholeGap >= restGateTicks(data.division)) {
                         double tailBeats = (double)tailGap / data.division;
                         emit(restColumns(tailGap, data.division, tailBeats,
                                          chordMarkFor(prevEnd), dynMarkFor(prevEnd), octSpace),

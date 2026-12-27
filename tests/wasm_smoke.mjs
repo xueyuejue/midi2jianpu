@@ -8014,6 +8014,95 @@ check(!t142.includes('3(7 )'),
     }
   }
 }
+// ---- v1.332.0：HTML 小节拍数与文本谱同口径（续段 / 尾休止 / 倚音续段，#144）----
+{
+  // 网页端走的是同一份 html_writer.cpp：这三处修复在 WASM 里也必须生效，
+  // 否则「网页下载的谱」与「命令行出的谱」小节拍数分叉。
+  const noteB = { thirtysecond: 0.125, sixteenth: 0.25, eighth: 0.5,
+                  quarter: 1.0, half: 2.0, whole: 4.0 };
+  const takeSpan = (s, start) => {
+    const open = s.indexOf("<span", start);
+    if (open < 0) return -1;
+    let depth = 0, i = open;
+    while (i < s.length) {
+      if (s.startsWith("<span", i)) depth++;
+      else if (s.startsWith("</span>", i)) { depth--; if (!depth) return s.indexOf(">", i) + 1; }
+      i = s.indexOf("<", i + 1);
+      if (i < 0) return -1;
+    }
+    return -1;
+  };
+  const barBeats = (frag) => {
+    const out = [];
+    let i = 0;
+    while (true) {
+      const j = frag.indexOf("<span class='note ", i);
+      if (j < 0) break;
+      const end = takeSpan(frag, j);
+      if (end < 0) break;
+      const col = frag.slice(j, end);
+      const m = col.match(/^<span class='note ([^']*)'([^>]*)>/);
+      if (m) {
+        const parts = m[1].split(' ');
+        const base = parts.find(p => p in noteB);
+        const nm = m[2].match(/--n:(\d+)/);
+        if (base) {
+          if (nm) out.push(parseInt(nm[1], 10) + 1);
+          else {
+            const dotted = parts.includes('dotted') ||
+              (parts.includes('chordcol') && col.includes('dotted'));
+            out.push(noteB[base] * (dotted ? 1.5 : 1.0));
+          }
+        }
+      }
+      i = end;
+    }
+    return out;
+  };
+  const htmlBars = (html) => {
+    const blocks = html.split("<div class='track'").slice(1);
+    if (!blocks.length) return [];
+    const bars = [];
+    const segs = blocks[0].split("<span class='measure'").slice(1);
+    for (const seg of segs) bars.push(barBeats(seg));
+    return bars;
+  };
+  const cases = [
+    ['parts.mid', 1, 1, 4.0],
+    ['overfull.mid', 2, 3, 2.0],
+    ['html_dots.mid', 1, 1, 4.0],
+    ['html_rests.mid', 3, 2, 4.0],
+    ['rest_hole_nextbar.mid', 1, 6, 5.875],
+  ];
+  for (const [name, pk, barIdx, want] of cases) {
+    const bytes = readFixture(name);
+    if (!bytes) continue;
+    const q = mod._malloc(bytes.length);
+    mod.HEAPU8.set(bytes, q);
+    mod._midi2jianpu_set_pickup(pk);
+    const h = mod.UTF8ToString(mod._midi2jianpu_html(q, bytes.length, -1, 1)) || '';
+    mod._free(q);
+    mod._midi2jianpu_set_pickup(-1);
+    const bars = htmlBars(h);
+    const cols = bars[barIdx] || [];
+    const got = cols.length ? Math.round(cols.reduce((a, b) => a + b, 0) * 1000) / 1000 : null;
+    check(got === want, `WASM ${name} --pickup ${pk} bar${barIdx + 1} 列拍数 ${want}（旧版分叉）`, `实际 ${got}`);
+  }
+  // 旧版会多出来一列 0.125 拍的 `-%%`（倚音跨小节续段）
+  {
+    const bytes = readFixture('parts.mid');
+    if (bytes) {
+      const q = mod._malloc(bytes.length);
+      mod.HEAPU8.set(bytes, q);
+      mod._midi2jianpu_set_pickup(1);
+      const h = mod.UTF8ToString(mod._midi2jianpu_html(q, bytes.length, -1, 1)) || '';
+      mod._free(q);
+      mod._midi2jianpu_set_pickup(-1);
+      check(!h.includes("class='note thirtysecond'"),
+        'WASM parts.mid --pickup 1 无 0.125 拍续列（倚音续段不出列）');
+    }
+  }
+}
 
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);

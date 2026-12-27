@@ -9589,6 +9589,71 @@ def main():
         '</g></svg>')
     check(not lyric_arc_errors(_shell214ok),
           "歌词下移到 168 后独立尺子零报错")
+    group("[215] v1.332.0 HTML 小节拍数与文本谱同口径：续段 / 尾休止 / 倚音续段（--pickup）")
+    # 三处同源缺陷都会让 HTML 的小节列拍数与文本谱 / MusicXML 分叉：
+    #   1) 续段 cparts.empty() 按 durStyleOf 吸到最近档（0.125 拍）多出一列；
+    #   2) 上一小节尾巴 < 门限但整段 gap >= 门限时被整段吞掉（少一列 0.25）；
+    #   3) 尾休止 barFinal 吸到误差 > 1/8 拍的档位（2.79 拍吸成 3 拍）。
+    # 下面 5 例在旧版分别读成 4.125 / 2.125 / 4.0 / 3.75 / 6.125。
+    from check_html_bars import html_tracks
+    _cases215 = [
+        ("parts.mid", "1", 1, 4.0),              # 倚音跨小节续段（旧 4.125）
+        ("overfull.mid", "2", 3, 2.0),            # 续段吸档（旧 2.125）
+        ("html_dots.mid", "1", 1, 4.0),           # 续段 0.125 列（旧 4.0 但列多）
+        ("html_rests.mid", "3", 2, 4.0),          # 尾 0.25 被吞（旧 3.75）
+        ("rest_hole_nextbar.mid", "1", 6, 5.875), # 3/2 尾巴 335 tick 吸 3 拍（旧 6.125）
+    ]
+    _tracks215 = {}
+    for _m215, _pk215, _bar215, _want215 in _cases215:
+        _mid215 = os.path.join(FIXTURES, _m215)
+        _h215 = os.path.join(tmp, _m215 + "_pk" + _pk215 + ".html")
+        _rc215, _so215, _ = run(exe, _mid215, "--pickup", _pk215, "--html", _h215)
+        check(_rc215 == 0, "%s --pickup %s 导出 HTML 成功" % (_m215, _pk215))
+        if _rc215 != 0:
+            continue
+        _html215 = open(_h215, encoding="utf-8").read()
+        _tr215 = html_tracks(_html215)
+        _tracks215[_m215] = _tr215
+        # html_tracks 返回 [段 -> [(该小节 [(tick, beats), ...], 是否含三连音), ...]]：
+        # _tr215[0] 就是第一个声部的小节表，_tr215[0][bar][0] 才是该小节的列
+        # （别写成 _tr215[0][0]，那是第一小节本身）。
+        _bars215h = _tr215[0] if _tr215 else []
+        _cols215 = _bars215h[_bar215][0] if _bar215 < len(_bars215h) else None
+        _got215 = round(sum(b for _, b in _cols215), 3) if _cols215 else None
+        check(_got215 == _want215,
+              "%s --pickup %s bar%d 列拍数 = %.3f（旧版多/少一列）"
+              % (_m215, _pk215, _bar215, _want215),
+              "实际: %r cols=%r" % (_got215, _cols215))
+    # 文本谱同口径：读 --pickup 的文本行（含弱起首行不编号）
+    _txt215 = {}
+    for _m215, _pk215, _bar215, _want215 in _cases215:
+        _rc215, _out215, _ = run(exe, os.path.join(FIXTURES, _m215), "--pickup", _pk215)
+        if _rc215 != 0:
+            continue
+        _bars215a = []
+        for _line215 in _out215.splitlines():
+            if "|" in _line215:
+                _bars215a.extend(_line215.split("|")[:-1])
+        _txt215[_m215] = _bars215a
+        _tb215 = bar_beats(_bars215a[_bar215]) if _bar215 < len(_bars215a) else None
+        check(_tb215 is not None and abs(_tb215 - _want215) < 1e-6,
+              "%s --pickup %s bar%d 文本谱拍数 = %.3f（与 HTML 同口径）"
+              % (_m215, _pk215, _bar215, _want215),
+              "实际: %r" % (_tb215,))
+    # 回归：html_rests --pickup 3 第 3 小节旧版 6 列 3.75 拍、新版 7 列 4.0 拍
+    _c215 = None
+    _r215 = _tracks215.get("html_rests.mid")
+    if _r215 and _r215[0] and len(_r215[0]) > 2:
+        _c215 = _r215[0][2][0]
+    check(_c215 is not None and len(_c215) == 7 and
+          abs(sum(b for _, b in _c215) - 4.0) < 1e-6,
+          "html_rests.mid --pickup 3 第 3 小节 7 列（尾 0.25 补回，旧版 6 列 3.75）",
+          str(_c215))
+    check(_tracks215.get("parts.mid") is not None and
+          "class='note thirtysecond'" not in
+          open(os.path.join(tmp, "parts.mid_pk1.html"), encoding="utf-8").read(),
+          "parts.mid --pickup 1 无 0.125 拍续列（倚音续段不出列）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

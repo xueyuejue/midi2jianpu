@@ -18141,6 +18141,89 @@ int main() {
                   renderMusicXml(dn2, dk).find("<part-name>Vocal</part-name>") != std::string::npos,
                   "正常短名三端原样（Vocal 不被改坏）");
         }
+        // v1.332.0：三处 HTML 小节拍数（--pickup 下三端分叉的根因）。
+        {
+            // (1) 上一小节尾巴不足半拍：门限按「整段 gap」判（与文本谱
+            // emitRestUntil 同口径），整段 >= 门限就进入、逐小节切出来的
+            // 段哪怕是 120 tick（0.25 拍）也要补进上一小节。旧版拿 tailGap
+            // 单独比门限，bar0 末 0.25 拍被吞，整小节读成 3.75 拍。
+            MidiData d;
+            d.division = 480;
+            d.timeSig.valid = true;
+            d.timeSig.numerator = 4;
+            d.timeSig.denomPow = 2;
+            d.pickupTicks = 0;
+            auto add = [&](long s, long du, int pitch) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.startTicks = s;
+                n.durationTicks = du; n.pitch = pitch; n.velocity = 90;
+                d.notes.push_back(n);
+            };
+            add(0, 480, 60);      // bar0 [0,480)
+            add(1320, 480, 62);   // bar0 [1320,1800)
+            add(2280, 480, 64);   // bar1 [2280,2760) = 1920+360
+            const std::string ht = renderHtml(d, KeyEstimate{0, true}, "t.mid");
+            // bar0 列：quarter 1.0 + quarter dotted 1.5 + sixteenth 0.25
+            //          + quarter 1.0 + sixteenth 0.25 = 4.0（旧版少最后那列）
+            // bar0 5 列 + bar1 2 列：quarter 3、quarter dotted 1、sixteenth 2。
+            check(occurrences(ht, "class='note quarter'") == 3 &&
+                  occurrences(ht, "class='note quarter dotted'") == 1 &&
+                  occurrences(ht, "class='note sixteenth'") == 2,
+                  "尾休止不足半拍但整段 gap 达标时照样补进上一小节（bar0 读 4.0）");
+        }
+        {
+            // (2) 倚音跨小节切开后的续段：grace 标志按**原始音符**判，再按
+            // 续段自己的 startTicks 去查 graceNotes_ 查不到，续段会被画成
+            // 普通列 `-%%`（parts.mid --pickup 1 第 2 小节读成 4.125 拍）。
+            MidiData d;
+            d.division = 480;
+            d.timeSig.valid = true;
+            d.timeSig.numerator = 4;
+            d.timeSig.denomPow = 2;
+            d.pickupTicks = 480;   // 弱起 1 拍：bar0 = [0,480)
+            auto add = [&](long s, long du, int pitch) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.startTicks = s;
+                n.durationTicks = du; n.pitch = pitch; n.velocity = 90;
+                d.notes.push_back(n);
+            };
+            add(460, 40, 59); d.notes.back().rawDurationTicks = 20;  // 倚音
+            add(480, 480, 60);   // 主音（与倚音尾部同步）
+            add(960, 480, 62);
+            add(1440, 480, 64);
+            add(1920, 480, 65);
+            const ExpressionMap ex(d);
+            check(ex.isGraceNote(460, 0) && !ex.isGraceNote(480, 0),
+                  "前置：460 判成倚音、续段 480 不在 grace 表里");
+            const std::string ht = renderHtml(d, KeyEstimate{0, true}, "t.mid");
+            check(ht.find("class='note thirtysecond'") == std::string::npos &&
+                  occurrences(ht, "class='note quarter'") == 5,
+                  "倚音跨小节续段不出列（bar1 = 4 个 quarter 读 4.0，无 0.125 列）");
+        }
+        {
+            // (3) 尾休止（barFinal）不许「吸到最近档」超过 1/8 拍：3/2 小节
+            // 尾巴 335 tick（2.79 拍）旧版吸到 3 拍（half --n:2），整小节
+            // 读成 6.125 拍；文本谱 exactRest 那边拆成 2.0 + 0.75 = 2.75 拍
+            // 留一个不足 1/8 拍的洞。
+            MidiData d;
+            d.division = 120;
+            d.timeSig.valid = true;
+            d.timeSig.numerator = 3;
+            d.timeSig.denomPow = 1;   // 3/2：一小节 6 拍 = 720 tick
+            d.pickupTicks = 0;
+            auto add = [&](long s, long du, int pitch) {
+                NoteEvent n;
+                n.track = 0; n.channel = 0; n.startTicks = s;
+                n.durationTicks = du; n.pitch = pitch; n.velocity = 90;
+                d.notes.push_back(n);
+            };
+            add(265, 120, 74);   // bar0 [265,385)
+            add(820, 120, 73);   // bar1
+            const std::string ht = renderHtml(d, KeyEstimate{0, true}, "t.mid");
+            check(ht.find("class='note half' style='--n:2'") == std::string::npos &&
+                  ht.find("class='note eighth dotted'") != std::string::npos,
+                  "尾休止 335 tick 拆成 2.0+0.75（不吸到 3 拍，小节读 5.875 而非 6.125）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }
