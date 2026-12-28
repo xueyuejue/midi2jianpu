@@ -8104,6 +8104,43 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.333.0：SVG 临时记号不退回压进头部区（#145）----
+{
+  // 头部占位纳入后，track_rpn_setup 第 1 小节还原号从 227 夹到 243
+  // （旧版压住 x=233 的拍号「4」）。独立尺子：只读 SVG 的 accidental 与
+  // timesig 字盒区间，不读期望模型。
+  const overlap145 = (svg) => {
+    const box = (el) => {
+      const m = el.match(/x="(\d+)" y="(\d+)"[^>]*font-size="(\d+)"/);
+      if (!m) return null;
+      const x = +m[1], y = +m[2], fs = +m[3];
+      const t = el.replace(/<[^>]*>/g, '');
+      const w = t.length ? fs * (t.charCodeAt(0) > 0x2e7f ? 1.0 : 0.55) : fs * 0.55;
+      return [x, y - fs * 0.8, x + w, y + fs * 0.2];
+    };
+    const accs = [...svg.matchAll(/<text class="accidental"[^>]*>[^<]*<\/text>/g)].map(m => box(m[0]));
+    const hdrs = [...svg.matchAll(/<text class="(?:timesig|keysig|clef)"[^>]*>[^<]*<\/text>/g)].map(m => box(m[0]));
+    let n = 0;
+    for (const a of accs) for (const h of hdrs) {
+      if (a && h && a[0] < h[2] && h[0] < a[2] && a[1] < h[3] && h[1] < a[3]) n++;
+    }
+    return n;
+  };
+  for (const name of ['track_rpn_setup', 'modulation', 'track_conductor']) {
+    const bytes = readFixture(name + '.mid');
+    if (!bytes) continue;
+    const g = makeCaller(mod);
+    g.setMidi(bytes);
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svg = g.call('midi2jianpu_staff_svg', -1, 1) || '';
+    const x0 = [...svg.matchAll(/class="accidental" x="(\d+)"/g)].map(m => +m[1]);
+    check(x0.length > 0, `WASM ${name}.mid SVG 含临时记号`);
+    check(!x0.includes(227), `WASM ${name}.mid 临时记号不再落 227（旧版压拍号）`, x0.slice(0, 3).join(','));
+    check(overlap145(svg) === 0, `WASM ${name}.mid 临时记号与头部字盒零交叠`);
+  }
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

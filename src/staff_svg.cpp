@@ -625,6 +625,9 @@ const int LYRIC_MAX = MEAS_W - 8;
 // 同小节同谱表/八度/音名共用作用域；同一 x 上纵向会叠时再左移 9px。
 const int KEY_X = 44;
 const int KEY_STEP = 9;
+// 拍号相对调号右缘的空隙（#145）：写拍号时用的同一个量，头部右缘与
+// 临时记号避让共用这一把尺子（原先是字面 12）。
+const int KEY_TS_GAP = 12;
 const int ACC_OFF = 19;
 const int ACC_W = 9;
 const int ACC_STEP = 9;
@@ -1223,7 +1226,8 @@ const int ACC_NONE = -100;
 std::vector<int> layoutAccidentals(const SvgMeasure& m,
                                    const std::vector<int>& nxv,
                                    const std::vector<int>& nyv,
-                                   std::vector<int>& axv) {
+                                   std::vector<int>& axv,
+                                   const std::vector<int>& headerRight = {}) {
     std::vector<int> accv(m.notes.size(), ACC_NONE);
     axv.assign(m.notes.size(), 0);
     std::map<int, int> state;
@@ -1251,6 +1255,10 @@ std::vector<int> layoutAccidentals(const SvgMeasure& m,
                 }
             }
         }
+        // 头部占位（#145）：本谱表头部画了谱号 / 调号 / 拍号时，临时记号不得
+        // 退回压进头部区；只在默认位置越界时右移到头部右缘，其余一律零改动。
+        const int hrst = (n.staff < (int)headerRight.size()) ? headerRight[n.staff] : 0;
+        if (hrst > 0 && x < hrst) x = hrst;
         placed.push_back(std::make_pair(x, y));
         accv[i] = n.alter;
         axv[i] = x;
@@ -2146,7 +2154,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                     // 大谱表两行各有自己的调号与拍号，不能只画在第一行。
                     // 调号位置还依赖本行谱号：低音谱表不能照搬高音谱表的线间（#117）。
                     drawKey(o, x + KEY_X, sy, m.fifths, clef);
-                    const int tsx = x + KEY_X + std::abs(m.fifths) * KEY_STEP + 12;
+                    const int tsx = x + KEY_X + std::abs(m.fifths) * KEY_STEP + KEY_TS_GAP;
                     label(o, "timesig", tsx, sy + 20, std::to_string(m.beats), 13);
                     label(o, "timesig", tsx, sy + 38, std::to_string(m.beatType), 13);
                 }
@@ -2196,8 +2204,27 @@ std::string render(const std::vector<SvgPart>& parts) {
                     nyv[ni] = yTop + geom.nyRel[ni];
                 std::map<int, std::vector<std::pair<int, int>>> lyricRanges;
                 std::vector<int> axv;
+                // 头部占位（v1.333.0，#145）：本小节若画了谱号 / 调号 / 拍号，
+                // 临时记号不许退回压进头部区（track_rpn_setup.mid 第 1 小节
+                // 首音 C5 偏 19px 的还原号落 x=227，压住拍号「4」）。
+                // 只看「与临时记号同一谱表」的头部：大谱表两行各有自己的
+                // 谱号 / 调号 / 拍号，按 staff 精确算（不做跨谱表 max，否则
+                // 大谱表首音会被第一行的拍号推到 x=243 而盖住自己的符头）。
+                std::vector<int> headerRightByStaff((size_t)m.staves + 1, 0);
+                if (header) {
+                    for (int hst = 1; hst <= m.staves; ++hst) {
+                        const int hcline = (hst == 1) ? m.clef1Line : m.clef2Line;
+                        int hr = x + 10 + (hcline == 4 ? 19 : 16);   // 谱号占位
+                        if (m.fifths != 0)
+                            hr = std::max(hr, x + KEY_X +
+                                               (std::min(std::abs(m.fifths), 7) - 1) * KEY_STEP + ACC_W);
+                        hr = std::max(hr, x + KEY_X + std::abs(m.fifths) * KEY_STEP +
+                                          KEY_TS_GAP + 10);
+                        headerRightByStaff[hst] = hr;
+                    }
+                }
                 const std::vector<int> accv =
-                    layoutAccidentals(m, nxv, nyv, axv);
+                    layoutAccidentals(m, nxv, nyv, axv, headerRightByStaff);
                 const SvgBeamPlan beamPlan = planBeams(m, nxv, yTop, gap);
                 // 弧线（延音线 / 连音线）与演奏法记号同侧时，记号推到弧线
                 // 外侧（#142）：弧线在记号整个 x 范围内的最外沿不超过「端点

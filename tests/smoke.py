@@ -9654,6 +9654,41 @@ def main():
           open(os.path.join(tmp, "parts.mid_pk1.html"), encoding="utf-8").read(),
           "parts.mid --pickup 1 无 0.125 拍续列（倚音续段不出列）")
 
+    group("[216] v1.333.0 SVG 临时记号不退回压进头部区（#145）")
+    # track_rpn_setup 第 1 小节首音 C5（原音 4 音里的还原号）在旧版落 x=227，
+    # 拍号「4」在 x=233——两字盒交叠。头部占位纳入后还原号夹到 243（> 拍号
+    # 右缘 243 之内）；modulation 第 5 小节、track_conductor 第 1 小节同族
+    # 校正右移（227→234）。
+    from check_staff_svg import accidental_header_overlap_errors
+    _s145 = {}
+    for _name145 in ("track_rpn_setup", "modulation", "track_conductor"):
+        _mid145 = os.path.join(FIXTURES, _name145 + ".mid")
+        _out145 = os.path.join(tmp, _name145 + "_145.svg")
+        _rc145, _, _ = run(exe, _mid145, "--svg", _out145)
+        check(_rc145 == 0, "%s 导出 SVG 成功（#145）" % _name145)
+        if _rc145 == 0:
+            _s145[_name145] = open(_out145, encoding="utf-8").read()
+    if len(_s145) == 3:
+        _x145 = re.findall(r'class="accidental" x="(\d+)"', _s145["track_rpn_setup"])
+        check(_x145 and _x145[0] == "243",
+              "track_rpn_setup 第 1 个临时记号 x=243（旧版 227 压拍号）",
+              "实际: %r" % (_x145[:1],))
+        _xm145 = re.findall(r'class="accidental" x="(\d+)"', _s145["modulation"])
+        check("234" in _xm145 and "227" not in _xm145,
+              "modulation 第 5 小节临时记号夹到 234（旧版 227 压拍号）",
+              "实际: %r" % (_xm145[:3],))
+        _xc145 = re.findall(r'class="accidental" x="(\d+)"', _s145["track_conductor"])
+        check("234" in _xc145 and "227" not in _xc145,
+              "track_conductor 第 1 小节临时记号夹到 234（旧版 227）",
+              "实际: %r" % (_xc145[:3],))
+        _hit145 = []
+        for _n145, _t145 in _s145.items():
+            _e145 = accidental_header_overlap_errors(ET.fromstring(_t145))
+            if _e145:
+                _hit145.append((_n145, _e145[:1]))
+        check(not _hit145,
+              "三份产物临时记号与头部元素字盒零交叠（独立尺子）", str(_hit145[:2]))
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

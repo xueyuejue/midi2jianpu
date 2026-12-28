@@ -18224,6 +18224,40 @@ int main() {
                   ht.find("class='note eighth dotted'") != std::string::npos,
                   "尾休止 335 tick 拆成 2.0+0.75（不吸到 3 拍，小节读 5.875 而非 6.125）");
         }
+        // v1.333.0: SVG 临时记号不退回压进头部区（#145）。首音临时记号 x = nx-19
+        // = 227，旧版直接落在 x=227 处；降 B 调（fifths=-2）tsx = 150+44+2*9+12
+        // = 224、拍号数字右缘 234，字盒恰好与还原号交叠。头部右缘 = max(谱号占位,
+        // 调号最右一枚, tsx+10) 之后，首音记号夹到 234。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions><key><fifths>-2</fifths></key>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            const std::string nat =
+                "<note><pitch><step>E</step><alter>0</alter><octave>4</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type></note>";
+            const std::string svg = renderStaffSvg(head + nat + tail);
+            check(svg.find("class=\"accidental\" x=\"234\"") != std::string::npos &&
+                  svg.find("class=\"accidental\" x=\"227\"") == std::string::npos,
+                  "降 B 调首音 E 还原号夹到 x=234（不压拍号「4」右缘）");
+            // 无调号（fifths=0）时 tsx = 194、右缘 204，x=227 不触发夹取。
+            const std::string headC =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string cs =
+                "<note><pitch><step>C</step><alter>1</alter><octave>5</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type></note>";
+            const std::string svgC = renderStaffSvg(headC + cs + tail);
+            check(svgC.find("class=\"accidental\" x=\"227\"") != std::string::npos,
+                  "无调号时首音升号保持 x=227（头部右缘 204 不触发夹取）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

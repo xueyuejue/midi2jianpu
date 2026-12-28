@@ -182,6 +182,10 @@ _KEY_BASELINE = 5
 _KEY_X, _KEY_STEP = 44, 9
 _TS_GAP = 12
 _ACC_OFF, _ACC_W, _ACC_STEP = 19, 9, 9
+# 头部占位（#145，v1.333.0，与 staff_svg.cpp 的 render 同口径）：本小节画头
+# 部时谱号 / 调号 / 拍号占住的右缘；临时记号默认位置 x < 头部右缘时右移到右缘。
+# 谱号占位 = x+10 + (谱号线==4 ? 19 : 16)；拍号数字估算宽 10（_TS_DIGIT_W）。
+_TS_DIGIT_W = 10
 # 演奏法记号的独立形态表（#120）：图形记号不得用文字冒充，trill-mark 惯例写 tr。
 # 未列出的记号按 text 兜底（产品须保留原名并带 data-mark，检查器不静默吞）。
 _ARTIC_SHAPE = {
@@ -3483,15 +3487,41 @@ def _expected_accidentals(xml_root):
             measures = part.findall("measure")
             eff = effs[pi]
             y_top = _STAFF_TOP + block_start[sys] + shift[sys] + sum(part_h[sys][:pi]) + 20
+            at_line_start = True
+            last = None
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
                     continue
                 meas = measures[mi]
-                staves, fifths, _, _, clef1, _ = eff[mi]
+                staves, fifths, be, bt, c1, c2 = eff[mi]
                 x0 = _LEFT + _LABEL + col * _MEAS_W
                 total = _measure_ticks(meas)
                 usable = _MEAS_W - 110
+                # header 判定与 expected_key_sigs 同口径（行首或记号变化）。
+                fi = fifths
+                if at_line_start or last is None or fi != last[0] \
+                        or be != last[1] or bt != last[2] or c1 != last[3] \
+                        or (staves > 1 and c2 != last[4]):
+                    header = True
+                else:
+                    header = False
+                at_line_start = False
+                last = (fi, be, bt, c1, c2)
+                header_right = {}
+                if header:
+                    for hst in range(1, staves + 1):
+                        # 与 staff_svg.cpp 的 headerRightByStaff 同口径：谱号占位 +
+                        # 调号最右一枚 + 拍号（tsx + 数字宽 10）。C++ 侧 render 只要
+                        # header 为真就画三族，这里不再按「缺哪族」清零。
+                        hline = 2 if hst == 1 else 4
+                        hr = x0 + 10 + (19 if hline == 4 else 16)
+                        if fi != 0:
+                            hr = max(hr, x0 + _KEY_X + (min(abs(fi), 7) - 1) * _KEY_STEP
+                                     + _ACC_W)
+                        hr = max(hr, x0 + _KEY_X + abs(fi) * _KEY_STEP
+                                 + _TS_GAP + _TS_DIGIT_W)
+                        header_right[hst] = hr
                 pen, last_x, state, placed = {}, {}, {}, []
                 for note in meas.findall("note"):
                     vnode = note.find("voice")
@@ -3518,7 +3548,7 @@ def _expected_accidentals(xml_root):
                     alter = _int_child(pitch, "alter", 0)
                     octave = _int_child(pitch, "octave", 4)
                     staff = _staff_of(note)
-                    bass = clef1 == "F" or (staves > 1 and staff == 2)
+                    bass = c1 == "F" or (staves > 1 and staff == 2)
                     bottom_dia = 2 * 7 + 4 if bass else 4 * 7 + 2
                     dia = octave * 7 + _STEP_INDEX.get(step, 0)
                     sy = y_top + (staff - 1) * gap[sys][pi]
@@ -3541,6 +3571,9 @@ def _expected_accidentals(xml_root):
                                 break
                         if not hit:
                             break
+                    hrst = header_right.get(staff, 0)
+                    if hrst and x < hrst:
+                        x = hrst
                     placed.append((x, y))
                     out.append(dict(x=x, y=y, acc=_acc_name(alter),
                                     text=_acc_glyph(alter),
@@ -3574,6 +3607,52 @@ def accidental_position_errors(xml_root, svg_root):
         if el.get("data-acc") != e["acc"]:
             errs.append(("第 %d 个临时记号 data-acc" % (i + 1),
                          e["acc"], el.get("data-acc")))
+    return errs
+
+
+def _text_box(el):
+    """SVG <text> 字盒：x 起、按 utf8Width 近似宽（CJK 1em、其余 0.55em），
+    纵向 [y - 0.8*fs, y + 0.2*fs]。只读 SVG，不碰期望模型。"""
+    try:
+        x = float(el.get("x"))
+        y = float(el.get("y"))
+        fs = float(el.get("font-size") or 12)
+    except (TypeError, ValueError):
+        return None
+    txt = el.text or ""
+    w = sum(1.0 if ord(ch) > 0x2E7F else 0.55 for ch in txt) * fs
+    if (el.get("class") or "") == "clef":
+        w = fs * 0.8
+    return (x, y - fs * 0.8, x + w, y + fs * 0.2)
+
+
+def accidental_header_overlap_errors(svg_root):
+    """独立尺子（#145，v1.333.0）：临时记号字盒不得与头部元素
+    （谱号 / 调号 / 拍号 / 小节号）字盒交叠。只读 SVG 的实际坐标，
+    不读期望模型——所以对「期望模型本身写错」也仍有独立约束力。
+    轻壳无坐标时返回 []。"""
+    texts, accs = [], []
+    positioned = 0
+    for el in svg_root.iter():
+        if not el.tag.endswith("text"):
+            continue
+        cls = el.get("class") or ""
+        b = _text_box(el)
+        if b is None:
+            continue
+        if cls == "accidental":
+            accs.append((el.text or "", b))
+            positioned += 1
+        elif cls in ("timesig", "keysig", "clef", "measureno"):
+            texts.append((cls, el.text or "", b))
+    if positioned == 0:
+        return []
+    errs = []
+    for atxt, ab in accs:
+        for cls, txt, tb in texts:
+            if (max(ab[0], tb[0]) < min(ab[2], tb[2]) and
+                    max(ab[1], tb[1]) < min(ab[3], tb[3])):
+                errs.append(("临时记号压住" + cls, atxt, txt, ab, tb))
     return errs
 
 
@@ -3781,6 +3860,7 @@ def compare_counts(xml_root, svg_root):
     errs.extend(keysig_position_errors(xml_root, svg_root))
     errs.extend(timesig_position_errors(xml_root, svg_root))
     errs.extend(accidental_position_errors(xml_root, svg_root))
+    errs.extend(accidental_header_overlap_errors(svg_root))
     errs.extend(framework_position_errors(xml_root, svg_root))
     errs.extend(ledger_position_errors(xml_root, svg_root))
     errs.extend(dot_position_errors(xml_root, svg_root))
@@ -4926,16 +5006,24 @@ def self_test():
         ("227", "115", "sharp", "#"),
         ("277", "115", "sharp", "#")]))) == 1,
         "同小节重复印第二个升号被点名")
+    # #145（v1.333.0）：带 <attributes> 的合成 XML 首小节是行首 header
+    # （谱号 + 调号 + 拍号都在画），临时记号不得退回压进头部区——头部右缘
+    # = max(谱号占位, 调号右缘, tsx + 数字宽 10)；G 谱号行首 = 150+14=164，
+    # tsx = 150+44 = 194 → 右缘 206，于是 nx-19 = 227 落到 227（不变）；
+    # 后面用例里 Eb 的 tsx = 150+44+3*9 = 221 → 右缘 243，还原号落 243。
     acc_x3 = acc_xml(acc_note("E", -1), fifths=-3)
     check(accidental_position_errors(acc_x3, acc_svg([])) == [],
         "调号已含的降 E 不再重复印 b")
     check(len(accidental_position_errors(acc_x3, acc_svg([
-        ("227", "105", "flat", "b")]))) == 1,
+        ("243", "105", "flat", "b")]))) == 1,
         "调号已含的降音仍印 b 被点名")
     acc_x4 = acc_xml(acc_note("E", 0), fifths=-3)
     check(accidental_position_errors(acc_x4, acc_svg([
-        ("227", "105", "natural", "\u266E")])) == [],
+        ("243", "105", "natural", "\u266E")])) == [],
         "Eb 调里 E 自然要印还原号（旧版不画）")
+    check(len(accidental_position_errors(acc_x4, acc_svg([
+        ("227", "105", "natural", "\u266E")]))) == 1,
+        "Eb 首音还原号退回 x=227 压住拍号被点名")
     acc_x5 = acc_xml(acc_note("C", 2) + acc_note("D", -2))
     check(accidental_position_errors(acc_x5, acc_svg([
         ("227", "115", "double-sharp", "\U0001D12A"),
@@ -4955,6 +5043,42 @@ def self_test():
         ("227", "115", "sharp", "#"),
         ("227", "110", "sharp", "#")]))) >= 1,
         "和弦两枚叠在同一 x（未让开）被点名")
+    # #145 新判据：头部右缘（谱号 + 调号 + 拍号）与临时记号不得字盒交叠。
+    # 用 G 谱号 1 枚升号 + 3/4 的合成 XML：tsx = 150+44+9 = 203，右缘 = 203+12+10
+    # = 225；首音 C5 的 nx = 150+96 = 246 → x = 227 ≥ 225 不触发。
+    # 降 B 调（fifths=-2）首音 E 自然：tsx = 150+44+18 = 212 → 右缘 234，
+    # nx-19 = 227 < 234 → 夹到 234。
+    acc_x7 = acc_xml(acc_note("E", 0), fifths=-2)
+    check(accidental_position_errors(acc_x7, acc_svg([
+        ("234", "105", "natural", "\u266E")])) == [],
+        "Bb 调首音还原号被头部右缘夹到 x=234（不压拍号）")
+    check(len(accidental_position_errors(acc_x7, acc_svg([
+        ("227", "105", "natural", "\u266E")]))) == 1,
+        "Bb 调首音还原号停 x=227 压进头部区被点名")
+    # 基线行为：无 <attributes> 时头部右缘为 0（不夹），x 保持 227。
+    acc_x8 = acc_xml(acc_note("C", 1), fifths=0)
+    check(accidental_position_errors(acc_x8, acc_svg([
+        ("227", "115", "sharp", "#")])) == [],
+        "无调号 / 拍号时头部右缘为 0，临时记号不被夹")
+    # 独立尺子：抓「accidental 与 timesig 字盒交叠」——只读 SVG，不依赖期望模型。
+    # 轻壳（无坐标 / 只有头元素没 accidental）不得空转成报错。
+    acc_only = acc_svg([("227", "105", "natural", "\u266E")])
+    check(accidental_header_overlap_errors(acc_only) == [],
+          "独立尺子：SVG 只有 accidental 元素时零报错（不空转）")
+    hdr_svg_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="timesig" x="233" y="80" font-size="13">4</text>'
+        '<text class="accidental" x="227" y="80" font-size="15" '
+        'data-acc="natural">\u266E</text></g></svg>')
+    hdr_svg_ok = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="timesig" x="233" y="80" font-size="13">4</text>'
+        '<text class="accidental" x="243" y="80" font-size="15" '
+        'data-acc="natural">\u266E</text></g></svg>')
+    check(len(accidental_header_overlap_errors(hdr_svg_bad)) == 1,
+          "独立尺子抓出临时记号压住拍号字盒")
+    check(accidental_header_overlap_errors(hdr_svg_ok) == [],
+          "临时记号右移到拍号右侧后独立尺子零报错")
     # ---- v1.315.0: 谱名截断 / 小节号 / 小节线（框架族） ----
     check(_fit_part_name("Vocal") == "Vocal",
           "短谱名原样显示，不做无谓截断")
