@@ -1954,6 +1954,7 @@ def _layout_measure(meas):
 
 _SYS_EXTRA_CACHE = {}
 _TOP_INK_CACHE = {}
+_ART_PUSH_CACHE = {}
 
 
 def _arc_up_slices(xml_root):
@@ -2088,6 +2089,7 @@ def _sys_top_ink(xml_root):
     systems = len(part_h)
     state = _clef_state_by_part(xml_root)
     arc_slices = _arc_up_slices(xml_root)
+    art_push = _art_push_by_note(xml_root)
     top_ink = [0] * systems
     for sys in range(systems):
         for _x1, _x2, top in arc_slices[sys]:
@@ -2100,8 +2102,9 @@ def _sys_top_ink(xml_root):
                             min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
                 meas = measures[mi]
                 staves, clef1 = state[pi][mi]
+                ap_map = art_push.get((sys, pi, mi), ())
                 for st in range(1, staves + 1):
-                    for x1, x2, top in _up_ink(meas, staves, clef1, st):
+                    for x1, x2, top in _up_ink(meas, staves, clef1, st, ap_map):
                         up = -((st - 1) * g + top)
                         if up > top_ink[sys]:
                             top_ink[sys] = up
@@ -2126,8 +2129,9 @@ def _sys_top_ink(xml_root):
                         continue
                     ay_bottom = -_ANN_BASE - pl["row"] * _ANN_ROW_STEP + 2
                     ax1, ax2 = pl["xrel"], pl["xrel"] + pl["width"]
+                    ap_map = art_push.get((sys, pi, mi), ())
                     for st in range(1, staves + 1):
-                        for ix1, ix2, top in _up_ink(meas, staves, clef1, st):
+                        for ix1, ix2, top in _up_ink(meas, staves, clef1, st, ap_map):
                             rel_top = (st - 1) * g + top
                             if ax1 >= ix2 or ax2 <= ix1:
                                 continue
@@ -2426,7 +2430,7 @@ def _glyph_layout(xml_root):
     return val
 
 
-def _up_ink(meas, staves, clef1, staff):
+def _up_ink(meas, staves, clef1, staff, push=()):
     """下一行谱表向上越出顶线的墨迹（#138，v1.326.0）：staff_svg.cpp 的
     staffUpInk 镜像——只取 <staff> 等于 staff 的音，按 x 列返回 (x1, x2,
     top)，top 为相对本谱表顶线的最高（最小）上缘。朝上符干 -1、符头上缘
@@ -2535,11 +2539,13 @@ def _up_ink(meas, staves, clef1, staff):
             if not dn:
                 tip = tips[ni] if ni in tips else ny - _BEAM_STEM
                 col_top = min(col_top, tip - 1)
-        # 演奏法记号落符头上方（符干朝下）时计入向上墨迹（#142）
+        # 演奏法记号落符头上方（符干朝下）时计入向上墨迹（#142/#147）
         if dn:
             marks = _xml_articulations(r["note"])
             if marks:
-                col_top = min(col_top, ny - _ART_GAP - _artic_extent(marks))
+                ap = push[ni][0] if ni < len(push) else 0
+                col_top = min(col_top, ny - _ART_GAP - ap -
+                              _artic_extent(marks))
         if col_top < 0:
             out.append((r["x"] - 10, r["x"] + 10, col_top))
     return out
@@ -2641,6 +2647,103 @@ def _lyric_boxes(meas, measure_left):
             ranges.setdefault((st, row), []).append(
                 (lx, lx + _display_width(shown)))
             out.append((lx, lx + _display_width(shown), row, st))
+    return out
+
+
+def _art_push_by_note(xml_root):
+    """每小节每颗音的 #142 外推量镜像（#147）：与 staff_svg.cpp 的
+    artPushFor / planArtPush 同口径，按 (side=-1 上方, side=+1 下方) 各算
+    一份，供 _lyric_layout（块底/歌词下移）与 _up_ink（块顶/注记抬升）共用。
+    返回 {(sys, pi, mi): [(push_up, push_down), ...]}。"""
+    key = id(xml_root)
+    hit = _ART_PUSH_CACHE.get(key)
+    if hit is not None and hit[0] is xml_root:
+        return hit[1]
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    state = _clef_state_by_part(xml_root)
+    out = {}
+    open_t = [dict() for _ in parts]
+    open_s = [dict() for _ in parts]
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            tt, sl = open_t[pi], open_s[pi]
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                pushes = []
+                for note in meas.findall("note"):
+                    voice = _note_voice(note)
+                    staff = _staff_of(note)
+                    marks = _xml_articulations(note)
+                    ext = _artic_extent(marks) if (marks and
+                                                  note.find("rest") is None) else 0
+                    evs = []
+                    for typ, num, place in _tie_events(note):
+                        if typ == "stop":
+                            st = tt.pop(_tie_key(note, voice, num, staff), None)
+                            if st is not None:
+                                evs.append((True, st["side"]))
+                    for typ, num, place in _tie_events(note):
+                        if typ == "start":
+                            if note.find("rest") is None:
+                                pit = note.find("pitch")
+                                step = pit.findtext("step", "C") if pit is not None else "C"
+                                try:
+                                    octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
+                                except ValueError:
+                                    octv = 4
+                                dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                                bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                                ny_rel = 40 - (dia - bottom) * (_LINE_STEP // 2)
+                            else:
+                                ny_rel = 20
+                            side = _slur_side(note, ny_rel, 0, place)
+                            evs.append((True, side))
+                            tt[_tie_key(note, voice, num, staff)] = {
+                                "side": side, "staff": staff, "rel": ny_rel,
+                            }
+                    for typ, num, place in _slur_events(note):
+                        if typ == "stop":
+                            st = sl.pop((voice, num), None)
+                            if st is not None:
+                                evs.append((False, st["side"]))
+                    for typ, num, place in _slur_events(note):
+                        if typ == "start":
+                            if note.find("rest") is None:
+                                pit = note.find("pitch")
+                                step = pit.findtext("step", "C") if pit is not None else "C"
+                                try:
+                                    octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
+                                except ValueError:
+                                    octv = 4
+                                dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                                bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                                ny_rel = 40 - (dia - bottom) * (_LINE_STEP // 2)
+                            else:
+                                ny_rel = 20
+                            side = _slur_side(note, ny_rel, 0, place)
+                            evs.append((False, side))
+                            sl[(voice, num)] = {
+                                "side": side, "staff": staff, "rel": ny_rel,
+                            }
+                    pu = pd = 0
+                    if ext:
+                        for tie, eside in evs:
+                            need = (_TIE_GAP + _TIE_ARCH // 2 + 3 - _ART_GAP if tie
+                                    else _SLUR_GAP + _SLUR_ARCH // 2 + 3 - _ART_GAP)
+                            if eside < 0:
+                                pu = max(pu, need + ext)
+                            else:
+                                pd = max(pd, need + ext)
+                    pushes.append((pu, pd))
+                out[(sys, pi, mi)] = pushes
+    _ART_PUSH_CACHE[key] = (xml_root, out)
     return out
 
 
@@ -2776,6 +2879,7 @@ def _lyric_layout(xml_root):
     arc_down = {}
     for (asys, api, ast), abot in _arc_down_ink(xml_root).items():
         arc_down.setdefault((asys, api), {})[ast] = abot
+    art_push = _art_push_by_note(xml_root)
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
@@ -2881,6 +2985,7 @@ def _lyric_layout(xml_root):
                     for t, k in enumerate(grp):
                         dirs[k] = 1 if down else -1
                         tips[k] = base(stem_x(t))
+                ap_map = art_push.get((sys, pi, mi), ())
                 for ni, r in enumerate(notes):
                     st = r["staff"]
                     ny = r["y"]
@@ -2894,11 +2999,13 @@ def _lyric_layout(xml_root):
                             tip = tips[ni] if ni in tips else ny + (_BEAM_STEM if dn else -_BEAM_STEM)
                             if dn:
                                 bot = max(bot, tip + 1)
-                        # 演奏法记号落符头下方（符干朝上）时计入向下墨迹（#142）
+                        # 演奏法记号落符头下方（符干朝上）时计入向下墨迹（#142/#147）
                         if not dn:
                             marks = _xml_articulations(r["note"])
                             if marks:
-                                bot = max(bot, ny + _ART_GAP + _artic_extent(marks))
+                                ap = ap_map[ni][1] if ni < len(ap_map) else 0
+                                bot = max(bot, ny + _ART_GAP + ap +
+                                          _artic_extent(marks))
                     lowest[st] = max(lowest.get(st, 0), bot)
                 vr = {}
                 for note in meas.findall("note"):
@@ -2945,7 +3052,8 @@ def _lyric_layout(xml_root):
                     staves, clef1 = state[pi][mi]
                     if staves <= st:
                         continue
-                    up = _up_ink(meas, staves, clef1, st + 1)
+                    up = _up_ink(meas, staves, clef1, st + 1,
+                                 art_push.get((sys, pi, mi), ()))
                     if not up:
                         continue
                     mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
@@ -5118,6 +5226,42 @@ def self_test():
           "独立尺子抓出两位数拍号「12」被临时记号压住")
     check(accidental_header_overlap_errors(hdr_svg_146_ok) == [],
           "两位数拍号右侧留出 16px 后独立尺子零报错")
+    # #147（v1.335.0）：#142 演奏法外推必须与块高/歌词/上墨迹预算同尺。
+    # 旧版外推只在绘制里算，块高预算仍按未外推的 ART_GAP+ext：
+    # seed 18010 低音谱表下方 trill-mark 被推出块底（墨迹 384 > 块底 380）。
+    def art147_xml(tie, step="C", octave=2, staves=2):
+        clefs = ('<staves>2</staves>'
+                 '<clef number="1"><sign>G</sign><line>2</line></clef>'
+                 '<clef number="2"><sign>F</sign><line>4</line></clef>') if staves > 1 else \
+                '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        st = "<staff>2</staff>" if staves > 1 else ""
+        return ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1">'
+            '<attributes><divisions>480</divisions><time><beats>4</beats>'
+            '<beat-type>4</beat-type></time>%s</attributes>'
+            '<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+            '<duration>480</duration><voice>1</voice>%s<type>quarter</type>%s'
+            '<notations>%s<ornaments><trill-mark/></ornaments></notations>'
+            '</note></measure></part></score-partwise>'
+            % (clefs, step, octave, st,
+               '<tie type="start"/>' if tie else '',
+               '<tied type="start"/>' if tie else ''))
+    art147_lo = art147_xml(True)
+    art147_lo0 = art147_xml(False)
+    check(_art_push_by_note(art147_lo)[(0, 0, 0)][0] == (0, 13) and
+          _art_push_by_note(art147_lo0)[(0, 0, 0)][0] == (0, 0),
+          "下方延音线把 trill-mark 外推 13px（延音线 8 + ext 5），无弧线为 0")
+    check(_lyric_layout(art147_lo)[2][0][0] ==
+          _lyric_layout(art147_lo0)[2][0][0] + 13,
+          "块高预算并入 #142 外推量（旧版少 13px 让 trill-mark 越出块底）")
+    art147_hi = art147_xml(True, "C", 6, 1)
+    art147_hi0 = art147_xml(False, "C", 6, 1)
+    check(_art_push_by_note(art147_hi)[(0, 0, 0)][0] == (13, 0) and
+          _up_ink(art147_hi.find("part").find("measure"), 1, "G", 1,
+                  _art_push_by_note(art147_hi)[(0, 0, 0)])[0][2] ==
+          _up_ink(art147_hi0.find("part").find("measure"), 1, "G", 1,
+                  _art_push_by_note(art147_hi0)[(0, 0, 0)])[0][2] - 13,
+          "上方延音线的 trill-mark 同步计入向上墨迹（块顶与注记抬升共用同尺）")
     # ---- v1.315.0: 谱名截断 / 小节号 / 小节线（框架族） ----
     check(_fit_part_name("Vocal") == "Vocal",
           "短谱名原样显示，不做无谓截断")

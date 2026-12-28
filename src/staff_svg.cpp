@@ -1417,11 +1417,82 @@ int sysExtraForTop(int rows, int inkTop, int lift) {
     return need > 60 ? need - 60 : 0;
 }
 
+// 连音线 / 延音线事件（#141）：配对与跨行续接只在 planArcs 里做一遍，绘制
+// 与系统上方避让共用同一份弧线计划；y 一律相对 yTop，绘制时加 yTop。
+struct ArcEvent {
+    bool tie = false;   // true=延音线 / false=连音线
+    bool stop = false;  // true=画弧线段，false=登记起点
+    int number = 1;
+    int x1 = 0, y1 = 0, x2 = 0, y2 = 0, side = -1;
+    int staff = 1;      // 弧所属谱表（向下弧取两端较低者，供歌词避让 #143）
+    SvgSlurOpen open;
+};
+struct ArcPlan {
+    std::vector<std::vector<std::vector<std::vector<std::vector<ArcEvent>>>>> notes; // [sys][pi][col][ni]
+    std::vector<std::vector<std::vector<ArcEvent>>> tail;               // [sys][pi]
+};
+
+// 演奏法记号因同侧弧线外推的量（#142，#147 提成共用函数）：绘制、块底预算
+// （staffLowestInk）与块顶预算（staffUpInk）共用这一把尺子。旧版只在绘制里
+// 算外推，块高预算仍按未外推的 ART_GAP+ext，低音谱表下方带弧线的 trill-mark
+// 会被推出块底（seed 18010：墨迹 384 > 块底 380）。
+int artPushFor(const SvgNote& n, const std::vector<ArcEvent>& evs,
+               bool down, int ext) {
+    if (n.rest || n.articulations.empty()) return 0;
+    const int side = down ? -1 : 1;
+    int push = 0;
+    for (const auto& ev : evs) {
+        const int tSide = ev.stop ? ev.side : ev.open.side;
+        if (tSide != side) continue;
+        const int need = ev.tie
+            ? TIE_GAP + TIE_ARCH / 2 + 3 - ART_GAP
+            : SLUR_GAP + SLUR_ARCH / 2 + 3 - ART_GAP;
+        if (need + ext > push) push = need + ext;
+    }
+    return push;
+}
+
+// 一小节每颗音的 #142 外推量（#147）：与 staffLowestInk / staffUpInk 用同一
+// 套 nxv 与 planBeams(m, nxv, 0, 0) 口径算出符干方向，供块高预算与绘制共用。
+std::vector<int> planArtPush(const SvgMeasure& m,
+                             const std::vector<std::vector<ArcEvent>>& evs) {
+    std::vector<int> out(m.notes.size(), 0);
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    std::map<int, long> pen, lastX;
+    std::vector<int> nxv(m.notes.size());
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const auto& n = m.notes[ni];
+        int nx = 96;
+        if (n.chord) {
+            auto li = lastX.find(n.voice);
+            if (li != lastX.end()) nx = li->second;
+        } else {
+            nx = 96 + (int)(pen[n.voice] * usable / total);
+            pen[n.voice] += n.duration;
+            lastX[n.voice] = nx;
+        }
+        nxv[ni] = nx;
+    }
+    const SvgBeamPlan bp = planBeams(m, nxv, 0, 0);
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const SvgNote& n = m.notes[ni];
+        const int ny = noteY(m, n, 0);
+        const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
+        const std::vector<ArcEvent> none;
+        out[ni] = artPushFor(n, ni < evs.size() ? evs[ni] : none, down,
+                             articExtent(n.articulations));
+    }
+    return out;
+}
+
 // 谱表下方最低墨迹（相对本谱表顶线 staffY，v1.320.0）：与 drawNote 同一
 // 口径——符头下缘 +5、下方加线 +1、朝下符干末端 +1（含连梁统一后的梁线）。
 // 只用于歌词基线避让，不改任何音符/加线/符干坐标；gap=0、yTop=0 时所有值
 // 都相对各自谱表顶线，跨谱表互不影响。
-std::map<int, int> staffLowestInk(const SvgMeasure& m, int gap) {
+// artPush 为 #142/#147 的同侧弧线外推量（按音符下标），与 drawNote 同源。
+std::map<int, int> staffLowestInk(const SvgMeasure& m, int gap,
+                                  const std::vector<int>& artPush = {}) {
     const long total = measureTicks(m);
     const int usable = MEAS_W - 110;
     std::map<int, long> pen, lastX;
@@ -1458,10 +1529,12 @@ std::map<int, int> staffLowestInk(const SvgMeasure& m, int gap) {
                                             : ny + (down ? BEAM_STEM : -BEAM_STEM);
                 if (down) bot = std::max(bot, tip + 1);
             }
-            // 演奏法记号落符头下方（符干朝上）时也是墨迹（#142）
-            if (!down && !n.articulations.empty())
-                bot = std::max(bot, ny + ART_GAP +
+            // 演奏法记号落符头下方（符干朝上）时也是墨迹（#142/#147）
+            if (!down && !n.articulations.empty()) {
+                const int ap = ni < artPush.size() ? artPush[ni] : 0;
+                bot = std::max(bot, ny + ART_GAP + ap +
                                     articExtent(n.articulations));
+            }
         }
         out[st] = std::max(out[st], bot);
     }
@@ -1486,7 +1559,8 @@ struct UpInk {
 // 而 gap 恰好是跨谱表避让要改的量，掺进来就互相咬着（实测会把
 // grand_lyric.mid 的 gap 从 71 连撑到 90）。planBeams 的 tipY 只取相对
 // 部分：dir 与 tipY - staffY，再叠加到 0 上。
-std::vector<UpInk> staffUpInk(const SvgMeasure& m, int staff) {
+std::vector<UpInk> staffUpInk(const SvgMeasure& m, int staff,
+                              const std::vector<int>& artPush = {}) {
     const long total = measureTicks(m);
     const int usable = MEAS_W - 110;
     std::map<int, long> pen, lastX;
@@ -1526,10 +1600,12 @@ std::vector<UpInk> staffUpInk(const SvgMeasure& m, int staff) {
                 colTop = std::min(colTop, tip - 1);
             }
         }
-        // 演奏法记号落符头上方（符干朝下）时也是墨迹（#142）
-        if (down && !n.articulations.empty())
-            colTop = std::min(colTop, ny - ART_GAP -
+        // 演奏法记号落符头上方（符干朝下）时也是墨迹（#142/#147）
+        if (down && !n.articulations.empty()) {
+            const int ap = ni < artPush.size() ? artPush[ni] : 0;
+            colTop = std::min(colTop, ny - ART_GAP - ap -
                                         articExtent(n.articulations));
+        }
         if (colTop < 0) out.push_back(UpInk{nx - 10, nx + 10, colTop});
     }
     return out;
@@ -1678,20 +1754,6 @@ SvgNoteGeom planNoteGeom(const SvgMeasure& m, int x, int gap) {
     return g;
 }
 
-// 连音线 / 延音线事件（#141）：配对与跨行续接只在 planArcs 里做一遍，绘制
-// 与系统上方避让共用同一份弧线计划；y 一律相对 yTop，绘制时加 yTop。
-struct ArcEvent {
-    bool tie = false;   // true=延音线 / false=连音线
-    bool stop = false;  // true=画弧线段，false=登记起点
-    int number = 1;
-    int x1 = 0, y1 = 0, x2 = 0, y2 = 0, side = -1;
-    int staff = 1;      // 弧所属谱表（向下弧取两端较低者，供歌词避让 #143）
-    SvgSlurOpen open;
-};
-struct ArcPlan {
-    std::vector<std::vector<std::vector<std::vector<std::vector<ArcEvent>>>>> notes; // [sys][pi][col][ni]
-    std::vector<std::vector<std::vector<ArcEvent>>> tail;               // [sys][pi]
-};
 ArcPlan planArcs(const std::vector<SvgPart>& parts,
                  const std::vector<std::vector<int>>& staffGapSys) {
     const int systems = (int)staffGapSys.size();
@@ -1878,6 +1940,23 @@ std::string render(const std::vector<SvgPart>& parts) {
             for (const auto& ev : preArcs.tail[sys][pi]) pushDown(ev);
         }
     }
+    // #147：演奏法记号外推量在块高预算与绘制之间共用一把尺子（artPushFor）。
+    // 预算用 preArcs（外推只取 side/tie，与最终 arcs 同值），避免把被外推
+    // 出去的 trill-mark 等记号留在块底/块顶之外。
+    std::vector<std::vector<std::vector<std::vector<int>>>> artPushSys(systems);
+    for (int sys = 0; sys < systems; ++sys) {
+        artPushSys[sys].resize(parts.size());
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            const SvgPart& p = parts[pi];
+            artPushSys[sys][pi].resize(BARS_PER_SYSTEM);
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi >= (int)p.measures.size()) continue;
+                artPushSys[sys][pi][col] =
+                    planArtPush(p.measures[mi], preArcs.notes[sys][pi][col]);
+            }
+        }
+    }
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
@@ -1887,7 +1966,8 @@ std::string render(const std::vector<SvgPart>& parts) {
                  mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
                 const SvgMeasure& m = p.measures[mi];
                 staffCount = std::max(staffCount, m.staves);
-                for (const auto& kv : staffLowestInk(m, 0))
+                for (const auto& kv :
+                     staffLowestInk(m, 0, artPushSys[sys][pi][mi % BARS_PER_SYSTEM]))
                     lowest[kv.first] = std::max(lowest[kv.first], kv.second);
                 const auto vrows = lyricVisualRows(
                     m, LEFT + LABEL + (mi % BARS_PER_SYSTEM) * MEAS_W);
@@ -1936,7 +2016,8 @@ std::string render(const std::vector<SvgPart>& parts) {
                      mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
                     const SvgMeasure& m = p.measures[mi];
                     if (m.staves <= st) continue;
-                    const std::vector<UpInk> up = staffUpInk(m, st + 1);
+                    const std::vector<UpInk> up =
+                        staffUpInk(m, st + 1, artPushSys[sys][pi][mi % BARS_PER_SYSTEM]);
                     if (up.empty()) continue;
                     const int measureLeft = LEFT + LABEL + (mi % BARS_PER_SYSTEM) * MEAS_W;
                     const std::vector<LyricBox> boxes = lyricBoxes(m, measureLeft);
@@ -2027,7 +2108,8 @@ std::string render(const std::vector<SvgPart>& parts) {
                  mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
                 const SvgMeasure& m = p.measures[mi];
                 for (int st = 1; st <= m.staves; ++st) {
-                    for (const auto& ink : staffUpInk(m, st)) {
+                    for (const auto& ink : staffUpInk(
+                             m, st, artPushSys[sys][pi][mi % BARS_PER_SYSTEM])) {
                         const int up = -((st - 1) * gap + ink.top);
                         if (up > sysTopInk[sys]) sysTopInk[sys] = up;
                     }
@@ -2074,7 +2156,8 @@ std::string render(const std::vector<SvgPart>& parts) {
                     const int ayBottom = -ANN_BASE - pl.row * ANN_ROW_STEP + 2;
                     const int ax1 = pl.xrel, ax2 = pl.xrel + pl.width;
                     for (int st = 1; st <= m.staves && !annLift[sys]; ++st) {
-                        for (const auto& ink : staffUpInk(m, st)) {
+                        for (const auto& ink : staffUpInk(
+                                 m, st, artPushSys[sys][pi][mi % BARS_PER_SYSTEM])) {
                             const int relTop = (st - 1) * gap + ink.top;
                             if (ax1 >= ink.x2 || ax2 <= ink.x1) continue;
                             if (ayBottom > relTop) {
@@ -2236,41 +2319,25 @@ std::string render(const std::vector<SvgPart>& parts) {
                     layoutAccidentals(m, nxv, nyv, axv, headerRightByStaff);
                 const SvgBeamPlan beamPlan = planBeams(m, nxv, yTop, gap);
                 // 弧线（延音线 / 连音线）与演奏法记号同侧时，记号推到弧线
-                // 外侧（#142）：弧线在记号整个 x 范围内的最外沿不超过「端点
+                // 外侧（#142）：共用 artPushFor（#147），与块底/块顶预算同一
+                // 把尺子。弧线在记号整个 x 范围内的最外沿不超过「端点
                 // 离符头 GAP + 弧顶半高 ARCH/2」，记号内缘再留 3px，故外推
-                // 量 = GAP + ARCH/2 + 3 + 记号外伸 - ART_GAP（延音线 8+ext、
-                // 连音线 15+ext，上下同式）。起音事件只带 open（终点尚未
-                // 配对），按最坏弧高推对起止两端都成立；无同侧弧线时外推
-                // 量为 0，逐字节不变。
-                auto artPushFor = [&](size_t ni) -> int {
-                    const auto& n = m.notes[ni];
-                    if (n.rest || n.articulations.empty()) return 0;
-                    const int nyRel = geom.nyRel[ni];
-                    const int syRel = (std::max(1, n.staff) - 1) * gap;
-                    const bool down = beamPlan.dir[ni]
-                        ? (beamPlan.dir[ni] > 0) : stemDown(nyRel, syRel);
-                    const int side = down ? -1 : 1;
-                    const int ext = articExtent(n.articulations);
-                    int push = 0;
-                    for (const auto& ev : arcs.notes[sys][pi][col][ni]) {
-                        const int tSide = ev.stop ? ev.side : ev.open.side;
-                        if (tSide != side) continue;
-                        const int need = ev.tie
-                            ? TIE_GAP + TIE_ARCH / 2 + 3 - ART_GAP
-                            : SLUR_GAP + SLUR_ARCH / 2 + 3 - ART_GAP;
-                        if (need + ext > push) push = need + ext;
-                    }
-                    return push;
-                };
+                // 量 = GAP + ARCH/2 + 3 + 记号外伸 - ART_GAP；无同侧弧线时
+                // 外推量为 0，逐字节不变。
                 for (size_t ni = 0; ni < m.notes.size(); ++ni) {
                     const auto& n = m.notes[ni];
                     const int nx = nxv[ni];
                     const int sy = yTop + (std::max(1, n.staff) - 1) * gap;
                     const int ny = nyv[ni];
+                    const int nyRel = geom.nyRel[ni];
+                    const int syRel = (std::max(1, n.staff) - 1) * gap;
+                    const bool down = beamPlan.dir[ni]
+                        ? (beamPlan.dir[ni] > 0) : stemDown(nyRel, syRel);
                     if (n.rest) drawRest(o, n, nx, ny, sy);
                     else drawNote(o, m, n, nx, ny, sy,
                                   beamPlan.dir[ni], beamPlan.tipY[ni],
-                                  artPushFor(ni));
+                                  artPushFor(n, arcs.notes[sys][pi][col][ni],
+                                             down, articExtent(n.articulations)));
                     if (!n.rest && accv[ni] != ACC_NONE)
                         drawAccidental(o, axv[ni], ny + 5, accv[ni]);
                     drawLyrics(o, n, nx, sy, x, lyricRanges,

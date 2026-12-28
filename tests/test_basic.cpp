@@ -18289,6 +18289,43 @@ int main() {
             check(svg4.find("class=\"accidental\" x=\"261\"") != std::string::npos,
                   "4/4 五位降号首音还原号保持 x=261（一位数拍号沿用 10px）");
         }
+        // v1.335.0: #142 演奏法外推量并入块高预算（#147）。低音谱表 C2 的
+        // trill-mark 同侧有延音线时外推 13px，旧版预算仍按未外推的 ART_GAP+ext，
+        // 记号被推出块底（seed 18010：384 > 380）；五小节两系统下第二系统 y1
+        // 由 269 抬到 282，画布高度 498 → 524。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>P</part-name></score-part></part-list>"
+                "<part id=\"P1\">";
+            const std::string attrs =
+                "<attributes><divisions>480</divisions><staves>2</staves>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>";
+            const std::string noteHead =
+                "<note><pitch><step>C</step><octave>2</octave></pitch>"
+                "<duration>1920</duration><voice>1</voice><staff>2</staff>"
+                "<type>half</type>";
+            const std::string noteTail =
+                "<notations><ornaments><trill-mark/></ornaments></notations></note>";
+            std::string a = head, b = head;
+            for (int i = 1; i <= 5; ++i) {
+                const std::string m = "<measure number=\"" + std::to_string(i) + "\">" + attrs;
+                a += m + noteHead + "<tie type=\"start\"/>"
+                     "<notations><tied type=\"start\"/>"
+                     "<ornaments><trill-mark/></ornaments></notations></note></measure>";
+                b += m + noteHead + noteTail + "</measure>";
+            }
+            const std::string sa = renderStaffSvg(a + "</part></score-partwise>");
+            const std::string sb = renderStaffSvg(b + "</part></score-partwise>");
+            check(sa.find("y1=\"282\"") != std::string::npos &&
+                  sa.find("viewBox=\"0 0 1030 524\"") != std::string::npos,
+                  "下方延音线外推的 trill-mark 并入块高：第二系统 y1=282 / 画布高 524");
+            check(sb.find("y1=\"269\"") != std::string::npos &&
+                  sb.find("viewBox=\"0 0 1030 498\"") != std::string::npos,
+                  "无同侧弧线时块高不变：第二系统 y1=269 / 画布高 498");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

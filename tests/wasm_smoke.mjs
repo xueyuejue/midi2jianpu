@@ -8176,6 +8176,33 @@ check(!t142.includes('3(7 )'),
   check(accs146.length > 0 && hit146 === 0, 'WASM 12/8 首音还原号与头部字盒零交叠');
 }
 
+// ---- v1.335.0：演奏法外推并入块高预算（#147）----
+{
+  // 随机小曲 seed 18010（655 字节 SMF）：低音谱表 C2 的 trill-mark 同侧有
+  // 延音线，#142 外推 13px；旧版预算未含外推，墨迹 384 越过块底 380。
+  const b64_147 =
+    'TVRoZAAAAAYAAQACAeBNVHJrAAAASAD/AwlDb25kdWN0b3IA/1EDCSfAAP9YBAcDGAgA/1kCAwGaIP9YBAIDGAgA/1EDBoobiyD/WAQGAxgIiyD/WAQEAhgI'
+    + 'AP8vAE1UcmsAAAIpAP8DBExlYWQAwCgAkCs3ALBlAACwZAAAsAYMALBlfwCwZH8MkDtgh0CAO0ANkD9ag2CAP0ACkD1fgVWAPUAAkC1IDpBAUYFw4CtFhVCA'
+    + 'QEAAkEBtKOAAQHiAQEAAkEFkgSCAQUAAkEJfgSCAQkAHkENXeIBDQA2QRE0V4CtFQYArQACAREAIkEJHcJAoSA3gVTprgChAgg6AQkAEkENmgXCAQ0AKkENp'
+    + 'MeAAQIETgENADpBIbmqQKFYK4CtFgWaAKEB4gEhAAJAoVA2QRUw84ABAgSeALUANgEVAAJBERIEggERAAJBDTIEggENAAJBDWSjgKzVrgChADYBDQACQQl0o'
+    + '4FVKeIBCQACQQk0o4ABAeIBCQACQQEEo4FVKeIBAQAWQQlY34ABAgSeAQkAAkC0zDZBFSoFwgEVAB5BGUYNggEZAAJBIUoEggEhAAJBIZyjgVTp4gEhAAJBH'
+    + 'UyjgAEB4gEdAAJBFUoEggEVAAJBDQ4EggENAAJBCVijgKzV4gEJAA5BDTXiAQ0APkEU8HOAAQDaQLz4egEVABpA9bIFwgD1ABpA9TDzgKzWBNIA9QAuQPG0e'
+    + '4ABAWoA8QASQQDyBcOBVOoVQgEBADJA+VDzgK0WBNIA+QAmQQk4K4ABAIIAtQACAL0AAgEJACJBIP4FwgEhACpBISYFekC9SEuBVSoVQgEhAC5BMXnjgKzVb'
+    + 'gC9Agg2ATEAGkEs8M+AAQIEagEtAAP8vAA==';
+  const bin147 = atob(b64_147);
+  const bytes147 = Uint8Array.from(bin147, c => c.charCodeAt(0));
+  const g147 = makeCaller(mod);
+  g147.setMidi(bytes147);
+  g147.setLyrics('');
+  g147.setUseMidiLyrics(1);
+  const svg147 = g147.call('midi2jianpu_staff_svg', -1, 1) || '';
+  check(svg147.includes('data-mark="trill-mark" x="666" y="385"') &&
+        svg147.includes('viewBox="0 0 1030 661"'),
+        'WASM 外推的 trill-mark 并入块高：y=385 / 画布高 661（旧版 382 / 650）');
+  check(!svg147.includes('data-mark="trill-mark" x="666" y="382"'),
+        'WASM 旧版越出块底的 trill-mark 坐标不再出现');
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

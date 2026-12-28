@@ -33,6 +33,7 @@ from check_staff_svg import flag_position_errors  # v1.309 符尾判据
 from check_staff_svg import slur_position_errors  # v1.310 连音线判据
 from check_staff_svg import tie_position_errors  # v1.311 延音线判据
 from check_staff_svg import beam_position_errors  # v1.312 连梁判据
+from check_staff_svg import system_block_errors, artic_arc_errors  # v1.335 #147
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -9712,6 +9713,37 @@ def main():
               "首音还原号按两位拍号宽夹到 x=267（旧版 261 压「12」）")
         check(accidental_header_overlap_errors(ET.fromstring(_svg146)) == [],
               "12/8 首音还原号与头部元素字盒零交叠（独立尺子）")
+
+    group("[218] v1.335.0 演奏法外推并入块高预算（#147）")
+    # 随机小曲 seed 18010（655 字节 SMF）：低音谱表 C2 的 trill-mark 同侧有
+    # 延音线，#142 外推 13px；旧版预算按未外推的 ART_GAP+ext，墨迹 384 越过
+    # 块底 380。并入预算后该 trill-mark y=385、画布高 661、块底 391。
+    import base64
+    _mid147 = os.path.join(tmp, "artpush.mid")
+    _xml147p = os.path.join(tmp, "artpush.xml")
+    _svg147p = os.path.join(tmp, "artpush.svg")
+    open(_mid147, "wb").write(base64.b64decode(
+        "TVRoZAAAAAYAAQACAeBNVHJrAAAASAD/AwlDb25kdWN0b3IA/1EDCSfAAP9YBAcDGAgA/1kCAwGaIP9YBAIDGAgA/1EDBoobiyD/WAQGAxgIiyD/WAQEAhgI"
+        "AP8vAE1UcmsAAAIpAP8DBExlYWQAwCgAkCs3ALBlAACwZAAAsAYMALBlfwCwZH8MkDtgh0CAO0ANkD9ag2CAP0ACkD1fgVWAPUAAkC1IDpBAUYFw4CtFhVCA"
+        "QEAAkEBtKOAAQHiAQEAAkEFkgSCAQUAAkEJfgSCAQkAHkENXeIBDQA2QRE0V4CtFQYArQACAREAIkEJHcJAoSA3gVTprgChAgg6AQkAEkENmgXCAQ0AKkENp"
+        "MeAAQIETgENADpBIbmqQKFYK4CtFgWaAKEB4gEhAAJAoVA2QRUw84ABAgSeALUANgEVAAJBERIEggERAAJBDTIEggENAAJBDWSjgKzVrgChADYBDQACQQl0o"
+        "4FVKeIBCQACQQk0o4ABAeIBCQACQQEEo4FVKeIBAQAWQQlY34ABAgSeAQkAAkC0zDZBFSoFwgEVAB5BGUYNggEZAAJBIUoEggEhAAJBIZyjgVTp4gEhAAJBH"
+        "UyjgAEB4gEdAAJBFUoEggEVAAJBDQ4EggENAAJBCVijgKzV4gEJAA5BDTXiAQ0APkEU8HOAAQDaQLz4egEVABpA9bIFwgD1ABpA9TDzgKzWBNIA9QAuQPG0e"
+        "4ABAWoA8QASQQDyBcOBVOoVQgEBADJA+VDzgK0WBNIA+QAmQQk4K4ABAIIAtQACAL0AAgEJACJBIP4FwgEhACpBISYFekC9SEuBVSoVQgEhAC5BMXnjgKzVb"
+        "gC9Agg2ATEAGkEs8M+AAQIEagEtAAP8vAA=="))
+    _rc147, _, _ = run(exe, _mid147, "--musicxml", _xml147p, "--svg", _svg147p)
+    check(_rc147 == 0, "seed 18010 导出 XML/SVG 成功（#147）")
+    if _rc147 == 0:
+        _xr147 = ET.parse(_xml147p).getroot()
+        _sr147 = ET.parse(_svg147p).getroot()
+        check(system_block_errors(_xr147, _sr147) == [],
+              "系统块高兜住外推后的 trill-mark（旧版 384 > 380）")
+        check(artic_arc_errors(_sr147) == [],
+              "外推后的 trill-mark 不与同侧延音线相交")
+        _svg147 = open(_svg147p, encoding="utf-8").read()
+        check('data-mark="trill-mark" x="666" y="385"' in _svg147 and
+              'viewBox="0 0 1030 661"' in _svg147,
+              "块高预算外推量精确抬升系统位置（旧版 y=382 / 画布高 650）")
 
     if failures:
         print(f"失败 {len(failures)} 项")
