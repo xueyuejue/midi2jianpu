@@ -9689,6 +9689,30 @@ def main():
         check(not _hit145,
               "三份产物临时记号与头部元素字盒零交叠（独立尺子）", str(_hit145[:2]))
 
+    group("[217] v1.334.0 两位数拍号下 SVG 临时记号不压拍号（#146）")
+    # 56 字节最小 SMF：12/8 拍号 + Db 大调（fifths=-5）+ 首音 E4 自然。
+    # -5 调号 tsx = 150+44+5*9+12 = 251；「12」实际占 14.3px，旧版头部右缘
+    # 写死 tsx+10 = 261 令还原号压住「12」，按位数算两位起 8px → 267。
+    _mid146 = os.path.join(tmp, "ts_12_8.mid")
+    _svg146p = os.path.join(tmp, "ts_12_8.svg")
+    _smf146 = bytes.fromhex(
+        "4d546864000000060000000101e0"
+        "4d54726b00000022"
+        "00ff58040c03180800ff5902fb0000ff510307a120"
+        "00904060836080400000ff2f00")
+    open(_mid146, "wb").write(_smf146)
+    _rc146, _, _ = run(exe, _mid146, "--svg", _svg146p)
+    check(_rc146 == 0, "12/8 最小 SMF 导出 SVG 成功（#146）")
+    if _rc146 == 0:
+        _svg146 = open(_svg146p, encoding="utf-8").read()
+        check('class="timesig" x="251" y="80" font-size="13">12<' in _svg146,
+              "12/8 拍号上排「12」落 x=251")
+        check('class="accidental" x="267"' in _svg146 and
+              'class="accidental" x="261"' not in _svg146,
+              "首音还原号按两位拍号宽夹到 x=267（旧版 261 压「12」）")
+        check(accidental_header_overlap_errors(ET.fromstring(_svg146)) == [],
+              "12/8 首音还原号与头部元素字盒零交叠（独立尺子）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

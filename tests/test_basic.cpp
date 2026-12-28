@@ -18258,6 +18258,37 @@ int main() {
             check(svgC.find("class=\"accidental\" x=\"227\"") != std::string::npos,
                   "无调号时首音升号保持 x=227（头部右缘 204 不触发夹取）");
         }
+        // v1.334.0: 两位数拍号（12/8）的头部右缘按位数算，不再把拍号宽度写死 10px（#146）。
+        // -5 调号下 tsx = 150+44+5*9+12 = 251；「12」按 13px 字号 0.55em 占 14.3px，
+        // 旧版头部右缘 tsx+10 = 261 让首音还原号压住「12」右半，两位起每位 8px → 267。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions><key><fifths>-5</fifths></key>"
+                "<time><beats>12</beats><beat-type>8</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            const std::string nat =
+                "<note><pitch><step>E</step><alter>0</alter><octave>4</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type></note>";
+            const std::string svg = renderStaffSvg(head + nat + tail);
+            check(svg.find("class=\"accidental\" x=\"267\"") != std::string::npos &&
+                  svg.find("class=\"accidental\" x=\"261\"") == std::string::npos,
+                  "12/8 五位降号首音还原号夹到 x=267（不压两位拍号「12」）");
+            // 一位数拍号沿用 10px 余量：tsx=251、右缘 261，不必要右推到 267。
+            const std::string head4 =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions><key><fifths>-5</fifths></key>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string svg4 = renderStaffSvg(head4 + nat + tail);
+            check(svg4.find("class=\"accidental\" x=\"261\"") != std::string::npos,
+                  "4/4 五位降号首音还原号保持 x=261（一位数拍号沿用 10px）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

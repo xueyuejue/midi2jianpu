@@ -628,6 +628,15 @@ const int KEY_STEP = 9;
 // 拍号相对调号右缘的空隙（#145）：写拍号时用的同一个量，头部右缘与
 // 临时记号避让共用这一把尺子（原先是字面 12）。
 const int KEY_TS_GAP = 12;
+// 拍号数字占位宽度（#146）：#145 把头部右缘里的拍号宽度写死成 10，
+// 固定素材全是一位数拍号（4/4、6/8 等）所以全绿；随机小曲的 12/8 里
+// 「12」按 13px 字宽实际占 14.3px，临时记号退回 tsx+10 正好压住它。
+// 一位数沿用 10px 余量，两位数起按每位 8px 计（> 0.55em*13 = 7.15px）。
+int timeSigWidth(int beats, int beatType) {
+    const size_t digits = std::max(std::to_string(beats).size(),
+                                   std::to_string(beatType).size());
+    return std::max(10, (int)digits * 8);
+}
 const int ACC_OFF = 19;
 const int ACC_W = 9;
 const int ACC_STEP = 9;
@@ -2219,7 +2228,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                             hr = std::max(hr, x + KEY_X +
                                                (std::min(std::abs(m.fifths), 7) - 1) * KEY_STEP + ACC_W);
                         hr = std::max(hr, x + KEY_X + std::abs(m.fifths) * KEY_STEP +
-                                          KEY_TS_GAP + 10);
+                                          KEY_TS_GAP + timeSigWidth(m.beats, m.beatType));
                         headerRightByStaff[hst] = hr;
                     }
                 }

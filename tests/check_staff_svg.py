@@ -184,8 +184,13 @@ _TS_GAP = 12
 _ACC_OFF, _ACC_W, _ACC_STEP = 19, 9, 9
 # 头部占位（#145，v1.333.0，与 staff_svg.cpp 的 render 同口径）：本小节画头
 # 部时谱号 / 调号 / 拍号占住的右缘；临时记号默认位置 x < 头部右缘时右移到右缘。
-# 谱号占位 = x+10 + (谱号线==4 ? 19 : 16)；拍号数字估算宽 10（_TS_DIGIT_W）。
+# 谱号占位 = x+10 + (谱号线==4 ? 19 : 16)；拍号数字占位宽按位数算
+# （#146：一位数沿用 #145 的 10px 余量，两位数起每位 8px，与 timeSigWidth 同口径）。
 _TS_DIGIT_W = 10
+
+def _ts_digit_w(beats, beat_type):
+    digits = max(len(str(beats)), len(str(beat_type)))
+    return max(_TS_DIGIT_W, digits * 8)
 # 演奏法记号的独立形态表（#120）：图形记号不得用文字冒充，trill-mark 惯例写 tr。
 # 未列出的记号按 text 兜底（产品须保留原名并带 data-mark，检查器不静默吞）。
 _ARTIC_SHAPE = {
@@ -3520,7 +3525,7 @@ def _expected_accidentals(xml_root):
                             hr = max(hr, x0 + _KEY_X + (min(abs(fi), 7) - 1) * _KEY_STEP
                                      + _ACC_W)
                         hr = max(hr, x0 + _KEY_X + abs(fi) * _KEY_STEP
-                                 + _TS_GAP + _TS_DIGIT_W)
+                                 + _TS_GAP + _ts_digit_w(be, bt))
                         header_right[hst] = hr
                 pen, last_x, state, placed = {}, {}, {}, []
                 for note in meas.findall("note"):
@@ -5079,6 +5084,40 @@ def self_test():
           "独立尺子抓出临时记号压住拍号字盒")
     check(accidental_header_overlap_errors(hdr_svg_ok) == [],
           "临时记号右移到拍号右侧后独立尺子零报错")
+    # #146（v1.334.0）：#145 把拍号宽度写死成 10px，固定素材全是一位数拍号
+    # 所以全绿；随机小曲的 12/8 里「12」占 2*0.55*13=14.3px，临时记号退回
+    # tsx+10 正好压住它（200 份随机小曲 34 处）。按位数算：一位沿用 10，
+    # 两位起每位 8px（> 7.15px）。-5 调号 tsx=150+44+5*9+12=251 → 右缘 267。
+    check(_ts_digit_w(4, 4) == 10 and _ts_digit_w(12, 8) == 16,
+          "拍号占位宽：一位数沿用 10px，两位数按每位 8px")
+    acc_x9 = ET.fromstring(
+        '<score-partwise><part id="P1"><measure number="1">'
+        '<attributes><key><fifths>-5</fifths></key>'
+        '<time><beats>12</beats><beat-type>8</beat-type></time>'
+        '<clef><sign>G</sign><line>2</line></clef></attributes>'
+        + acc_note("E", 0) + '</measure></part></score-partwise>')
+    check(accidental_position_errors(acc_x9, acc_svg([
+        ("267", "105", "natural", "\u266E")])) == [],
+        "12/8 五位降号首音还原号按两位拍号宽夹到 x=267")
+    check(len(accidental_position_errors(acc_x9, acc_svg([
+        ("261", "105", "natural", "\u266E")]))) == 1,
+        "12/8 首音还原号停在 x=261（旧版写死 10px 压「12」）被点名")
+    hdr_svg_146_bad = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="timesig" x="251" y="80" font-size="13">12</text>'
+        '<text class="timesig" x="251" y="98" font-size="13">8</text>'
+        '<text class="accidental" x="261" y="80" font-size="15" '
+        'data-acc="natural">\u266E</text></g></svg>')
+    hdr_svg_146_ok = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg"><g>'
+        '<text class="timesig" x="251" y="80" font-size="13">12</text>'
+        '<text class="timesig" x="251" y="98" font-size="13">8</text>'
+        '<text class="accidental" x="267" y="80" font-size="15" '
+        'data-acc="natural">\u266E</text></g></svg>')
+    check(len(accidental_header_overlap_errors(hdr_svg_146_bad)) == 1,
+          "独立尺子抓出两位数拍号「12」被临时记号压住")
+    check(accidental_header_overlap_errors(hdr_svg_146_ok) == [],
+          "两位数拍号右侧留出 16px 后独立尺子零报错")
     # ---- v1.315.0: 谱名截断 / 小节号 / 小节线（框架族） ----
     check(_fit_part_name("Vocal") == "Vocal",
           "短谱名原样显示，不做无谓截断")

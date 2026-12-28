@@ -8141,6 +8141,41 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.334.0：两位数拍号下 SVG 临时记号不压拍号（#146）----
+{
+  // 56 字节最小 SMF：12/8 + Db 大调（-5）+ 首音 E4 自然。
+  // -5 调号 tsx = 150+44+5*9+12 = 251；「12」占 14.3px，
+  // 旧版写死 tsx+10 = 261 令还原号压住「12」，按位数算两位起 8px → 267。
+  const hex146 = "4d546864000000060000000101e0"
+    + "4d54726b00000022"
+    + "00ff58040c03180800ff5902fb0000ff510307a120"
+    + "00904060836080400000ff2f00";
+  const bytes146 = Uint8Array.from(hex146.match(/../g), b => parseInt(b, 16));
+  const g146 = makeCaller(mod);
+  g146.setMidi(bytes146);
+  g146.setLyrics('');
+  g146.setUseMidiLyrics(1);
+  const svg146 = g146.call('midi2jianpu_staff_svg', -1, 1) || '';
+  check(svg146.includes('class="timesig" x="251" y="80" font-size="13">12<'),
+        'WASM 12/8 拍号上排「12」落 x=251');
+  check(svg146.includes('class="accidental" x="267"') &&
+        !svg146.includes('class="accidental" x="261"'),
+        'WASM 12/8 首音还原号按两位拍号宽夹到 x=267（旧版 261 压「12」）');
+  const box146 = (el) => {
+    const m = el.match(/x="(\d+)" y="(\d+)"[^>]*font-size="(\d+)"/);
+    if (!m) return null;
+    const x = +m[1], y = +m[2], fs = +m[3];
+    const t = el.replace(/<[^>]*>/g, '');
+    return [x, y - fs * 0.8, x + fs * (t.length ? (t.charCodeAt(0) > 0x2e7f ? 1.0 : 0.55) : 0.55), y + fs * 0.2];
+  };
+  const accs146 = [...svg146.matchAll(/<text class="accidental"[^>]*>[^<]*<\/text>/g)].map(m => box146(m[0]));
+  const hdrs146 = [...svg146.matchAll(/<text class="(?:timesig|keysig|clef)"[^>]*>[^<]*<\/text>/g)].map(m => box146(m[0]));
+  let hit146 = 0;
+  for (const a of accs146) for (const h of hdrs146)
+    if (a && h && a[0] < h[2] && h[0] < a[2] && a[1] < h[3] && h[1] < a[3]) hit146++;
+  check(accs146.length > 0 && hit146 === 0, 'WASM 12/8 首音还原号与头部字盒零交叠');
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);
