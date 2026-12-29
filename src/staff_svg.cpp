@@ -597,6 +597,12 @@ const int WEDGE_H = 5;
 // / accent / marcato / strong-accent）4、文字类（tr / 未知原名）5（基线 +3
 // 再留 2px 字底）。drawArticulations 与四向墨迹预算共用这一把尺子。
 const int ART_GAP = 16;
+// #149：记号中心距符头中心不得超过 30px（否则视觉上不再归属该音，#120 判据
+// 9..30），即纵向外推最多 ART_PUSH_MAX=14；超过时要改走横向让位（<=26px）。
+const int ART_MAX_DY = 30;
+const int ART_PUSH_MAX = ART_MAX_DY - ART_GAP;
+const int ART_SHIFT_MAX = 20;
+const int ART_SHIFT_STEP = 2;
 int articExtent(const std::vector<std::string>& marks) {
     int ext = 0;
     for (const auto& name : marks) {
@@ -856,12 +862,13 @@ void drawRest(std::ostringstream& o, const SvgNote& n, int x, int y, int staffY)
 // 符干朝上则下方；同音多个记号沿 x 等距排开。每个元素带 data-mark=XML 原名，
 // 供检查器按名配对；未识别的记号显式印原名并带 data-mark，不静默丢。
 void drawArticulations(std::ostringstream& o, const SvgNote& n,
-                       int x, int y, bool down, int push = 0) {
+                       int x, int y, bool down, int push = 0, int dx = 0) {
     if (n.rest || n.articulations.empty()) return;
-    // push（#142）：同侧有延音线时把记号推到弧线外侧，避免笔画互相穿过。
+    // push（#142/#148）：同侧有弧线时把记号推到弧线外侧；dx（#149）为纵向
+    // 外推超上限时的小幅横向让位，仍在本音的视觉归属范围内。
     const int ay = down ? y - ART_GAP - push : y + ART_GAP + push;
     const int cnt = (int)n.articulations.size();
-    const int start = x - ((cnt - 1) * 14) / 2;
+    const int start = x + dx - ((cnt - 1) * 14) / 2;
     for (int i = 0; i < cnt; ++i) {
         const std::string& name = n.articulations[i];
         const int cx = start + i * 14;
@@ -1134,7 +1141,7 @@ SvgBeamPlan planBeams(const SvgMeasure& m, const std::vector<int>& xs, int yTop,
 
 void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
               int x, int y, int staffY, int stemDir = 0, int beamTipY = 0,
-              int artPush = 0) {
+              int artPush = 0, int artDx = 0) {
     const bool hollow = (n.type == "whole" || n.type == "half");
     o << "<ellipse class=\"notehead\" cx=\"" << x << "\" cy=\"" << y
       << "\" rx=\"6\" ry=\"4\" transform=\"rotate(-20 " << x << " " << y
@@ -1161,7 +1168,7 @@ void drawNote(std::ostringstream& o, const SvgMeasure& m, const SvgNote& n,
     // 临时记号不再在 drawNote 里按 alter 见一个画一个：是否该印由本小节
     // 有效调号与同音高临时记号作用域决定，位置由 layoutAccidentals() 统一排
     // （v1.314.0，见 render 中的 drawAccidental）。
-    drawArticulations(o, n, x, y, down, artPush);
+    drawArticulations(o, n, x, y, down, artPush, artDx);
     (void)m;
 }
 
@@ -1512,50 +1519,64 @@ buildArcRigs(const ArcPlan& plan, const std::vector<SvgPart>& parts,
     return out;
 }
 
-// 一颗音（符心 nx、音 y=ny，均 absX / yTop 相对量）带 ext 外伸的记号，
-// 要让开同侧所有弧所需的外推量（#148）。记号中心 y = ny + side*(ART_GAP+push)，
-// 外沿 = 中心 + side*ext；弧在记号 x 范围 [nx-halfW, nx+halfW] 内最靠外的
-// 一点（记弧顶点 archAt = |y|）必须留在记号外沿之外（留 3px 余量）。
-// 无弧落下时返回 0，逐字节不变。
-int artPushNeed(const std::vector<ArcRig>& rigs, bool down, int ny, int nx,
-                int ext, int halfW, int gapAmt = ART_GAP) {
+// #149：记号在 SVG 上真实画出的盒（与判据 _svg_artic_box 同源）——
+// 圆点 ±2、tenuto 线 ±1、多边形 ±4、文字 [cx, cx+utf8Width] × [ay-6, ay+5]。
+// 旧版一律按 [nx±ext, ay±ext] 的对称盒算弧线碰撞，文字记号（tr）实际向右
+// 占 14px、上沿 ay-6，横向让位时会误判「已让开」而仍压住弧（seed 18293）。
+struct ArtBox { int x1, x2, y1, y2; };   // y1/y2 相对 ay
+
+std::vector<ArtBox> artBoxes(const SvgNote& n, int nx, int dx = 0) {
+    std::vector<ArtBox> out;
+    if (n.rest || n.articulations.empty()) return out;
+    const int cnt = (int)n.articulations.size();
+    const int start = nx + dx - ((cnt - 1) * 14) / 2;
+    for (int i = 0; i < cnt; ++i) {
+        const std::string& name = n.articulations[i];
+        const int cx = start + i * 14;
+        if (name == "staccato") out.push_back({cx - 2, cx + 2, -2, 2});
+        else if (name == "tenuto") out.push_back({cx - 6, cx + 6, -1, 1});
+        else if (name == "staccatissimo") out.push_back({cx - 3, cx + 3, -4, 4});
+        else if (name == "accent" || name == "strong-accent" ||
+                 name == "marcato") out.push_back({cx - 5, cx + 5, -4, 4});
+        else {
+            const std::string& shown = (name == "trill-mark") ? "tr" : name;
+            out.push_back({cx, cx + utf8Width(shown), -6, 5});
+        }
+    }
+    return out;
+}
+
+// 一颗音的全部记号盒要让开同侧所有弧所需的外推量（#148 真实贝塞尔 + 不动点，
+// #149 精确盒 + 上限 14px + 横向让位）。记号中心 y = ny + side*(ART_GAP+push)。
+int artPushNeed(const std::vector<ArcRig>& rigs, bool down, int ny,
+                const std::vector<ArtBox>& boxes, int gapAmt = ART_GAP) {
     const int side = down ? -1 : 1;
     int push = 0;
-    // 迭代到不动点：某条弧在当前 push 下不与记号相交，但记号被另一条弧推高
-    // 之后可能反过来撞上它（track_pedal 第 2 颗 staccatissimo：先被本音的
-    // tie 推 +6，才撞上跨小节的另一条 tie）。push 单调不减，有限轮收敛。
     for (int pass = 0; pass < 16; ++pass) {
       const int before = push;
-      for (const auto& a : rigs) {
-        if (a.side != side) continue;
-        const int ax1 = std::min(a.x1, a.x2), ax2 = std::max(a.x1, a.x2);
-        // 横向必须真有重叠（容差 1px）：记号盒与弧的 x 区间只容「差 1px 以内」
-        // 时才可能相交，旧写 `nx+halfW < ax1-1 || nx-halfW > ax2+1` 差一位
-        // 少判（边缘恰相接的弧不再漏判，section_struct 外部 LRC 多抬 5px）。
-        if (nx + halfW < ax1 || nx - halfW > ax2) continue;
-        const int agap = a.tie ? TIE_GAP : SLUR_GAP;
-        const int arch = a.tie ? TIE_ARCH : SLUR_ARCH;
-        // 弧在记号 x 范围 [nx-halfW, nx+halfW] 内的 y 区间 [yLo, yHi]（9 点采样，
-        // 与判据 80 点采样同一把尺子）。
-        const double xl = std::max((double)ax1, (double)(nx - halfW));
-        const double xr = std::min((double)ax2, (double)(nx + halfW));
-        if (xl > xr) continue;
-        double yLo = arcYAt(a, xl, agap, arch), yHi = yLo;
-        for (int k = 1; k <= 8; ++k) {
-            const double yy = arcYAt(a, xl + (xr - xl) * k / 8.0, agap, arch);
-            if (yy < yLo) yLo = yy;
-            if (yy > yHi) yHi = yy;
+      for (const auto& b : boxes) {
+        for (const auto& a : rigs) {
+          if (a.side != side) continue;
+          const int ax1 = std::min(a.x1, a.x2), ax2 = std::max(a.x1, a.x2);
+          if (b.x2 < ax1 || b.x1 > ax2) continue;
+          const int agap = a.tie ? TIE_GAP : SLUR_GAP;
+          const int arch = a.tie ? TIE_ARCH : SLUR_ARCH;
+          const double xl = std::max((double)ax1, (double)b.x1);
+          const double xr = std::min((double)ax2, (double)b.x2);
+          if (xl > xr) continue;
+          double yLo = arcYAt(a, xl, agap, arch), yHi = yLo;
+          for (int k = 1; k <= 8; ++k) {
+              const double yy = arcYAt(a, xl + (xr - xl) * k / 8.0, agap, arch);
+              if (yy < yLo) yLo = yy;
+              if (yy > yHi) yHi = yy;
+          }
+          const double ay = ny + side * (gapAmt + push);
+          if (ay + b.y2 < yLo || ay + b.y1 > yHi) continue;
+          const double need = (side > 0)
+              ? std::ceil(yHi - ny - gapAmt - b.y1 + 3.0)
+              : std::ceil(ny - yLo - gapAmt + b.y2 + 3.0);
+          if (need > 0 && (int)need > push) push = (int)need;
         }
-        // 记号盒 = [ay - ext, ay + ext]，ay = ny + side*(gapAmt + push)。
-        // 只有盒与弧的 [yLo,yHi] 真的相交才推；记号合法地待在符头与弧之间
-        // （如 track_pedal 的 staccatissimo 在 116、弧在 129）时不动。
-        const double ay = ny + side * (gapAmt + push);
-        const bool hit = ay + ext >= yLo && ay - ext <= yHi;
-        if (!hit) continue;
-        // 推到弧外侧：盒靠符心的内沿越过弧的最外点（留 3px 余量）。
-        const double yExt = (side < 0) ? yLo : yHi;
-        const double need = std::ceil(side * (yExt - ny) - gapAmt + ext + 3.0);
-        if (need > 0 && (int)need > push) push = (int)need;
       }
       if (push == before) break;
     }
@@ -1573,10 +1594,31 @@ int artPushNeed(const std::vector<ArcRig>& rigs, bool down, int ny, int nx,
 // y=819.25）。x 优先取弧的 stop 端（就是这颗音自己的弧端），否则才用 open
 // 端的已知端点。gapAmt 给块顶预算用（按系统已撑开的谱表间距算，不能按
 // 缺省 0 的谱表偏移外推，否则 xml_structure 外部 LRC 的注记会被多抬 32px）。
-int artPushFor(const SvgNote& n, bool down, int ext, int nx, int ny,
-               const std::vector<ArcRig>& rigs, int gapAmt = ART_GAP) {
-    if (n.rest || n.articulations.empty()) return 0;
-    return artPushNeed(rigs, down, ny, nx, ext, ext, gapAmt);
+int artPushFor(const SvgNote& n, bool down, int /*ext*/, int nx, int ny,
+               const std::vector<ArcRig>& rigs, int gapAmt = ART_GAP,
+               int* dxOut = nullptr) {
+    if (n.rest || n.articulations.empty()) {
+        if (dxOut) *dxOut = 0;
+        return 0;
+    }
+    const int p0 = artPushNeed(rigs, down, ny, artBoxes(n, nx), gapAmt);
+    if (dxOut) *dxOut = 0;
+    if (p0 <= ART_PUSH_MAX) return p0;
+    // #149：叠置的邻音弧（和弦各声部各带一条 tie）会把记号一路推到 30px 以外
+    //（seed 18293：trill-mark 中心 dy=32），视觉上脱离本音。改为按 |dx| 递增
+    // 试小幅横向让位（先左后右），取第一处纵向外推 <= ART_PUSH_MAX 的位置。
+    for (int d = ART_SHIFT_STEP; d <= ART_SHIFT_MAX; d += ART_SHIFT_STEP) {
+        for (int sgn : {-1, 1}) {
+            const int dx = sgn * d;
+            const int p = artPushNeed(rigs, down, ny,
+                                      artBoxes(n, nx, dx), gapAmt);
+            if (p <= ART_PUSH_MAX) {
+                if (dxOut) *dxOut = dx;
+                return p;
+            }
+        }
+    }
+    return p0;   // 无解时保留原最小碰撞外推，不凭空截断
 }
 
 // 一小节每颗音的 #142 外推量（#147；#148 改按同谱表全部弧的几何算）：
@@ -2527,12 +2569,14 @@ std::string render(const std::vector<SvgPart>& parts) {
                         static const std::vector<ArcRig> kNoRig;
                         const auto& rigs = drawRigs[sys][pi][col];
                         auto rj = rigs.find(std::max(1, n.staff));
+                        int artDx = 0;
                         const int artPush = artPushFor(
                             n, down, articExtent(n.articulations),
                             nx - (LEFT + LABEL + col * MEAS_W), nyRel,
-                            rj == rigs.end() ? kNoRig : rj->second);
+                            rj == rigs.end() ? kNoRig : rj->second, ART_GAP,
+                            &artDx);
                         drawNote(o, m, n, nx, ny, sy, beamPlan.dir[ni],
-                                 beamPlan.tipY[ni], artPush);
+                                 beamPlan.tipY[ni], artPush, artDx);
                     }
                     if (!n.rest && accv[ni] != ACC_NONE)
                         drawAccidental(o, axv[ni], ny + 5, accv[ni]);

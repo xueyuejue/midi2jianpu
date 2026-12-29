@@ -7953,9 +7953,9 @@ check(!t142.includes('3(7 )'),
       g2);
     const svgOeLrc = exportSvg(midOe, lrcPath);
     const g3 = scan(svgOeLrc);
-    check(svgOeLrc.includes('points="663,78 669,78 666,86"') &&
+    check(svgOeLrc.includes('points="663,79 669,79 666,87"') &&
       g3.arts > 0 && g3.arcs > 0 && g3.arcArts === 0 && g3.lyArts === 0,
-      `WASM 同侧连音线按 #148 精确弧面外推 13px（y=78..86），弧顶零相交（${g3.arts} 记号/${g3.arcs} 弧，hits=${g3.arcArts}）`,
+      `WASM 同侧连音线按 #148/#149 精确几何外推（y=79..87），弧顶零相交（${g3.arts} 记号/${g3.arcs} 弧，hits=${g3.arcArts}）`,
       g3);
   }
 }
@@ -8224,6 +8224,25 @@ check(!t142.includes('3(7 )'),
     const svg = g.call('midi2jianpu_staff_svg', -1, 1) || '';
     check(svg.includes(artWant) && svg.includes(boxWant),
       'WASM seed ' + sd + ' 弧线与演奏法/注记零交叠（#148）');
+  }
+}
+
+// ---- v1.337.0：演奏法外推上限与精确记号盒（#149）----
+{
+  // 随机小曲 seed 18293：叠置同侧 tie 曾把 trill-mark 纵向推到 32px 以外；
+  // #149 按精确文字盒求交并限制纵向 <=14px，超出改走横向让位。
+  const cases149 = [
+    ['18293', 'TVRoZAAAAAYAAQACAeBNVHJrAAAATwD/AwlDb25kdWN0b3IA/1EDB6EgAP9YBAwDGAgA/1kCBAGWQP9YBAQDGAiHQP9YBAUCGAgA/1EDCSfAuCD/WAQDAxgIAP9RAwaKGwD/LwBNVHJrAAAB/wD/AwRMZWFkAMAAALBlAACwZAAAsAYMALBlfwCwZH8HkEdVhVCAR0AJkEVdhVCARUAOkEdRgmDgKzWIIoBHQACQRkAo4FVKeIBGQACQRkoo4ABAeIBGQACQRkmBIJAoPwCARkAAkEVnKOBVOniARUAAkERnKOAAQHiAREAAkERTKOBVOniAREAKkERJgmjgAECEToAoQINqgERAApBDYIFwgENAApBETjzgVTqBNIBEQA2QQEk84CtFgTSAQEAEkDxPHuAAQFqAPEAKkDhgE+ArNTyAOEAAkDRRAJAtVgCQNmh44CtFgmiANkANkDc8POAAQIE0gDdAAJA1X4EggDVAAJA3SIEggDdAAJA3W4ETgDRADYA3QAKQOFaBcIA4QAaQNms84FVKgTSANkAFkDZHHuAAQFqANkAKkDZfg2CANkACkDVjUoAtQB6ANUAEkDZcgTTgVUqDApArRYEagDZAB5A6W4E04ABAhByAOkAAkDhNgSCAOEAAkDlLgR+AK0ABgDlAAJA5bIEggDlAB5A5SoFwgDlAD5A7VIExgDtADZA8UHiAPEAJkD1cgXCAPUABkDlcgXCAOUAGkDtDW4A7QACQKDQAkDlPgTTgVTqEHIAoQACAOUAPkDg+eOAAQC2QKDqBNIAoQIEHgDhAC5A8P1PgVUqBe4A8QAD/LwA=', 'data-mark="trill-mark" x="880" y="144"'],
+    ['18447', 'TVRoZAAAAAYAAQADAeBNVHJrAAAARgD/AwlDb25kdWN0b3IA/1EDBhqAAP9YBAICGAgA/1kCAQCWQP9YBAYDGAgA/1EDC3GwoWD/WAQCAxgIAP9RAwknwAD/LwBNVHJrAAABVAD/AwRMZWFkAMATAJAvOAuQSkd4gEpADpBIYHiASEAAkEhqgSCASEAAkEdtgSCAR0AAkEU8gSCARUALkEFueIBBQAiQRU1MkCs9PIBFQACQR22BIIBHQACQRWaBIIBFQACQRmaBIIBGQAqQRk6DGoAvQACARkAAkCs3B5BGT4c5gCtAB4BGQDuQRWB4gEVAB5BHUIV/gCtAgUGAR0ACkEVHeIBFQAOQRkp4gEZAAZBHYSmAR0AAkBw/BJBDXINggENABZBHUHiAR0AAkEdBb4AcQIRhgEdABJBFWWuARUAAkEhrgSCASEAAkEZigSCARkAAkEVMgSCARUAFkEFnhzuAQUAAkDJUAJArVw2QO0OBY4AyQIFwgCtAAIA7QACQLzwPkDw8eIA8QA+QQEeBcIBAQAmQQkFRgEJAAJAfRQmQOmyBZ4AfQIFwgC9AAIA6QAD/LwBNVHJrAAAAXQD/AwVQaWFubwDBAACRMlMAkTVJAJE5SINggTJAAIE1QACBOUCDYJE1MgCROE0AkTxVg2CBNUAAgThAAIE8QINgkTdaAJE7RQCRPkmDYIE3QACBO0AAgT5AAP8vAA==', 'viewBox="0 0 1030 1161"'],
+  ];
+  for (const [sd, b64, want] of cases149) {
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const g = makeCaller(mod);
+    g.setMidi(bytes);
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svg = g.call('midi2jianpu_staff_svg', -1, 1) || '';
+    check(svg.includes(want), 'WASM seed ' + sd + ' 演奏法留存在 30px 内（#149）');
   }
 }
 

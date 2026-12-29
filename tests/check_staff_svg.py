@@ -2000,10 +2000,10 @@ def _arc_up_slices(xml_root):
             sl, tt = sl_by_part[pi], tt_by_part[pi]
             for kv in sl.values():
                 kv["lx"] = _LEFT + _LABEL + 96 - _SLUR_EDGE
-                kv["ly"] = (kv["staff"] - 1) * g + kv["rel"]
+                kv["ly"] = kv["rel"]
             for kv in tt.values():
                 kv["lx"] = _LEFT + _LABEL + 96 - _TIE_EDGE
-                kv["ly"] = (kv["staff"] - 1) * g + kv["rel"]
+                kv["ly"] = kv["rel"]
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -2041,23 +2041,25 @@ def _arc_up_slices(xml_root):
                             st = tt.pop(_tie_key(note, voice, num, staff), None)
                             if st is not None:
                                 for x1, x2, top in sample_arc(
-                                        True, st["lx"], st["ly"], nx, ny, st["side"]):
+                                        True, st["lx"], sy + st["ly"],
+                                        nx, sy + ny, st["side"]):
                                     out[sys].append((x1, x2, top + part_offset))
                         elif typ == "start":
                             tt[_tie_key(note, voice, num, staff)] = {
                                 "side": _slur_side(note, ny, sy, place),
-                                "staff": staff, "lx": nx, "ly": ny, "rel": ny - sy}
+                                "staff": staff, "lx": nx, "ly": ny, "rel": ny}
                     for typ, num, place in _slur_events(note):
                         if typ == "stop":
                             st = sl.pop((voice, num), None)
                             if st is not None:
                                 for x1, x2, top in sample_arc(
-                                        False, st["lx"], st["ly"], nx, ny, st["side"]):
+                                        False, st["lx"], sy + st["ly"],
+                                        nx, sy + ny, st["side"]):
                                     out[sys].append((x1, x2, top + part_offset))
                         elif typ == "start":
                             sl[(voice, num)] = {
                                 "side": _slur_side(note, ny, sy, place),
-                                "staff": staff, "lx": nx, "ly": ny, "rel": ny - sy}
+                                "staff": staff, "lx": nx, "ly": ny, "rel": ny}
             cols_here = min(BARS_PER_SYSTEM, max(0, len(measures) - sys * BARS_PER_SYSTEM))
             if cols_here > 0:
                 edge_x = _LEFT + _LABEL + cols_here * _MEAS_W - _SLUR_EDGE
@@ -2066,13 +2068,13 @@ def _arc_up_slices(xml_root):
                             False, st["lx"], st["ly"], edge_x, st["ly"], st["side"]):
                         out[sys].append((x1, x2, top + part_offset))
                     st["lx"] = edge_x
-                    st["rel"] = st["ly"] - (st["staff"] - 1) * g
+                    st["rel"] = st["ly"]
                 for st in tt.values():
                     for x1, x2, top in sample_arc(
                             True, st["lx"], st["ly"], edge_x, st["ly"], st["side"]):
                         out[sys].append((x1, x2, top + part_offset))
                     st["lx"] = edge_x
-                    st["rel"] = st["ly"] - (st["staff"] - 1) * g
+                    st["rel"] = st["ly"]
     return out
 
 
@@ -2671,42 +2673,86 @@ def _arc_y_at(tie, x1, y1, x2, y2, side, x0, gap, arch):
            t * t * (y2 + side * gap)
 
 
-def _art_push_need(rigs, side, ny, nx, ext, halfW):
-    """staff_svg.cpp 的 artPushNeed：同谱表全部弧的真实几何，迭代到不动点。"""
+def _art_boxes(marks, nx, dx=0):
+    """staff_svg.cpp 的 artBoxes 镜像（#149）：按实际 SVG 几何画盒。
+    圆点 ±2、tenuto 线 ±1（线宽 1）、staccatissimo ±3、楔形 ±5、
+    文字 [cx, cx+display_width] × [ay-6, ay+5]。"""
+    cnt = len(marks)
+    start = nx + dx - ((cnt - 1) * 14) // 2
+    out = []
+    for i, name in enumerate(marks):
+        cx = start + i * 14
+        if name == "staccato":
+            out.append((cx - 2, cx + 2, -2, 2))
+        elif name == "tenuto":
+            out.append((cx - 6, cx + 6, -1, 1))
+        elif name == "staccatissimo":
+            out.append((cx - 3, cx + 3, -4, 4))
+        elif name in ("accent", "strong-accent", "marcato"):
+            out.append((cx - 5, cx + 5, -4, 4))
+        else:
+            w = _display_width("tr" if name == "trill-mark" else name)
+            out.append((cx, cx + w, -6, 5))
+    return out
+
+
+def _art_box_need(rigs, side, ny, boxes):
+    """staff_svg.cpp 的 artPushNeed 镜像（#148 真实贝塞尔 + 不动点，#149 精确盒）。"""
     push = 0
     for _ in range(16):
         before = push
-        for tie, x1, y1, x2, y2, rside in rigs:
-            if rside != side:
-                continue
-            ax1, ax2 = min(x1, x2), max(x1, x2)
-            if nx + halfW < ax1 or nx - halfW > ax2:
-                continue
-            agap = _TIE_GAP if tie else _SLUR_GAP
-            arch = _TIE_ARCH if tie else _SLUR_ARCH
-            xl = max(ax1, nx - halfW)
-            xr = min(ax2, nx + halfW)
-            if xl > xr:
-                continue
-            ylo = _arc_y_at(tie, x1, y1, x2, y2, rside, xl, agap, arch)
-            yhi = ylo
-            for k in range(1, 9):
-                yy = _arc_y_at(tie, x1, y1, x2, y2, rside,
-                               xl + (xr - xl) * k / 8.0, agap, arch)
-                if yy < ylo:
-                    ylo = yy
-                if yy > yhi:
-                    yhi = yy
-            ay = ny + side * (_ART_GAP + push)
-            if not (ay + ext >= ylo and ay - ext <= yhi):
-                continue
-            yext = ylo if side < 0 else yhi
-            need = math.ceil(side * (yext - ny) - _ART_GAP + ext + 3.0)
-            if need > 0 and need > push:
-                push = int(need)
+        for bx1, bx2, by1, by2 in boxes:
+            for tie, x1, y1, x2, y2, rside in rigs:
+                if rside != side:
+                    continue
+                ax1, ax2 = min(x1, x2), max(x1, x2)
+                if bx2 < ax1 or bx1 > ax2:
+                    continue
+                agap = _TIE_GAP if tie else _SLUR_GAP
+                arch = _TIE_ARCH if tie else _SLUR_ARCH
+                xl = max(ax1, bx1)
+                xr = min(ax2, bx2)
+                if xl > xr:
+                    continue
+                ylo = _arc_y_at(tie, x1, y1, x2, y2, rside, xl, agap, arch)
+                yhi = ylo
+                for k in range(1, 9):
+                    yy = _arc_y_at(tie, x1, y1, x2, y2, rside,
+                                   xl + (xr - xl) * k / 8.0, agap, arch)
+                    if yy < ylo:
+                        ylo = yy
+                    if yy > yhi:
+                        yhi = yy
+                ay = ny + side * (_ART_GAP + push)
+                if ay + by2 < ylo or ay + by1 > yhi:
+                    continue
+                need = (math.ceil(yhi - ny - _ART_GAP - by1 + 3.0) if side > 0
+                        else math.ceil(ny - ylo - _ART_GAP + by2 + 3.0))
+                if need > 0 and need > push:
+                    push = int(need)
         if push == before:
             break
     return push
+
+
+_ART_PUSH_MAX = 14       # #149：ART_MAX_DY 30 - ART_GAP 16
+_ART_SHIFT_MAX = 20
+_ART_SHIFT_STEP = 2
+
+
+def _art_push_for(rigs, side, ny, marks, nx):
+    """staff_svg.cpp 的 artPushFor 镜像（#149）：纵向外推超过 14px 时按
+    |dx| 递增试小幅横向让位，保证记号中心距符头 <=30px。"""
+    p0 = _art_box_need(rigs, side, ny, _art_boxes(marks, nx))
+    if p0 <= _ART_PUSH_MAX:
+        return 0, p0
+    for d in range(_ART_SHIFT_STEP, _ART_SHIFT_MAX + 1, _ART_SHIFT_STEP):
+        for sgn in (-1, 1):
+            dx = sgn * d
+            p = _art_box_need(rigs, side, ny, _art_boxes(marks, nx, dx))
+            if p <= _ART_PUSH_MAX:
+                return dx, p
+    return 0, p0
 
 
 def _art_push_by_note(xml_root):
@@ -2904,7 +2950,7 @@ def _art_push_by_note(xml_root):
                     dn = (dirs[ni] > 0) if ni in dirs else (r["y"] <= r["sy"] + 20)
                     side = -1 if dn else 1
                     rr = rigs[sys][pi][col].get(max(1, r["staff"]), ())
-                    push = _art_push_need(rr, side, r["y"], r["x"], ext, ext)
+                    _dx, push = _art_push_for(rr, side, r["y"], marks, r["x"])
                     pushes.append((push, 0) if side < 0 else (0, push))
                 out[(sys, pi, mi)] = pushes
     _ART_PUSH_CACHE[key] = (xml_root, out)
@@ -5420,20 +5466,50 @@ def self_test():
                step, octave, t2, st, n2))
     art147_lo = art147_xml(True)
     art147_lo0 = art147_xml(False)
-    check(_art_push_by_note(art147_lo)[(0, 0, 0)][1] == (0, 10) and
+    check(_art_push_by_note(art147_lo)[(0, 0, 0)][1] == (0, 7) and
           _art_push_by_note(art147_lo0)[(0, 0, 0)][1] == (0, 0),
-          "下方延音线把 trill-mark 外推 10px（弧面 17 - ART_GAP 16 + ext 6 + 3 取整），无弧线为 0")
+          "下方延音线按 #149 精确文字盒外推 7px（[cx,cx+14]×[ay-6,ay+5]），无弧线为 0")
     check(_lyric_layout(art147_lo)[2][0][0] ==
-          _lyric_layout(art147_lo0)[2][0][0] + 10,
-          "块高预算并入 #142/#148 外推量（旧版少 10px 让 trill-mark 越出块底）")
+          _lyric_layout(art147_lo0)[2][0][0] + 7,
+          "块高预算并入 #142/#148/#149 外推量（旧版少 7px 让 trill-mark 越出块底）")
     art147_hi = art147_xml(True, "C", 6, 1)
     art147_hi0 = art147_xml(False, "C", 6, 1)
-    check(_art_push_by_note(art147_hi)[(0, 0, 0)][1] == (10, 0) and
+    check(_art_push_by_note(art147_hi)[(0, 0, 0)][1] == (6, 0) and
           _up_ink(art147_hi.find("part").find("measure"), 1, "G", 1,
                   _art_push_by_note(art147_hi)[(0, 0, 0)])[1][2] ==
           _up_ink(art147_hi0.find("part").find("measure"), 1, "G", 1,
-                  _art_push_by_note(art147_hi0)[(0, 0, 0)])[1][2] - 10,
-          "上方延音线的 trill-mark 同步计入向上墨迹（块顶与注记抬升共用同尺）")
+                  _art_push_by_note(art147_hi0)[(0, 0, 0)])[1][2] - 6,
+          "上方延音线的 trill-mark 同步计入向上墨迹（#149 精确盒外推 6px）")
+    # ---- #149：精确记号盒 + 外推上限 14 + 横向让位 ----
+    check(_art_boxes(["trill-mark"], 876) == [(876, 890, -6, 5)] and
+          _art_boxes(["accent"], 246) == [(241, 251, -4, 4)],
+          "精确记号盒与 _svg_artic_box 同源：文字向右占 14px、楔形 ±5")
+    rig149 = [(True, 876, 130, 916, 130, 1), (True, 876, 155, 956, 155, 1)]
+    dx149, p149 = _art_push_for(rig149, 1, 125, ["trill-mark"], 876)
+    check(dx149 != 0 and p149 <= _ART_PUSH_MAX,
+          "纵向外推超 14px 时改走横向让位，记号不脱离符头 30px")
+    # 第二谱表向上弧必须计入 (staff-1)*gap，否则被镜像误当成越过系统顶
+    grand149 = ET.fromstring(
+        '<score-partwise><part id="P1">'
+        '<measure number="1"><attributes><divisions>480</divisions>'
+        '<staves>2</staves><time><beats>4</beats><beat-type>4</beat-type></time>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+        '<note><pitch><step>B</step><octave>3</octave></pitch><duration>480</duration>'
+        '<voice>3</voice><type>quarter</type><staff>2</staff>'
+        '<notations><tied type="start"/></notations></note>'
+        '<note><pitch><step>B</step><octave>4</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff></note>'
+        '</measure><measure number="2"><attributes><divisions>480</divisions></attributes>'
+        '<note><pitch><step>B</step><octave>3</octave></pitch><duration>480</duration>'
+        '<voice>3</voice><type>quarter</type><staff>2</staff>'
+        '<notations><tied type="stop"/></notations></note>'
+        '<note><pitch><step>B</step><octave>4</octave></pitch><duration>480</duration>'
+        '<voice>1</voice><type>quarter</type><staff>1</staff></note>'
+        '</measure></part></score-partwise>')
+    check(all(top >= 0 for _x1, _x2, top in _arc_up_slices(grand149)[0]) and
+          _sys_top_ink(grand149)[1] == [0],
+          "_arc_up_slices 计入第二谱表偏移，不把 staff2 弧误抬注记（seed 18447）")
     # ---- v1.315.0: 谱名截断 / 小节号 / 小节线（框架族） ----
     check(_fit_part_name("Vocal") == "Vocal",
           "短谱名原样显示，不做无谓截断")

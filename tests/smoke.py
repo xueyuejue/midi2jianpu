@@ -9523,9 +9523,9 @@ def main():
     check(rc213c == 0, "octave_extremes 外部 LRC 导出 SVG 成功（#142）")
     if rc213c == 0:
         _toe213 = open(_out213c, encoding="utf-8").read()
-        check('points="663,78 669,78 666,86"' in _toe213 and
+        check('points="663,79 669,79 666,87"' in _toe213 and
               not artic_arc_errors(ET.fromstring(_toe213)),
-              "同侧连音线按 #148 精确弧面外推 13px（y=78..86），弧顶零相交")
+              "同侧连音线按 #148/#149 精确几何外推（y=79..87），弧顶零相交")
     _shell213 = ET.fromstring(
         '<svg xmlns="http://www.w3.org/2000/svg"><g>'
         '<polygon class="artic" data-mark="staccatissimo"'
@@ -9771,6 +9771,37 @@ def main():
             else:
                 check('viewBox="0 0 1030 796"' in _svg148,
                       "seed 18041 端点相接的注记整组抬升（旧版画布高 775）")
+
+    group("[220] v1.337.0 演奏法外推上限与精确记号盒（#149）")
+    # 随机小曲 seed 18293：两颗邻音和弦各带一条同侧 tie，旧版按对称盒把
+    # trill-mark 纵向推出 32px（判据上限 30px，肉眼已脱离符头）；#149 按实际
+    # 文字盒 [cx,cx+14]×[ay-6,ay+5] 求交，并把纵向外推上限设为 14px（总 30px），
+    # 超出时按 |dx| 递增试横向让位。seed 18447 的双谱表向上弧曾因判据镜像漏加
+    # (staff-1)*gap 误报「系统顶越界」，一并作为回归种子。
+    for _sd, _b64 in (("18293", "TVRoZAAAAAYAAQACAeBNVHJrAAAATwD/AwlDb25kdWN0b3IA/1EDB6EgAP9YBAwDGAgA/1kCBAGWQP9YBAQDGAiHQP9YBAUCGAgA/1EDCSfAuCD/WAQDAxgIAP9RAwaKGwD/LwBNVHJrAAAB/wD/AwRMZWFkAMAAALBlAACwZAAAsAYMALBlfwCwZH8HkEdVhVCAR0AJkEVdhVCARUAOkEdRgmDgKzWIIoBHQACQRkAo4FVKeIBGQACQRkoo4ABAeIBGQACQRkmBIJAoPwCARkAAkEVnKOBVOniARUAAkERnKOAAQHiAREAAkERTKOBVOniAREAKkERJgmjgAECEToAoQINqgERAApBDYIFwgENAApBETjzgVTqBNIBEQA2QQEk84CtFgTSAQEAEkDxPHuAAQFqAPEAKkDhgE+ArNTyAOEAAkDRRAJAtVgCQNmh44CtFgmiANkANkDc8POAAQIE0gDdAAJA1X4EggDVAAJA3SIEggDdAAJA3W4ETgDRADYA3QAKQOFaBcIA4QAaQNms84FVKgTSANkAFkDZHHuAAQFqANkAKkDZfg2CANkACkDVjUoAtQB6ANUAEkDZcgTTgVUqDApArRYEagDZAB5A6W4E04ABAhByAOkAAkDhNgSCAOEAAkDlLgR+AK0ABgDlAAJA5bIEggDlAB5A5SoFwgDlAD5A7VIExgDtADZA8UHiAPEAJkD1cgXCAPUABkDlcgXCAOUAGkDtDW4A7QACQKDQAkDlPgTTgVTqEHIAoQACAOUAPkDg+eOAAQC2QKDqBNIAoQIEHgDhAC5A8P1PgVUqBe4A8QAD/LwA="), ("18447", "TVRoZAAAAAYAAQADAeBNVHJrAAAARgD/AwlDb25kdWN0b3IA/1EDBhqAAP9YBAICGAgA/1kCAQCWQP9YBAYDGAgA/1EDC3GwoWD/WAQCAxgIAP9RAwknwAD/LwBNVHJrAAABVAD/AwRMZWFkAMATAJAvOAuQSkd4gEpADpBIYHiASEAAkEhqgSCASEAAkEdtgSCAR0AAkEU8gSCARUALkEFueIBBQAiQRU1MkCs9PIBFQACQR22BIIBHQACQRWaBIIBFQACQRmaBIIBGQAqQRk6DGoAvQACARkAAkCs3B5BGT4c5gCtAB4BGQDuQRWB4gEVAB5BHUIV/gCtAgUGAR0ACkEVHeIBFQAOQRkp4gEZAAZBHYSmAR0AAkBw/BJBDXINggENABZBHUHiAR0AAkEdBb4AcQIRhgEdABJBFWWuARUAAkEhrgSCASEAAkEZigSCARkAAkEVMgSCARUAFkEFnhzuAQUAAkDJUAJArVw2QO0OBY4AyQIFwgCtAAIA7QACQLzwPkDw8eIA8QA+QQEeBcIBAQAmQQkFRgEJAAJAfRQmQOmyBZ4AfQIFwgC9AAIA6QAD/LwBNVHJrAAAAXQD/AwVQaWFubwDBAACRMlMAkTVJAJE5SINggTJAAIE1QACBOUCDYJE1MgCROE0AkTxVg2CBNUAAgThAAIE8QINgkTdaAJE7RQCRPkmDYIE3QACBO0AAgT5AAP8vAA==")):
+        _m149 = os.path.join(tmp, "art149_%s.mid" % _sd)
+        _x149 = os.path.join(tmp, "art149_%s.xml" % _sd)
+        _s149 = os.path.join(tmp, "art149_%s.svg" % _sd)
+        open(_m149, "wb").write(base64.b64decode(_b64))
+        _rc149, _, _ = run(exe, _m149, "--musicxml", _x149, "--svg", _s149)
+        check(_rc149 == 0, "seed %s 导出 XML/SVG 成功（#149）" % _sd)
+        if _rc149 == 0:
+            _xr149 = ET.parse(_x149).getroot()
+            _sr149 = ET.parse(_s149).getroot()
+            check(artic_position_errors(_xr149, _sr149) == [],
+                  "seed %s 演奏法纵向距离/横向距离不越界（#149）" % _sd)
+            check(artic_arc_errors(_sr149) == [],
+                  "seed %s 演奏法与弧线零交叠（#149）" % _sd)
+            check(system_top_errors(_xr149, _sr149) == [],
+                  "seed %s 注记不越系统顶（#149）" % _sd)
+            _svg149 = open(_s149, encoding="utf-8").read()
+            if _sd == "18293":
+                check('data-mark="trill-mark" x="880" y="144"' in _svg149 and
+                      'data-mark="trill-mark" x="876" y="160"' not in _svg149,
+                      "seed 18293 叠弧下的 trill-mark 改走横向让位 +4px 并压回 30px 内（旧版 x=876 y=160 距符头 32px）")
+            else:
+                check('viewBox="0 0 1030 1161"' in _svg149,
+                      "seed 18447 第二谱表向上弧不误抬注记（画布高 1161）")
 
     if failures:
         print(f"失败 {len(failures)} 项")

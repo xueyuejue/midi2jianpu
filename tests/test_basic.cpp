@@ -17965,9 +17965,9 @@ int main() {
                 note("E", 4, "quarter", 480, "", "stop", "") +
                 note("E", 4, "quarter", 480, "", "", "") +
                 note("E", 4, "quarter", 480, "", "", "") + tail);
-            check(tieArt.find("points=\"243,129 249,129 246,121\"") != std::string::npos &&
+            check(tieArt.find("points=\"243,128 249,128 246,120\"") != std::string::npos &&
                   tieArt.find("class=\"tie\" d=\"M246 114 Q258 128 271 114\"") != std::string::npos,
-                  "同侧延音线按 #148 真实弧面把记号推到外侧（y=121..129，旧版保守 124..132）");
+                  "同侧延音线按 #148 真实弧面 + #149 精确盒把记号推到外侧（y=120..128）");
             const std::string dir = "<direction placement=\"above\"><direction-type>"
                                     "<words>ff</words></direction-type></direction>";
             const std::string hiArt = renderStaffSvg(
@@ -18319,9 +18319,9 @@ int main() {
             }
             const std::string sa = renderStaffSvg(a + "</part></score-partwise>");
             const std::string sb = renderStaffSvg(b + "</part></score-partwise>");
-            check(sa.find("y1=\"279\"") != std::string::npos &&
-                  sa.find("viewBox=\"0 0 1030 518\"") != std::string::npos,
-                  "下方延音线外推的 trill-mark 并入块高（#148 精确弧面）：第二系统 y1=279 / 高 518");
+            check(sa.find("y1=\"281\"") != std::string::npos &&
+                  sa.find("viewBox=\"0 0 1030 522\"") != std::string::npos,
+                  "下方延音线外推的 trill-mark 并入块高（#148/#149 精确几何）：第二系统 y1=281 / 高 522");
             check(sb.find("y1=\"270\"") != std::string::npos &&
                   sb.find("viewBox=\"0 0 1030 500\"") != std::string::npos,
                   "无同侧弧线时块高不变：第二系统 y1=270 / 画布高 500");
@@ -18367,9 +18367,62 @@ int main() {
                 "<notations><ornaments><trill-mark/></ornaments></notations></note>";
             const std::string st = renderStaffSvg(head + noteA + noteT + tail);
             const std::string st0 = renderStaffSvg(head + noteA + noteT0 + tail);
-            check(st.find("data-mark=\"trill-mark\" x=\"296\" y=\"52\"") != std::string::npos &&
-                  st0.find("data-mark=\"trill-mark\" x=\"296\" y=\"48\"") != std::string::npos,
-                  "文字类记号按 ay-6..ay+5 真实盒外推 4px（旧版 ext=5 漏 1px 边界）");
+            check(st.find("data-mark=\"trill-mark\" x=\"296\" y=\"56\"") != std::string::npos &&
+                  st0.find("data-mark=\"trill-mark\" x=\"296\" y=\"49\"") != std::string::npos,
+                  "文字类记号按 ay-6..ay+5 真实盒外推 7px（#149 精确盒，旧版对称盒偏 1px）");
+        }
+        // v1.337.0: #149 演奏法外推上限 14px（距符头 <=30px）+ 精确记号盒 +
+        // 横向让位。两颗邻音和弦各带一条同侧 tie 时，旧版按对称盒把 trill-mark
+        // 一路推出 30px 以外（dy=34/30），新版用实际文字盒 [cx,cx+14]×[ay-6,ay+5]
+        // 把记号留在符头附近。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>P</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto n149 = [](const char* step, int octv, int voice, const char* tie,
+                           int dur, const char* type, bool dot, bool trill) {
+                std::string z = std::string("<note><pitch><step>") + step +
+                    "</step><octave>" + std::to_string(octv) +
+                    "</octave></pitch><duration>" + std::to_string(dur) +
+                    "</duration><voice>" + std::to_string(voice) +
+                    "</voice><type>" + type + "</type>";
+                if (dot) z += "<dot/>";
+                if (tie && *tie)
+                    z += std::string("<tie type=\"") + tie +
+                         "\" placement=\"below\"/>";
+                std::string nots;
+                if (tie && *tie)
+                    nots += std::string("<tied type=\"") + tie + "\"/>";
+                if (trill) nots += "<ornaments><trill-mark/></ornaments>";
+                if (!nots.empty()) z += "<notations>" + nots + "</notations>";
+                return z + "</note>";
+            };
+            std::string a = head
+                + n149("G", 1, 1, "", 96, "64th", false, true)
+                + n149("F", 1, 2, "start", 96, "64th", false, false)
+                + n149("C", 1, 3, "start", 96, "64th", false, false)
+                + n149("F", 1, 2, "stop", 96, "64th", false, false)
+                + n149("C", 1, 3, "stop", 96, "64th", false, false)
+                + "<note><rest/><duration>1440</duration><voice>1</voice><type>half</type></note>"
+                + tail;
+            check(renderStaffSvg(a).find(
+                      "data-mark=\"trill-mark\" x=\"252\" y=\"226\"") != std::string::npos,
+                  "同侧叠弧按精确文字盒外推 12px，距符头 28px 不脱离（旧版推 34px）");
+            std::string b = head
+                + n149("G", 1, 1, "", 576, "eighth", true, true)
+                + n149("F", 1, 2, "start", 576, "eighth", true, false)
+                + n149("C", 1, 3, "start", 576, "eighth", true, false)
+                + n149("F", 1, 2, "stop", 576, "eighth", true, false)
+                + n149("C", 1, 3, "stop", 576, "eighth", true, false)
+                + "<note><rest/><duration>192</duration><voice>1</voice><type>16th</type></note>"
+                + tail;
+            check(renderStaffSvg(b).find(
+                      "data-mark=\"trill-mark\" x=\"250\" y=\"214\"") != std::string::npos,
+                  "纵向外推超 14px 时横向让位 +4px，不把记号推出 30px（旧版推 30px）");
         }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
