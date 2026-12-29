@@ -139,6 +139,7 @@ import glob
 import os
 import re
 import subprocess
+import math
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -2145,7 +2146,8 @@ def _sys_top_ink(xml_root):
                         mleft = _LEFT + _LABEL + (mi - sys * BARS_PER_SYSTEM) * _MEAS_W
                         abx1, abx2 = mleft + ax1, mleft + ax2
                         for ix1, ix2, top in arc_slices[sys]:
-                            if abx1 >= ix2 or abx2 <= ix1:
+                            # #148：闭区间相交（端点相接也算压住，判据 80 点采样）
+                            if abx1 > ix2 or abx2 < ix1:
                                 continue
                             if ay_bottom > top:
                                 lift[sys] = top_ink[sys]
@@ -2430,45 +2432,8 @@ def _glyph_layout(xml_root):
     return val
 
 
-def _up_ink(meas, staves, clef1, staff, push=()):
-    """下一行谱表向上越出顶线的墨迹（#138，v1.326.0）：staff_svg.cpp 的
-    staffUpInk 镜像——只取 <staff> 等于 staff 的音，按 x 列返回 (x1, x2,
-    top)，top 为相对本谱表顶线的最高（最小）上缘。朝上符干 -1、符头上缘
-    -5、上方加线 -1（最靠上那条恒为 -10）。"""
-    total = _measure_ticks(meas)
-    usable = _MEAS_W - 110
-    pen, last_x = {}, {}
-    notes = []
-    for note in meas.findall("note"):
-        voice = _note_voice(note)
-        is_chord = note.find("chord") is not None
-        dur = _dur_text(note)
-        if is_chord:
-            nx = last_x.get(voice, 96)
-        else:
-            nx = 96 + int(pen.get(voice, 0) * usable / total)
-            pen[voice] = pen.get(voice, 0) + dur
-            last_x[voice] = nx
-        st = _staff_of(note)
-        rest = note.find("rest") is not None
-        if rest:
-            ty = note.findtext("type", "quarter") or "quarter"
-            ny = {"whole": 18, "half": 16}.get(ty, 20)
-        else:
-            pit = note.find("pitch")
-            step = pit.findtext("step", "C") if pit is not None else "C"
-            octv = _int_child(pit, "octave", 4) if pit is not None else 4
-            dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
-            bottom = 18 if (clef1 == "F" or (staves > 1 and st == 2)) else 30
-            ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
-        notes.append({"note": note, "voice": voice, "chord": is_chord,
-                      "staff": st,
-                      "rest": rest, "x": nx, "y": ny,
-                      "type": note.findtext("type", "") or "",
-                      "beams": [(_attr_int(b, "number", 1),
-                                 (b.text or "").strip())
-                                for b in note.findall("beam")
-                                if (b.text or "").strip()]})
+def _beam_dirs_tips(notes):
+    """与 staff_svg.cpp 的 planBeams 同口径求 (dirs, tips)。"""
     # 与 _lyric_layout 同一套 planBeams 口径求 dir / tipY（相对顶线）
     dirs, tips = {}, {}
     ev = [i for i, r in enumerate(notes) if not r["chord"] and r["beams"]]
@@ -2526,6 +2491,49 @@ def _up_ink(meas, staves, clef1, staff, push=()):
         for t, k in enumerate(grp):
             dirs[k] = 1 if down else -1
             tips[k] = base(stem_x(t))
+
+    return dirs, tips
+
+def _up_ink(meas, staves, clef1, staff, push=()):
+    """下一行谱表向上越出顶线的墨迹（#138，v1.326.0）：staff_svg.cpp 的
+    staffUpInk 镜像——只取 <staff> 等于 staff 的音，按 x 列返回 (x1, x2,
+    top)，top 为相对本谱表顶线的最高（最小）上缘。朝上符干 -1、符头上缘
+    -5、上方加线 -1（最靠上那条恒为 -10）。"""
+    total = _measure_ticks(meas)
+    usable = _MEAS_W - 110
+    pen, last_x = {}, {}
+    notes = []
+    for note in meas.findall("note"):
+        voice = _note_voice(note)
+        is_chord = note.find("chord") is not None
+        dur = _dur_text(note)
+        if is_chord:
+            nx = last_x.get(voice, 96)
+        else:
+            nx = 96 + int(pen.get(voice, 0) * usable / total)
+            pen[voice] = pen.get(voice, 0) + dur
+            last_x[voice] = nx
+        st = _staff_of(note)
+        rest = note.find("rest") is not None
+        if rest:
+            ty = note.findtext("type", "quarter") or "quarter"
+            ny = {"whole": 18, "half": 16}.get(ty, 20)
+        else:
+            pit = note.find("pitch")
+            step = pit.findtext("step", "C") if pit is not None else "C"
+            octv = _int_child(pit, "octave", 4) if pit is not None else 4
+            dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+            bottom = 18 if (clef1 == "F" or (staves > 1 and st == 2)) else 30
+            ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
+        notes.append({"note": note, "voice": voice, "chord": is_chord,
+                      "staff": st,
+                      "rest": rest, "x": nx, "y": ny,
+                      "type": note.findtext("type", "") or "",
+                      "beams": [(_attr_int(b, "number", 1),
+                                 (b.text or "").strip())
+                                for b in note.findall("beam")
+                                if (b.text or "").strip()]})
+    dirs, tips = _beam_dirs_tips(notes)
     out = []
     for ni, r in enumerate(notes):
         if r["rest"] or r["staff"] != staff:
@@ -2556,7 +2564,7 @@ def _artic_extent(marks):
     文字类 5（基线 +3 再留 2px 字底）。与 staff_svg.cpp 的 articExtent 同口径。"""
     ext = 0
     for name in marks:
-        e = _ART_EXT.get(name, 5)
+        e = _ART_EXT.get(name, 6)
         if e > ext:
             ext = e
     return ext
@@ -2650,11 +2658,62 @@ def _lyric_boxes(meas, measure_left):
     return out
 
 
+def _arc_y_at(tie, x1, y1, x2, y2, side, x0, gap, arch):
+    """staff_svg.cpp 的 arcYAt：弧在 x0 处的二次贝塞尔 y（相对 yTop）。"""
+    cy = int(min(y1, y2) + side * gap - arch) if side < 0 else \
+         int(max(y1, y2) + side * gap + arch)
+    span = x2 - x1
+    if span == 0:
+        return y1 + side * gap + side * arch / 2.0
+    t = max(0.0, min(1.0, (x0 - x1) / span))
+    u = 1.0 - t
+    return u * u * (y1 + side * gap) + 2 * u * t * cy + \
+           t * t * (y2 + side * gap)
+
+
+def _art_push_need(rigs, side, ny, nx, ext, halfW):
+    """staff_svg.cpp 的 artPushNeed：同谱表全部弧的真实几何，迭代到不动点。"""
+    push = 0
+    for _ in range(16):
+        before = push
+        for tie, x1, y1, x2, y2, rside in rigs:
+            if rside != side:
+                continue
+            ax1, ax2 = min(x1, x2), max(x1, x2)
+            if nx + halfW < ax1 or nx - halfW > ax2:
+                continue
+            agap = _TIE_GAP if tie else _SLUR_GAP
+            arch = _TIE_ARCH if tie else _SLUR_ARCH
+            xl = max(ax1, nx - halfW)
+            xr = min(ax2, nx + halfW)
+            if xl > xr:
+                continue
+            ylo = _arc_y_at(tie, x1, y1, x2, y2, rside, xl, agap, arch)
+            yhi = ylo
+            for k in range(1, 9):
+                yy = _arc_y_at(tie, x1, y1, x2, y2, rside,
+                               xl + (xr - xl) * k / 8.0, agap, arch)
+                if yy < ylo:
+                    ylo = yy
+                if yy > yhi:
+                    yhi = yy
+            ay = ny + side * (_ART_GAP + push)
+            if not (ay + ext >= ylo and ay - ext <= yhi):
+                continue
+            yext = ylo if side < 0 else yhi
+            need = math.ceil(side * (yext - ny) - _ART_GAP + ext + 3.0)
+            if need > 0 and need > push:
+                push = int(need)
+        if push == before:
+            break
+    return push
+
+
 def _art_push_by_note(xml_root):
-    """每小节每颗音的 #142 外推量镜像（#147）：与 staff_svg.cpp 的
-    artPushFor / planArtPush 同口径，按 (side=-1 上方, side=+1 下方) 各算
-    一份，供 _lyric_layout（块底/歌词下移）与 _up_ink（块顶/注记抬升）共用。
-    返回 {(sys, pi, mi): [(push_up, push_down), ...]}。"""
+    """每小节每颗音的 #142/#148 外推量镜像：与 staff_svg.cpp 的
+    artPushFor / planArtPush 同口径——按 planArcs + buildArcRigs 摊平同小节
+    同谱表所有 stop 段的真实二次贝塞尔几何，迭代到不动点；返回
+    {(sys, pi, mi): [(push_up, push_down), ...]}。"""
     key = id(xml_root)
     hit = _ART_PUSH_CACHE.get(key)
     if hit is not None and hit[0] is xml_root:
@@ -2663,85 +2722,190 @@ def _art_push_by_note(xml_root):
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
     state = _clef_state_by_part(xml_root)
-    out = {}
-    open_t = [dict() for _ in parts]
-    open_s = [dict() for _ in parts]
+    # 1) planArcs（初始谱表间距 _STAFF_GAP，与 C++ preArcs 同口径）
+    sl_by_part = [{} for _ in parts]
+    tt_by_part = [{} for _ in parts]
+    pend = [[{} for _ in range(systems * BARS_PER_SYSTEM)] for _ in parts]
+    stops = [[] for _ in range(systems)]  # [sys] -> (pi, tie, x1,y1,x2,y2,side,staff)
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            tt, sl = open_t[pi], open_s[pi]
+            g = _STAFF_GAP
+            sl, tt = sl_by_part[pi], tt_by_part[pi]
+            for kv in sl.values():
+                kv["lx"] = _LEFT + _LABEL + 96 - _SLUR_EDGE
+                kv["ly"] = (kv["staff"] - 1) * g + kv["rel"]
+            for kv in tt.values():
+                kv["lx"] = _LEFT + _LABEL + 96 - _TIE_EDGE
+                kv["ly"] = (kv["staff"] - 1) * g + kv["rel"]
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
                     continue
                 meas = measures[mi]
                 staves, clef1 = state[pi][mi]
-                pushes = []
+                mleft = _LEFT + _LABEL + col * _MEAS_W
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                pmap = pend[pi][sys * BARS_PER_SYSTEM + col]
                 for note in meas.findall("note"):
                     voice = _note_voice(note)
                     staff = _staff_of(note)
-                    marks = _xml_articulations(note)
-                    ext = _artic_extent(marks) if (marks and
-                                                  note.find("rest") is None) else 0
-                    evs = []
-                    for typ, num, place in _tie_events(note):
-                        if typ == "stop":
-                            st = tt.pop(_tie_key(note, voice, num, staff), None)
-                            if st is not None:
-                                evs.append((True, st["side"]))
-                    for typ, num, place in _tie_events(note):
-                        if typ == "start":
-                            if note.find("rest") is None:
-                                pit = note.find("pitch")
-                                step = pit.findtext("step", "C") if pit is not None else "C"
-                                try:
-                                    octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
-                                except ValueError:
-                                    octv = 4
-                                dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
-                                bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
-                                ny_rel = 40 - (dia - bottom) * (_LINE_STEP // 2)
-                            else:
-                                ny_rel = 20
-                            side = _slur_side(note, ny_rel, 0, place)
-                            evs.append((True, side))
-                            tt[_tie_key(note, voice, num, staff)] = {
-                                "side": side, "staff": staff, "rel": ny_rel,
-                            }
-                    for typ, num, place in _slur_events(note):
-                        if typ == "stop":
-                            st = sl.pop((voice, num), None)
-                            if st is not None:
-                                evs.append((False, st["side"]))
-                    for typ, num, place in _slur_events(note):
-                        if typ == "start":
-                            if note.find("rest") is None:
-                                pit = note.find("pitch")
-                                step = pit.findtext("step", "C") if pit is not None else "C"
-                                try:
-                                    octv = int(pit.findtext("octave", "4") or 4) if pit is not None else 4
-                                except ValueError:
-                                    octv = 4
-                                dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
-                                bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
-                                ny_rel = 40 - (dia - bottom) * (_LINE_STEP // 2)
-                            else:
-                                ny_rel = 20
-                            side = _slur_side(note, ny_rel, 0, place)
-                            evs.append((False, side))
-                            sl[(voice, num)] = {
-                                "side": side, "staff": staff, "rel": ny_rel,
-                            }
-                    pu = pd = 0
-                    if ext:
-                        for tie, eside in evs:
-                            need = (_TIE_GAP + _TIE_ARCH // 2 + 3 - _ART_GAP if tie
-                                    else _SLUR_GAP + _SLUR_ARCH // 2 + 3 - _ART_GAP)
-                            if eside < 0:
-                                pu = max(pu, need + ext)
-                            else:
-                                pd = max(pd, need + ext)
-                    pushes.append((pu, pd))
+                    is_chord = note.find("chord") is not None
+                    if is_chord:
+                        nx = last_x.get(voice, mleft + 96)
+                    else:
+                        nx = mleft + 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + _dur_text(note)
+                        last_x[voice] = nx
+                    sy = (staff - 1) * g
+                    pit = note.find("pitch")
+                    step = pit.findtext("step", "C") if pit is not None else "C"
+                    octv = _int_child(pit, "octave", 4) if pit is not None else 4
+                    dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                    bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                    ny = sy + 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    ties = _tie_events(note)
+                    slurs = _slur_events(note)
+                    for typ, num, place in ties:
+                        if typ != "stop":
+                            continue
+                        tk = _tie_key(note, voice, num, staff)
+                        st = tt.pop(tk, None)
+                        if st is not None:
+                            stops[sys].append((pi, True, st["lx"], st["ly"], nx, ny,
+                                               st["side"], max(st["staff"], staff)))
+                        pmap.pop(tk, None)
+                    # #148：跨小节 / 跨系统续接段也登记成 stop 事件
+                    for typ, num, place in ties:
+                        if typ != "stop":
+                            continue
+                        pit_p = pmap.pop(_tie_key(note, voice, num, staff), None)
+                        if pit_p is None:
+                            continue
+                        crossed, o = pit_p
+                        x1 = o["lx"]
+                        if crossed > 0 and x1 >= nx:
+                            x1 = _LEFT + _LABEL + col * _MEAS_W + 96 - _TIE_EDGE
+                        stops[sys].append((pi, True, x1, o["ly"], nx, ny,
+                                           o["side"], max(o["staff"], staff)))
+                    for typ, num, place in ties:
+                        if typ != "start":
+                            continue
+                        side = _slur_side(note, ny, sy, place)
+                        tt[_tie_key(note, voice, num, staff)] = {
+                            "side": side, "staff": staff, "lx": nx, "ly": ny,
+                            "rel": ny - sy}
+                    for typ, num, place in slurs:
+                        if typ != "stop":
+                            continue
+                        st = sl.pop((voice, num), None)
+                        if st is not None:
+                            stops[sys].append((pi, False, st["lx"], st["ly"], nx, ny,
+                                               st["side"], max(st["staff"], staff)))
+                    for typ, num, place in slurs:
+                        if typ != "start":
+                            continue
+                        side = _slur_side(note, ny, sy, place)
+                        sl[(voice, num)] = {
+                            "side": side, "staff": staff, "lx": nx, "ly": ny,
+                            "rel": ny - sy}
+            cols_here = min(BARS_PER_SYSTEM, max(0, len(measures) - sys * BARS_PER_SYSTEM))
+            if cols_here > 0:
+                edge_x = _LEFT + _LABEL + cols_here * _MEAS_W - _SLUR_EDGE
+                for st in sl.values():
+                    stops[sys].append((pi, False, st["lx"], st["ly"], edge_x, st["ly"],
+                                       st["side"], st["staff"]))
+                    st["lx"] = edge_x
+                    st["rel"] = st["ly"] - (st["staff"] - 1) * g
+                for k, st in tt.items():
+                    stops[sys].append((pi, True, st["lx"], st["ly"], edge_x, st["ly"],
+                                       st["side"], st["staff"]))
+                    if sys * BARS_PER_SYSTEM + cols_here < systems * BARS_PER_SYSTEM:
+                        o = dict(st)
+                        o["lx"] = edge_x
+                        slot = pend[pi][sys * BARS_PER_SYSTEM + cols_here]
+                        prev = slot.get(k, (0, None))[0]
+                        slot[k] = (prev + 1, o)
+                    st["lx"] = edge_x
+                    st["rel"] = st["ly"] - (st["staff"] - 1) * g
+    # 2) buildArcRigs -> rigs[sys][pi][col][staff]
+    rigs = [[[{} for _ in range(BARS_PER_SYSTEM)] for _ in parts]
+            for _ in range(systems)]
+    for sys in range(systems):
+        for pi, tie, x1, y1, x2, y2, side, staff in stops[sys]:
+            if staff < 1:
+                continue
+            xa, xb = min(x1, x2), max(x1, x2)
+            for col in range(BARS_PER_SYSTEM):
+                left = _LEFT + _LABEL + col * _MEAS_W
+                right = left + _MEAS_W
+                if xb < left - 2 or xa > right + 2:
+                    continue
+                rigs[sys][pi][col].setdefault(staff, []).append(
+                    (tie, x1 - left, y1, x2 - left, y2, side))
+    # 3) 逐小节逐音算 (push_up, push_down)
+    out = {}
+    for sys in range(systems):
+        for pi, part in enumerate(parts):
+            measures = part.findall("measure")
+            g = _STAFF_GAP
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
+                meas = measures[mi]
+                staves, clef1 = state[pi][mi]
+                total = _measure_ticks(meas)
+                usable = _MEAS_W - 110
+                pen, last_x = {}, {}
+                notes = []
+                for note in meas.findall("note"):
+                    voice = _note_voice(note)
+                    is_chord = note.find("chord") is not None
+                    dur = _dur_text(note)
+                    if is_chord:
+                        nx = last_x.get(voice, 96)
+                    else:
+                        nx = 96 + int(pen.get(voice, 0) * usable / total)
+                        pen[voice] = pen.get(voice, 0) + dur
+                        last_x[voice] = nx
+                    staff = _staff_of(note)
+                    sy = (staff - 1) * g
+                    rest = note.find("rest") is not None
+                    if rest:
+                        ty = note.findtext("type", "quarter") or "quarter"
+                        ny_rel = {"whole": 18, "half": 16}.get(ty, 20)
+                    else:
+                        pit = note.find("pitch")
+                        step = pit.findtext("step", "C") if pit is not None else "C"
+                        octv = _int_child(pit, "octave", 4) if pit is not None else 4
+                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                        ny_rel = 40 - (dia - bottom) * (_LINE_STEP // 2)
+                    notes.append({"note": note, "voice": voice, "chord": is_chord,
+                                  "staff": staff, "rest": rest, "x": nx,
+                                  "y": sy + ny_rel, "y_rel": ny_rel, "sy": sy,
+                                  "type": note.findtext("type", "") or "",
+                                  "beams": [(_attr_int(b, "number", 1),
+                                             (b.text or "").strip())
+                                            for b in note.findall("beam")
+                                            if (b.text or "").strip()]})
+                # 与 _up_ink 同一套 planBeams 口径求符干方向
+                dirs, _ = _beam_dirs_tips(notes)
+                pushes = []
+                for ni, r in enumerate(notes):
+                    marks = _xml_articulations(r["note"])
+                    ext = _artic_extent(marks) if (marks and not r["rest"]) else 0
+                    if not ext:
+                        pushes.append((0, 0))
+                        continue
+                    dn = (dirs[ni] > 0) if ni in dirs else (r["y"] <= r["sy"] + 20)
+                    side = -1 if dn else 1
+                    rr = rigs[sys][pi][col].get(max(1, r["staff"]), ())
+                    push = _art_push_need(rr, side, r["y"], r["x"], ext, ext)
+                    pushes.append((push, 0) if side < 0 else (0, push))
                 out[(sys, pi, mi)] = pushes
     _ART_PUSH_CACHE[key] = (xml_root, out)
     return out
@@ -5235,32 +5399,40 @@ def self_test():
                  '<clef number="2"><sign>F</sign><line>4</line></clef>') if staves > 1 else \
                 '<clef number="1"><sign>G</sign><line>2</line></clef>'
         st = "<staff>2</staff>" if staves > 1 else ""
+        # #148：外推按真实弧段几何算，故必须有 stop 段；这里用同小节两颗
+        # 同音延音线，第二颗带 trill-mark 并做 stop，弧端恰压到记号盒。
+        t1 = '<tie type="start"/>' if tie else ''
+        n1 = '<tied type="start"/>' if tie else ''
+        t2 = '<tie type="stop"/>' if tie else ''
+        n2 = '<tied type="stop"/>' if tie else ''
         return ET.fromstring(
             '<score-partwise><part id="P1"><measure number="1">'
             '<attributes><divisions>480</divisions><time><beats>4</beats>'
             '<beat-type>4</beat-type></time>%s</attributes>'
             '<note><pitch><step>%s</step><octave>%d</octave></pitch>'
             '<duration>480</duration><voice>1</voice>%s<type>quarter</type>%s'
+            '<notations>%s</notations></note>'
+            '<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+            '<duration>480</duration><voice>1</voice>%s<type>quarter</type>%s'
             '<notations>%s<ornaments><trill-mark/></ornaments></notations>'
             '</note></measure></part></score-partwise>'
-            % (clefs, step, octave, st,
-               '<tie type="start"/>' if tie else '',
-               '<tied type="start"/>' if tie else ''))
+            % (clefs, step, octave, t1, st, n1,
+               step, octave, t2, st, n2))
     art147_lo = art147_xml(True)
     art147_lo0 = art147_xml(False)
-    check(_art_push_by_note(art147_lo)[(0, 0, 0)][0] == (0, 13) and
-          _art_push_by_note(art147_lo0)[(0, 0, 0)][0] == (0, 0),
-          "下方延音线把 trill-mark 外推 13px（延音线 8 + ext 5），无弧线为 0")
+    check(_art_push_by_note(art147_lo)[(0, 0, 0)][1] == (0, 10) and
+          _art_push_by_note(art147_lo0)[(0, 0, 0)][1] == (0, 0),
+          "下方延音线把 trill-mark 外推 10px（弧面 17 - ART_GAP 16 + ext 6 + 3 取整），无弧线为 0")
     check(_lyric_layout(art147_lo)[2][0][0] ==
-          _lyric_layout(art147_lo0)[2][0][0] + 13,
-          "块高预算并入 #142 外推量（旧版少 13px 让 trill-mark 越出块底）")
+          _lyric_layout(art147_lo0)[2][0][0] + 10,
+          "块高预算并入 #142/#148 外推量（旧版少 10px 让 trill-mark 越出块底）")
     art147_hi = art147_xml(True, "C", 6, 1)
     art147_hi0 = art147_xml(False, "C", 6, 1)
-    check(_art_push_by_note(art147_hi)[(0, 0, 0)][0] == (13, 0) and
+    check(_art_push_by_note(art147_hi)[(0, 0, 0)][1] == (10, 0) and
           _up_ink(art147_hi.find("part").find("measure"), 1, "G", 1,
-                  _art_push_by_note(art147_hi)[(0, 0, 0)])[0][2] ==
+                  _art_push_by_note(art147_hi)[(0, 0, 0)])[1][2] ==
           _up_ink(art147_hi0.find("part").find("measure"), 1, "G", 1,
-                  _art_push_by_note(art147_hi0)[(0, 0, 0)])[0][2] - 13,
+                  _art_push_by_note(art147_hi0)[(0, 0, 0)])[1][2] - 10,
           "上方延音线的 trill-mark 同步计入向上墨迹（块顶与注记抬升共用同尺）")
     # ---- v1.315.0: 谱名截断 / 小节号 / 小节线（框架族） ----
     check(_fit_part_name("Vocal") == "Vocal",

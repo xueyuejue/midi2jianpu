@@ -7947,15 +7947,15 @@ check(!t142.includes('3(7 )'),
       g1);
     const svgTpDef = exportSvg(midTp, null);
     const g2 = scan(svgTpDef);
-    check(svgTpDef.includes('points="243,142 249,142 246,134"') &&
+    check(svgTpDef.includes('points="243,136 249,136 246,128"') &&
       g2.arts > 0 && g2.arcs > 0 && g2.arcArts === 0,
-      `WASM 同侧延音线把记号外推 12px（y=134..142），弧线零相交（${g2.arts} 记号/${g2.arcs} 弧，hits=${g2.arcArts}）`,
+      `WASM 同侧延音线按 #148 精确弧面外推 6px（y=128..136），弧线零相交（${g2.arts} 记号/${g2.arcs} 弧，hits=${g2.arcArts}）`,
       g2);
     const svgOeLrc = exportSvg(midOe, lrcPath);
     const g3 = scan(svgOeLrc);
-    check(svgOeLrc.includes('points="663,72 669,72 666,80"') &&
+    check(svgOeLrc.includes('points="663,78 669,78 666,86"') &&
       g3.arts > 0 && g3.arcs > 0 && g3.arcArts === 0 && g3.lyArts === 0,
-      `WASM 同侧连音线把记号外推 19px（y=72..80），弧顶零相交（${g3.arts} 记号/${g3.arcs} 弧，hits=${g3.arcArts}）`,
+      `WASM 同侧连音线按 #148 精确弧面外推 13px（y=78..86），弧顶零相交（${g3.arts} 记号/${g3.arcs} 弧，hits=${g3.arcArts}）`,
       g3);
   }
 }
@@ -8196,11 +8196,35 @@ check(!t142.includes('3(7 )'),
   g147.setLyrics('');
   g147.setUseMidiLyrics(1);
   const svg147 = g147.call('midi2jianpu_staff_svg', -1, 1) || '';
-  check(svg147.includes('data-mark="trill-mark" x="666" y="385"') &&
-        svg147.includes('viewBox="0 0 1030 661"'),
-        'WASM 外推的 trill-mark 并入块高：y=385 / 画布高 661（旧版 382 / 650）');
-  check(!svg147.includes('data-mark="trill-mark" x="666" y="382"'),
-        'WASM 旧版越出块底的 trill-mark 坐标不再出现');
+  check(svg147.includes('data-mark="trill-mark" x="666" y="382"') &&
+        svg147.includes('viewBox="0 0 1030 659"'),
+        'WASM 外推的 trill-mark 并入块高：#148 精确弧几何 y=382 / 画布高 659');
+  check(!svg147.includes('data-mark="trill-mark" x="666" y="385"'),
+        'WASM #147 保守外推的 trill-mark 坐标不再出现');
+}
+
+// ---- v1.336.0：相邻弧线与演奏法/注记避让（#148）----
+{
+  // 随机小曲 seed 18030 / 18041：#148 改按同小节同谱表全部弧的真实贝塞尔
+  // 几何迭代外推，注记-弧判据改闭区间；旧版 8 处红项全部归零。
+  const cases148 = [
+    ['18030', 'TVRoZAAAAAYAAQACAeBNVHJrAAAAVgD/AwlDb25kdWN0b3IA/1EDBhqAAP9YBAkDGAgA/1kCAAGQcP9YBAICGAgA/1EDBooblkD/WAQCAhgIAP9RAwehII8A/1gEBgMYCAD/UQMGihsA/y8ATVRyawAAAUMA/wMETGVhZADAKACQKzkAkEZXh0CARkAAkEVsgSCARUAAkERHgSCAREAAkERkgSCAREAAkEJkgSCAQkAAkERRgSCAREAAkEJbgSCAQkAOkEBVgWKAK0AAgEBAB5A8VIVQgDxAAZBAUniAQEACkD5RboA+QECQOEp4gDhACZA5QGuQLTaBcIAtQIJ1gDlABZA3XCqAN0AAkDNfh0CAM0ABkDdQgW+QL1aBcIAvQAGAN0AAkDVGg32ANUAekChZAZAzU4FwgDNAApAzRYNggDNABZA3SIFogDdADJA4SYIgkCtOhRSAKEA8gCtAgmiAOEALkDhth0CAOEAJkDhcgXCAOEACkDxigVqQIUd4gDxADZBAUYNggEBAAJBBY2uAIUA1gEFAAJBBQ4EggEFAAJBCaIEggEJAB5BDY4JUgENAAP8vAA==',
+      'data-mark="accent" fill="none" points="872,255 882,259 872,263"',
+      'viewBox="0 0 1030 676"'],
+    ['18041', 'TVRoZAAAAAYAAQADAeBNVHJrAAAAPwD/AwlDb25kdWN0b3IA/1EDBRYVAP9YBAMBGAgA/1kCAADDQP9YBAUDGAiSYP9YBAkDGAgA/1EDC3GwAP8vAE1UcmsAAAF/AP8DBExlYWQAwAAAkD9BgSCAP0AAkEFSgSCAQUAAkD9DgSCAP0AJkD1kh0CAPUAKkEFag2CAQUAHkEFogXCAQUANkEBfeIBAQAeQPD94gDxAAJA4WHiAOEANkDlqgXCAOUALkDtsMoA7QASQO06DYIA7QAaQO0x4gDtAAJA6UYEggDpAAJA4bIEggDhAAJA4SYEggDhAA5A4VHiAOEAHkDQ/eIA0QA6QMlyHQIAyQAqQMT14gDFABJAwSYMwgDBADJAySYsggDJADZAzYodAgDNAB5A0YniANEAKkDBdeIAwQAmQMVOBPYAxQAOQME2BcIAwQACQMG2BIIAwQACQMGeBIIAwQACQMFOBIIAwQA2QMWCDUIAxQAKQNGqBcIA0QACQNEKBIIA0QACQNmeBIIA2QACQOD6BIIA4QAuQPFCBcIA8QAeQPF2BXIA8QB6QPWCHQIA9QACQPGmBIIA8QACQPGyBIIA8QACQPWqBIIA9QAeQPlmFSYA+QAD/LwBNVHJrAAAAYAD/AwVQaWFubwDBAACROU8AkTxXAJFAN4VQgUBAhVCBOUAAgTxAuCCROVMAkT08AJFAUYIsgTlAAIE9QIIsgUBAjgiROUEAkTw3AJFAQIQcgTxAAIFAQIQcgTlAAP8vAA==',
+      'data-mark="accent" fill="none" points="478,60 488,64 478,68"',
+      'viewBox="0 0 1030 796"'],
+  ];
+  for (const [sd, b64, artWant, boxWant] of cases148) {
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const g = makeCaller(mod);
+    g.setMidi(bytes);
+    g.setLyrics('');
+    g.setUseMidiLyrics(1);
+    const svg = g.call('midi2jianpu_staff_svg', -1, 1) || '';
+    check(svg.includes(artWant) && svg.includes(boxWant),
+      'WASM seed ' + sd + ' 弧线与演奏法/注记零交叠（#148）');
+  }
 }
 
 if (failures.length) {

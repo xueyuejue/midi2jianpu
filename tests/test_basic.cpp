@@ -17965,9 +17965,9 @@ int main() {
                 note("E", 4, "quarter", 480, "", "stop", "") +
                 note("E", 4, "quarter", 480, "", "", "") +
                 note("E", 4, "quarter", 480, "", "", "") + tail);
-            check(tieArt.find("points=\"243,132 249,132 246,124\"") != std::string::npos &&
+            check(tieArt.find("points=\"243,129 249,129 246,121\"") != std::string::npos &&
                   tieArt.find("class=\"tie\" d=\"M246 114 Q258 128 271 114\"") != std::string::npos,
-                  "同侧延音线把演奏法记号推到弧线外侧（记号 y=124..132，弧顶 121）");
+                  "同侧延音线按 #148 真实弧面把记号推到外侧（y=121..129，旧版保守 124..132）");
             const std::string dir = "<direction placement=\"above\"><direction-type>"
                                     "<words>ff</words></direction-type></direction>";
             const std::string hiArt = renderStaffSvg(
@@ -18292,7 +18292,7 @@ int main() {
         // v1.335.0: #142 演奏法外推量并入块高预算（#147）。低音谱表 C2 的
         // trill-mark 同侧有延音线时外推 13px，旧版预算仍按未外推的 ART_GAP+ext，
         // 记号被推出块底（seed 18010：384 > 380）；五小节两系统下第二系统 y1
-        // 由 269 抬到 282，画布高度 498 → 524。
+        // #148 精确弧面下由 270 抬到 279，画布高度 500 → 518。
         {
             const std::string head =
                 "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
@@ -18319,12 +18319,57 @@ int main() {
             }
             const std::string sa = renderStaffSvg(a + "</part></score-partwise>");
             const std::string sb = renderStaffSvg(b + "</part></score-partwise>");
-            check(sa.find("y1=\"282\"") != std::string::npos &&
-                  sa.find("viewBox=\"0 0 1030 524\"") != std::string::npos,
-                  "下方延音线外推的 trill-mark 并入块高：第二系统 y1=282 / 画布高 524");
-            check(sb.find("y1=\"269\"") != std::string::npos &&
-                  sb.find("viewBox=\"0 0 1030 498\"") != std::string::npos,
-                  "无同侧弧线时块高不变：第二系统 y1=269 / 画布高 498");
+            check(sa.find("y1=\"279\"") != std::string::npos &&
+                  sa.find("viewBox=\"0 0 1030 518\"") != std::string::npos,
+                  "下方延音线外推的 trill-mark 并入块高（#148 精确弧面）：第二系统 y1=279 / 高 518");
+            check(sb.find("y1=\"270\"") != std::string::npos &&
+                  sb.find("viewBox=\"0 0 1030 500\"") != std::string::npos,
+                  "无同侧弧线时块高不变：第二系统 y1=270 / 画布高 500");
+        }
+        // v1.336.0: #148 相邻弧线压住演奏法 / 注记。旧版只看本音自己的
+        // ArcEvent 并按 ARCH/2 固定外推，且注记与弧的判据把端点相接当分离
+        // （随机 200 份 8 处红项）。现在按同小节同谱表全部弧的真实二次贝塞尔
+        // 几何迭代到不动点，注记按闭区间判相交。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>P</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            const std::string noteA =
+                "<note><pitch><step>C</step><octave>5</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                "<tie type=\"start\"/><notations><tied type=\"start\"/></notations></note>";
+            const std::string noteB =
+                "<note><pitch><step>C</step><octave>5</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                "<tie type=\"stop\"/><notations><tied type=\"stop\"/>"
+                "<articulations><accent/></articulations></notations></note>";
+            const std::string noteB0 =
+                "<note><pitch><step>C</step><octave>5</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                "<notations><articulations><accent/></articulations></notations></note>";
+            const std::string sa = renderStaffSvg(head + noteA + noteB + tail);
+            const std::string sb = renderStaffSvg(head + noteA + noteB0 + tail);
+            check(sa.find("points=\"291,47 301,51 291,55\"") != std::string::npos &&
+                  sb.find("points=\"291,55 301,59 291,63\"") != std::string::npos,
+                  "同侧延音线按真实弧面外推重音（旧版固定 ARCH/2 多推 4px）");
+            const std::string noteT =
+                "<note><pitch><step>C</step><octave>5</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                "<tie type=\"stop\"/><notations><tied type=\"stop\"/>"
+                "<ornaments><trill-mark/></ornaments></notations></note>";
+            const std::string noteT0 =
+                "<note><pitch><step>C</step><octave>5</octave></pitch>"
+                "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                "<notations><ornaments><trill-mark/></ornaments></notations></note>";
+            const std::string st = renderStaffSvg(head + noteA + noteT + tail);
+            const std::string st0 = renderStaffSvg(head + noteA + noteT0 + tail);
+            check(st.find("data-mark=\"trill-mark\" x=\"296\" y=\"52\"") != std::string::npos &&
+                  st0.find("data-mark=\"trill-mark\" x=\"296\" y=\"48\"") != std::string::npos,
+                  "文字类记号按 ay-6..ay+5 真实盒外推 4px（旧版 ext=5 漏 1px 边界）");
         }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");

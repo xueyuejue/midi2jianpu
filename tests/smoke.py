@@ -9514,18 +9514,18 @@ def main():
     check(rc213b == 0, "track_pedal 默认路径导出 SVG 成功（#142）")
     if rc213b == 0:
         _tdef213 = open(_out213b, encoding="utf-8").read()
-        check('points="243,142 249,142 246,134"' in _tdef213 and
+        check('points="243,136 249,136 246,128"' in _tdef213 and
               not artic_arc_errors(ET.fromstring(_tdef213)),
-              "同侧延音线把记号外推 12px（y=134..142），弧线零相交")
+              "同侧延音线按 #148 精确弧面外推 6px（y=128..136），弧线零相交")
     _out213c = os.path.join(tmp, "octave_extremes_142.svg")
     rc213c, _, _ = run(exe, os.path.join(FIXTURES, "octave_extremes.mid"),
                        "--svg", _out213c, "--lyrics", _lrc213)
     check(rc213c == 0, "octave_extremes 外部 LRC 导出 SVG 成功（#142）")
     if rc213c == 0:
         _toe213 = open(_out213c, encoding="utf-8").read()
-        check('points="663,72 669,72 666,80"' in _toe213 and
+        check('points="663,78 669,78 666,86"' in _toe213 and
               not artic_arc_errors(ET.fromstring(_toe213)),
-              "同侧连音线把记号外推 19px（y=72..80），弧顶零相交")
+              "同侧连音线按 #148 精确弧面外推 13px（y=78..86），弧顶零相交")
     _shell213 = ET.fromstring(
         '<svg xmlns="http://www.w3.org/2000/svg"><g>'
         '<polygon class="artic" data-mark="staccatissimo"'
@@ -9741,9 +9741,36 @@ def main():
         check(artic_arc_errors(_sr147) == [],
               "外推后的 trill-mark 不与同侧延音线相交")
         _svg147 = open(_svg147p, encoding="utf-8").read()
-        check('data-mark="trill-mark" x="666" y="385"' in _svg147 and
-              'viewBox="0 0 1030 661"' in _svg147,
-              "块高预算外推量精确抬升系统位置（旧版 y=382 / 画布高 650）")
+        check('data-mark="trill-mark" x="666" y="382"' in _svg147 and
+              'viewBox="0 0 1030 659"' in _svg147,
+              "块高预算并入 #148 精确弧外推（#147 旧版保守外推 y=385 / 高 661）")
+
+    group("[219] v1.336.0 相邻弧线与演奏法/注记避让（#148）")
+    # 旧版按自身 ArcEvent 与 ARCH/2 固定外推，且注记-弧判据把端点相接当不相交：
+    # 随机 200 份中 8 处红项（6 处 accent 压 tie + 2 处注记压 tie）。
+    # #148 改为同小节同谱表全部弧的真实贝塞尔几何 + 不动点外推、闭区间注记判定。
+    from check_staff_svg import system_top_errors
+    for _sd, _b64 in (("18030", "TVRoZAAAAAYAAQACAeBNVHJrAAAAVgD/AwlDb25kdWN0b3IA/1EDBhqAAP9YBAkDGAgA/1kCAAGQcP9YBAICGAgA/1EDBooblkD/WAQCAhgIAP9RAwehII8A/1gEBgMYCAD/UQMGihsA/y8ATVRyawAAAUMA/wMETGVhZADAKACQKzkAkEZXh0CARkAAkEVsgSCARUAAkERHgSCAREAAkERkgSCAREAAkEJkgSCAQkAAkERRgSCAREAAkEJbgSCAQkAOkEBVgWKAK0AAgEBAB5A8VIVQgDxAAZBAUniAQEACkD5RboA+QECQOEp4gDhACZA5QGuQLTaBcIAtQIJ1gDlABZA3XCqAN0AAkDNfh0CAM0ABkDdQgW+QL1aBcIAvQAGAN0AAkDVGg32ANUAekChZAZAzU4FwgDNAApAzRYNggDNABZA3SIFogDdADJA4SYIgkCtOhRSAKEA8gCtAgmiAOEALkDhth0CAOEAJkDhcgXCAOEACkDxigVqQIUd4gDxADZBAUYNggEBAAJBBY2uAIUA1gEFAAJBBQ4EggEFAAJBCaIEggEJAB5BDY4JUgENAAP8vAA=="), ("18041", "TVRoZAAAAAYAAQADAeBNVHJrAAAAPwD/AwlDb25kdWN0b3IA/1EDBRYVAP9YBAMBGAgA/1kCAADDQP9YBAUDGAiSYP9YBAkDGAgA/1EDC3GwAP8vAE1UcmsAAAF/AP8DBExlYWQAwAAAkD9BgSCAP0AAkEFSgSCAQUAAkD9DgSCAP0AJkD1kh0CAPUAKkEFag2CAQUAHkEFogXCAQUANkEBfeIBAQAeQPD94gDxAAJA4WHiAOEANkDlqgXCAOUALkDtsMoA7QASQO06DYIA7QAaQO0x4gDtAAJA6UYEggDpAAJA4bIEggDhAAJA4SYEggDhAA5A4VHiAOEAHkDQ/eIA0QA6QMlyHQIAyQAqQMT14gDFABJAwSYMwgDBADJAySYsggDJADZAzYodAgDNAB5A0YniANEAKkDBdeIAwQAmQMVOBPYAxQAOQME2BcIAwQACQMG2BIIAwQACQMGeBIIAwQACQMFOBIIAwQA2QMWCDUIAxQAKQNGqBcIA0QACQNEKBIIA0QACQNmeBIIA2QACQOD6BIIA4QAuQPFCBcIA8QAeQPF2BXIA8QB6QPWCHQIA9QACQPGmBIIA8QACQPGyBIIA8QACQPWqBIIA9QAeQPlmFSYA+QAD/LwBNVHJrAAAAYAD/AwVQaWFubwDBAACROU8AkTxXAJFAN4VQgUBAhVCBOUAAgTxAuCCROVMAkT08AJFAUYIsgTlAAIE9QIIsgUBAjgiROUEAkTw3AJFAQIQcgTxAAIFAQIQcgTlAAP8vAA==")):
+        _m148 = os.path.join(tmp, "arc148_%s.mid" % _sd)
+        _x148 = os.path.join(tmp, "arc148_%s.xml" % _sd)
+        _s148 = os.path.join(tmp, "arc148_%s.svg" % _sd)
+        open(_m148, "wb").write(base64.b64decode(_b64))
+        _rc148, _, _ = run(exe, _m148, "--musicxml", _x148, "--svg", _s148)
+        check(_rc148 == 0, "seed %s 导出 XML/SVG 成功（#148）" % _sd)
+        if _rc148 == 0:
+            _xr148 = ET.parse(_x148).getroot()
+            _sr148 = ET.parse(_s148).getroot()
+            check(artic_arc_errors(_sr148) == [],
+                  "seed %s 演奏法与延音线/连音线零交叠（#148）" % _sd)
+            check(system_top_errors(_xr148, _sr148) == [],
+                  "seed %s 和弦/方向注记与上方弧线零交叠（#148）" % _sd)
+            _svg148 = open(_s148, encoding="utf-8").read()
+            if _sd == "18030":
+                check('data-mark="accent" fill="none" points="872,255 882,259 872,263"' in _svg148,
+                      "seed 18030 重音被跨小节延音线推到弧外（旧版 872,261 压弧）")
+            else:
+                check('viewBox="0 0 1030 796"' in _svg148,
+                      "seed 18041 端点相接的注记整组抬升（旧版画布高 775）")
 
     if failures:
         print(f"失败 {len(failures)} 项")

@@ -600,7 +600,9 @@ const int ART_GAP = 16;
 int articExtent(const std::vector<std::string>& marks) {
     int ext = 0;
     for (const auto& name : marks) {
-        int e = 5;
+        // 文字类记号以 ay+3 为基线，判据盒上缘 ay-6、下缘 ay+5，故按 6
+        // 计（旧 5 会漏掉 1px 边界碰撞，seed 18042）。
+        int e = 6;
         if (name == "staccato") e = 2;
         else if (name == "tenuto") e = 1;
         else if (name == "staccatissimo" || name == "accent" ||
@@ -1436,26 +1438,154 @@ struct ArcPlan {
 // （staffLowestInk）与块顶预算（staffUpInk）共用这一把尺子。旧版只在绘制里
 // 算外推，块高预算仍按未外推的 ART_GAP+ext，低音谱表下方带弧线的 trill-mark
 // 会被推出块底（seed 18010：墨迹 384 > 块底 380）。
-int artPushFor(const SvgNote& n, const std::vector<ArcEvent>& evs,
-               bool down, int ext) {
-    if (n.rest || n.articulations.empty()) return 0;
+// #148：外推量按「弧线斜率」算，而不是一律按弧顶半高 ARCH/2——水平弧顶恰在
+// 中段，ARCH/2 够；斜弧（起止符头不同高）的弧顶偏到高的一侧、且整条呈斜线，
+// 记号落在弧下的沿段上弧面已经离两端余量很远了，还按 ARCH/2 会少推（seed
+// 18095：accent 底 820、tie 在 x=243 处 y=819.25）。x 优先取弧的 stop 端
+// （就是这颗音自己的弧端），否则才用 open 端的已知端点（起点 x、两端 y 都在）。
+// 弧线「可预知」几何（#148）：同一小节里同一谱表上的所有弧（本音事件、
+// 相邻音之间、跨小节续接段、行尾 tail）都可能从本音记号上方/下方扫过。
+// 记号的外推量必须按「本音记号的整个 x 范围」与这些弧逐条算，而不能只看
+// 本音自己的 ArcEvent（旧版 tSide != side 只看自身事件，且按 ARCH/2 固定
+// 外推，斜弧会少推）。y 一律相对 yTop（同一谱表内的相对量）；x 为小节内
+// 相对量。
+struct ArcRig {
+    bool tie = false;
+    int x1 = 0, y1 = 0, x2 = 0, y2 = 0, side = -1;
+};
+
+// 弧在 x0 处的 y（二次贝塞尔，与 drawTieSeg / drawSlurSeg 同一参数化）。
+static double arcYAt(const ArcRig& a, double x0, int gap, int arch) {
+    const int cy = (a.side < 0) ? (std::min(a.y1, a.y2) + a.side * gap - arch)
+                                : (std::max(a.y1, a.y2) + a.side * gap + arch);
+    const double span = (double)(a.x2 - a.x1);
+    if (span == 0.0) return a.y1 + a.side * gap + a.side * arch / 2.0;
+    double t = (x0 - a.x1) / span;
+    t = std::max(0.0, std::min(1.0, t));
+    const double u = 1.0 - t;
+    return u * u * (a.y1 + a.side * gap) + 2 * u * t * cy +
+           t * t * (a.y2 + a.side * gap);
+}
+
+// #148：把弧线计划摊平成「每小节每谱表所有 stop 段」的几何表（x 相对小节
+// 左缘、y 相对 yTop），供 artPushFor 按同谱表全部弧算外推——相邻音的弧、
+// 跨小节续接段、行尾 tail 都在里面。→ [sys][pi][col][staff]。
+std::vector<std::vector<std::vector<std::map<int, std::vector<ArcRig>>>>>
+buildArcRigs(const ArcPlan& plan, const std::vector<SvgPart>& parts,
+             int systems) {
+    std::vector<std::vector<std::vector<std::map<int, std::vector<ArcRig>>>>>
+        out(systems);
+    for (int sys = 0; sys < systems; ++sys) {
+        out[sys].resize(parts.size());
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            const SvgPart& p = parts[pi];
+            out[sys][pi].resize(BARS_PER_SYSTEM);
+            // 一条弧的 x 区间可能跨两三个小节（跨小节续接、行尾 tail）：
+            // 按与每个小节 [measureLeft, measureLeft+MEAS_W] 的重叠部分各登记
+            // 一份，坐标分别换算成该小节自己的相对量。否则终点小节里的记号
+            // 查不到这段弧（#148，seed 18030 的 tie M671→876 起点在 col2、
+            // 终点在 col3，accent 在 col3）。
+            auto pushEv = [&](const ArcEvent& ev) {
+                if (ev.staff < 1) return;
+                const int xa = std::min(ev.x1, ev.x2);
+                const int xb = std::max(ev.x1, ev.x2);
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                    const int left = LEFT + LABEL + col * MEAS_W;
+                    const int right = left + MEAS_W;
+                    if (xb < left - 2 || xa > right + 2) continue;
+                    ArcRig r;
+                    r.tie = ev.tie; r.side = ev.side;
+                    r.x1 = ev.x1 - left;
+                    r.x2 = ev.x2 - left;
+                    r.y1 = ev.y1; r.y2 = ev.y2;
+                    out[sys][pi][col][ev.staff].push_back(r);
+                }
+            };
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                for (size_t ni = 0; ni < plan.notes[sys][pi][col].size(); ++ni)
+                    for (const auto& ev : plan.notes[sys][pi][col][ni])
+                        if (ev.stop) pushEv(ev);
+            }
+            for (const auto& ev : plan.tail[sys][pi]) pushEv(ev);
+        }
+    }
+    return out;
+}
+
+// 一颗音（符心 nx、音 y=ny，均 absX / yTop 相对量）带 ext 外伸的记号，
+// 要让开同侧所有弧所需的外推量（#148）。记号中心 y = ny + side*(ART_GAP+push)，
+// 外沿 = 中心 + side*ext；弧在记号 x 范围 [nx-halfW, nx+halfW] 内最靠外的
+// 一点（记弧顶点 archAt = |y|）必须留在记号外沿之外（留 3px 余量）。
+// 无弧落下时返回 0，逐字节不变。
+int artPushNeed(const std::vector<ArcRig>& rigs, bool down, int ny, int nx,
+                int ext, int halfW, int gapAmt = ART_GAP) {
     const int side = down ? -1 : 1;
     int push = 0;
-    for (const auto& ev : evs) {
-        const int tSide = ev.stop ? ev.side : ev.open.side;
-        if (tSide != side) continue;
-        const int need = ev.tie
-            ? TIE_GAP + TIE_ARCH / 2 + 3 - ART_GAP
-            : SLUR_GAP + SLUR_ARCH / 2 + 3 - ART_GAP;
-        if (need + ext > push) push = need + ext;
+    // 迭代到不动点：某条弧在当前 push 下不与记号相交，但记号被另一条弧推高
+    // 之后可能反过来撞上它（track_pedal 第 2 颗 staccatissimo：先被本音的
+    // tie 推 +6，才撞上跨小节的另一条 tie）。push 单调不减，有限轮收敛。
+    for (int pass = 0; pass < 16; ++pass) {
+      const int before = push;
+      for (const auto& a : rigs) {
+        if (a.side != side) continue;
+        const int ax1 = std::min(a.x1, a.x2), ax2 = std::max(a.x1, a.x2);
+        // 横向必须真有重叠（容差 1px）：记号盒与弧的 x 区间只容「差 1px 以内」
+        // 时才可能相交，旧写 `nx+halfW < ax1-1 || nx-halfW > ax2+1` 差一位
+        // 少判（边缘恰相接的弧不再漏判，section_struct 外部 LRC 多抬 5px）。
+        if (nx + halfW < ax1 || nx - halfW > ax2) continue;
+        const int agap = a.tie ? TIE_GAP : SLUR_GAP;
+        const int arch = a.tie ? TIE_ARCH : SLUR_ARCH;
+        // 弧在记号 x 范围 [nx-halfW, nx+halfW] 内的 y 区间 [yLo, yHi]（9 点采样，
+        // 与判据 80 点采样同一把尺子）。
+        const double xl = std::max((double)ax1, (double)(nx - halfW));
+        const double xr = std::min((double)ax2, (double)(nx + halfW));
+        if (xl > xr) continue;
+        double yLo = arcYAt(a, xl, agap, arch), yHi = yLo;
+        for (int k = 1; k <= 8; ++k) {
+            const double yy = arcYAt(a, xl + (xr - xl) * k / 8.0, agap, arch);
+            if (yy < yLo) yLo = yy;
+            if (yy > yHi) yHi = yy;
+        }
+        // 记号盒 = [ay - ext, ay + ext]，ay = ny + side*(gapAmt + push)。
+        // 只有盒与弧的 [yLo,yHi] 真的相交才推；记号合法地待在符头与弧之间
+        // （如 track_pedal 的 staccatissimo 在 116、弧在 129）时不动。
+        const double ay = ny + side * (gapAmt + push);
+        const bool hit = ay + ext >= yLo && ay - ext <= yHi;
+        if (!hit) continue;
+        // 推到弧外侧：盒靠符心的内沿越过弧的最外点（留 3px 余量）。
+        const double yExt = (side < 0) ? yLo : yHi;
+        const double need = std::ceil(side * (yExt - ny) - gapAmt + ext + 3.0);
+        if (need > 0 && (int)need > push) push = (int)need;
+      }
+      if (push == before) break;
     }
     return push;
 }
 
-// 一小节每颗音的 #142 外推量（#147）：与 staffLowestInk / staffUpInk 用同一
-// 套 nxv 与 planBeams(m, nxv, 0, 0) 口径算出符干方向，供块高预算与绘制共用。
-std::vector<int> planArtPush(const SvgMeasure& m,
-                             const std::vector<std::vector<ArcEvent>>& evs) {
+// 演奏法记号因同侧弧线外推的量（#142，#147 提成共用函数）：绘制、块底预算
+// （staffLowestInk）与块顶预算（staffUpInk）共用这一把尺子。旧版只在绘制里
+// 算外推，块高预算仍按未外推的 ART_GAP+ext，低音谱表下方带弧线的 trill-mark
+// 会被推出块底（seed 18010：墨迹 384 > 块底 380）。
+// #148：外推量按同谱表所有弧的真实几何（斜率 + x 范围 + 弧高）算，而不是
+// 一律按弧顶半高 ARCH/2——水平弧顶恰在中段，ARCH/2 够；斜弧（起止符头不
+// 同高）的弧顶偏到高的一侧、整条呈斜线，记号落在沿段上弧面已离两端余量
+// 很远，还按 ARCH/2 会少推（seed 18095：accent 底 820、tie 在 x=243 处
+// y=819.25）。x 优先取弧的 stop 端（就是这颗音自己的弧端），否则才用 open
+// 端的已知端点。gapAmt 给块顶预算用（按系统已撑开的谱表间距算，不能按
+// 缺省 0 的谱表偏移外推，否则 xml_structure 外部 LRC 的注记会被多抬 32px）。
+int artPushFor(const SvgNote& n, bool down, int ext, int nx, int ny,
+               const std::vector<ArcRig>& rigs, int gapAmt = ART_GAP) {
+    if (n.rest || n.articulations.empty()) return 0;
+    return artPushNeed(rigs, down, ny, nx, ext, ext, gapAmt);
+}
+
+// 一小节每颗音的 #142 外推量（#147；#148 改按同谱表全部弧的几何算）：
+// 与 staffLowestInk / staffUpInk 用同一套 nxv 与 planBeams 口径算出符干
+// 方向，供块高预算与绘制共用。gapAmt 见 artPushFor。
+std::vector<int> planArtPush(
+    const SvgMeasure& m,
+    const std::map<int, std::vector<ArcRig>>& rigsByStaff, int gap) {
+    static const std::vector<ArcRig> kNoRig;
     std::vector<int> out(m.notes.size(), 0);
     const long total = measureTicks(m);
     const int usable = MEAS_W - 110;
@@ -1474,14 +1604,17 @@ std::vector<int> planArtPush(const SvgMeasure& m,
         }
         nxv[ni] = nx;
     }
-    const SvgBeamPlan bp = planBeams(m, nxv, 0, 0);
     for (size_t ni = 0; ni < m.notes.size(); ++ni) {
         const SvgNote& n = m.notes[ni];
-        const int ny = noteY(m, n, 0);
-        const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
-        const std::vector<ArcEvent> none;
-        out[ni] = artPushFor(n, ni < evs.size() ? evs[ni] : none, down,
-                             articExtent(n.articulations));
+        const int staffOff = (std::max(1, n.staff) - 1) * gap;
+        // rigs 的 y 相对 yTop（含谱表偏移），故这里也要含 staffOff，
+        // 与绘制侧的 nyRel 同量纲（否则第二谱表整体差一个 gap）。
+        const int ny = noteY(m, n, staffOff);
+        const bool down = stemDown(ny, staffOff);
+        auto rit = rigsByStaff.find(std::max(1, n.staff));
+        auto& rr = rit == rigsByStaff.end() ? kNoRig : rit->second;
+        out[ni] = artPushFor(n, down, articExtent(n.articulations),
+                             nxv[ni], ny, rr);
     }
     return out;
 }
@@ -1763,6 +1896,20 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
     // 未闭合弧按 part 跨谱行保留（与绘制循环旧口径一致）。
     std::vector<std::map<std::pair<int, int>, SvgSlurOpen>> slurOpen(parts.size());
     std::vector<std::map<std::string, SvgSlurOpen>> tieOpen(parts.size());
+    // #148：跨小节延音线的「续接段」也登记到目标音符上（旧版只在行尾/行首
+    // 画 tail，目标音符的 ArcEvent 里看不到它，演奏法外推与注记碰撞判据都
+    // 不知道下一小节还有一段弧压过来）。这里按 (pi, sys, col) 记下本小节
+    // 末未闭合的 tie，下一小节的首个音轮到谁配对就在谁的 evs 里补一条 stop。
+    // key 用 tieKey(voice|number|staff|step|alter|octave) 与 tieOpen 同口径。
+    // 存 (已跨界次数, open)：跨界次数 >= 1 表示从上一系统行续过来的 tie。
+    // 行尾登记时上一行的 lx 是 edgeX（≈988），若不重设为本行左端，续接段
+    // 会带 x1 > x2 的反序（下一系统行头只重定位 tieOpen，不管 pending），
+    // arcUpInk 会把反序弧当成横跨整行 → sysTopInk 暴涨 → 注记整组下压
+    // （#148，xml_structure 外部 LRC 16 处回归）。
+    std::vector<std::vector<std::map<std::string, std::pair<int, SvgSlurOpen>>>>
+        tiePending(parts.size(),
+                   std::vector<std::map<std::string, std::pair<int, SvgSlurOpen>>>(
+                       systems * BARS_PER_SYSTEM));
     for (int sys = 0; sys < systems; ++sys) {
         plan.notes[sys].resize(parts.size());
         plan.tail[sys].resize(parts.size());
@@ -1795,6 +1942,7 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                     const int nx = g.nxv[ni], ny = g.nyRel[ni];
                     const int sy = (std::max(1, n.staff) - 1) * gap;
                     auto& evs = plan.notes[sys][pi][col][ni];
+                    auto& pend = tiePending[pi][sys * BARS_PER_SYSTEM + col];
                     for (const auto& tv : n.ties) {
                         if (tv.type != "stop") continue;
                         auto it = ties.find(tieKey(n, tv.number));
@@ -1805,6 +1953,27 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                         e.staff = std::max(it->second.staff, std::max(1, n.staff));
                         evs.push_back(e);
                         ties.erase(it);
+                        pend.erase(tieKey(n, tv.number));
+                    }
+                    // #148：上一小节（或上一系统行）未闭合延音线在本音位置的续接段
+                    // 也登记成 stop 事件——外推与注记避让要看到它。只有本音是
+                    // 该 tie 的首个配对候选（tieKey 命中且本音有该音的 stop），
+                    // 才唯一点名一次：用 pending 删键保证每小节最多一条。
+                    for (const auto& tv : n.ties) {
+                        if (tv.type != "stop") continue;
+                        auto pit = pend.find(tieKey(n, tv.number));
+                        if (pit == pend.end()) continue;
+                        ArcEvent e; e.tie = true; e.stop = true; e.number = tv.number;
+                        // x1/y1 相对 yTop；pit 的 ly 已是相对 yTop 的量。
+                        // 跨界续接（first>0）时 lx 仍是上一行的 edgeX，重设成
+                        // 本小节左端（与行头重定位同式），别让它 x1 >= x2。
+                        e.x1 = pit->second.second.lx; e.y1 = pit->second.second.ly;
+                        if (pit->second.first > 0 && e.x1 >= nx)
+                            e.x1 = LEFT + LABEL + col * MEAS_W + 96 - TIE_EDGE;
+                        e.x2 = nx; e.y2 = ny; e.side = pit->second.second.side;
+                        e.staff = std::max(pit->second.second.staff, std::max(1, n.staff));
+                        evs.push_back(e);
+                        pend.erase(pit);
                     }
                     for (const auto& tv : n.ties) {
                         if (tv.type != "start") continue;
@@ -1858,6 +2027,17 @@ ArcPlan planArcs(const std::vector<SvgPart>& parts,
                     e.x2 = edgeX; e.y2 = kv.second.ly; e.side = kv.second.side;
                     e.staff = kv.second.staff;
                     plan.tail[sys][pi].push_back(e);
+                    // #148：行尾 tail 段的右端（edgeX）就是下一行左端续接段
+                    // 的起点；跨界 pending 的 x1 也随之而定，高度按 relY 换算。
+                    if (sys * BARS_PER_SYSTEM + colsHere < systems * BARS_PER_SYSTEM) {
+                        SvgSlurOpen o = kv.second;
+                        o.lx = edgeX;   // 高度 ly 保持相对 yTop
+                        auto& slot = tiePending[pi][sys * BARS_PER_SYSTEM + colsHere];
+                        int crossed = 0;
+                        auto oit = slot.find(kv.first);
+                        if (oit != slot.end()) crossed = oit->second.first;
+                        slot[kv.first] = std::make_pair(crossed + 1, o);
+                    }
                     kv.second.lx = edgeX;
                     kv.second.relY = kv.second.ly - (kv.second.staff - 1) * gap;
                 }
@@ -1944,6 +2124,8 @@ std::string render(const std::vector<SvgPart>& parts) {
     // 预算用 preArcs（外推只取 side/tie，与最终 arcs 同值），避免把被外推
     // 出去的 trill-mark 等记号留在块底/块顶之外。
     std::vector<std::vector<std::vector<std::vector<int>>>> artPushSys(systems);
+    using RigTable = std::vector<std::vector<std::vector<std::map<int, std::vector<ArcRig>>>>>;
+    const RigTable preRigs = buildArcRigs(preArcs, parts, systems);
     for (int sys = 0; sys < systems; ++sys) {
         artPushSys[sys].resize(parts.size());
         for (size_t pi = 0; pi < parts.size(); ++pi) {
@@ -1952,8 +2134,9 @@ std::string render(const std::vector<SvgPart>& parts) {
             for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
                 const int mi = sys * BARS_PER_SYSTEM + col;
                 if (mi >= (int)p.measures.size()) continue;
-                artPushSys[sys][pi][col] =
-                    planArtPush(p.measures[mi], preArcs.notes[sys][pi][col]);
+                static const std::vector<ArcRig> kNoRig;
+                artPushSys[sys][pi][col] = planArtPush(
+                    p.measures[mi], preRigs[sys][pi][col], staffGapSys[sys][pi]);
             }
         }
     }
@@ -2075,6 +2258,7 @@ std::string render(const std::vector<SvgPart>& parts) {
     // 注记位置与整张谱逐字节不变。
     // 弧线计划（#141）：与绘制共用同一份配对/续接/几何，y 相对 yTop。
     const ArcPlan arcs = planArcs(parts, staffGapSys);
+    const RigTable drawRigs = buildArcRigs(arcs, parts, systems);
     // 弧线 y 相对各自 part 的 yTop；同一系统多个 part 时把本 part 的
     // partOffset 一并加上，统一到「系统顶谱表 yTop」基准再与注记比较。
     std::vector<std::vector<UpInk>> arcInk(systems);
@@ -2099,8 +2283,9 @@ std::string render(const std::vector<SvgPart>& parts) {
     }
     std::vector<int> sysTopInk(systems, 0);
     for (int sys = 0; sys < systems; ++sys) {
-        for (const auto& ink : arcInk[sys])
+        for (const auto& ink : arcInk[sys]) {
             if (-ink.top > sysTopInk[sys]) sysTopInk[sys] = -ink.top;
+        }
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
             const int gap = staffGapSys[sys][pi];
@@ -2172,7 +2357,10 @@ std::string render(const std::vector<SvgPart>& parts) {
                         const int abx1 = LEFT + LABEL + col * MEAS_W + ax1;
                         const int abx2 = LEFT + LABEL + col * MEAS_W + ax2;
                         for (const auto& ink : arcInk[sys]) {
-                            if (abx1 >= ink.x2 || abx2 <= ink.x1) continue;
+                            // 判据是「含端点」的闭区间相交（判据尺子 80 点采样，
+                            // 端点 x=456 恰落在注记左缘 456 上）：边界相接也算压住，
+                            // 故用严格 > / < 判分离（#148，seed 18041/18074）。
+                            if (abx1 > ink.x2 || abx2 < ink.x1) continue;
                             if (ayBottom > ink.top) {
                                 annLift[sys] = sysTopInk[sys];
                                 break;
@@ -2190,6 +2378,7 @@ std::string render(const std::vector<SvgPart>& parts) {
     for (int s = 0; s < systems; ++s) {
         extraTotal += sysExtraForTop(sysRows[s], sysTopInk[s], annLift[s]);
         sysShift[s] = extraTotal;
+
     }
     const int W = LEFT + LABEL + BARS_PER_SYSTEM * MEAS_W + LEFT;
     int blocksTotal = 0;
@@ -2334,10 +2523,17 @@ std::string render(const std::vector<SvgPart>& parts) {
                     const bool down = beamPlan.dir[ni]
                         ? (beamPlan.dir[ni] > 0) : stemDown(nyRel, syRel);
                     if (n.rest) drawRest(o, n, nx, ny, sy);
-                    else drawNote(o, m, n, nx, ny, sy,
-                                  beamPlan.dir[ni], beamPlan.tipY[ni],
-                                  artPushFor(n, arcs.notes[sys][pi][col][ni],
-                                             down, articExtent(n.articulations)));
+                    else {
+                        static const std::vector<ArcRig> kNoRig;
+                        const auto& rigs = drawRigs[sys][pi][col];
+                        auto rj = rigs.find(std::max(1, n.staff));
+                        const int artPush = artPushFor(
+                            n, down, articExtent(n.articulations),
+                            nx - (LEFT + LABEL + col * MEAS_W), nyRel,
+                            rj == rigs.end() ? kNoRig : rj->second);
+                        drawNote(o, m, n, nx, ny, sy, beamPlan.dir[ni],
+                                 beamPlan.tipY[ni], artPush);
+                    }
                     if (!n.rest && accv[ni] != ACC_NONE)
                         drawAccidental(o, axv[ni], ny + 5, accv[ni]);
                     drawLyrics(o, n, nx, sy, x, lyricRanges,
