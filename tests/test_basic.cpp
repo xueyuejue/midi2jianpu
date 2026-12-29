@@ -18480,6 +18480,84 @@ int main() {
                   oneLyr.find("data-row=\"1\">三") != std::string::npos,
                   "单谱表多视觉行歌词不触发 gap 撑开（画布高仍 270）");
         }
+        // v1.339.0: #151 跨声部避让——上一声部歌词带不得压住下一声部向上的墨迹。
+        // 旧版 part 与 part 之间没有避让（只有 part_h 的固定算式 20+底沿+4 /
+        // PART_H=150）：seed 50031 上声部歌词 y=808 直接压进下一声部高音谱的
+        // 符头/加线/符干/弧线。新版按「歌词带底 + CLEAR - 向上墨迹顶」把上一
+        // part 的块高提到 need，下一声部及其后整体下移。
+        {
+            auto twoPart = [](const char* p2step, int p2oct, bool lyr) {
+                std::string x =
+                    "<score-partwise version=\"4.0\"><part-list>"
+                    "<score-part id=\"P1\"><part-name>A</part-name></score-part>"
+                    "<score-part id=\"P2\"><part-name>B</part-name></score-part>"
+                    "</part-list><part id=\"P1\"><measure number=\"1\"><attributes>"
+                    "<divisions>480</divisions>"
+                    "<clef number=\"1\"><sign>F</sign><line>4</line></clef>"
+                    "</attributes><note><pitch><step>C</step><octave>0</octave></pitch>"
+                    "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                    "<staff>1</staff>";
+                if (lyr) x += "<lyric number=\"1\"><text>五</text></lyric>";
+                x += "</note></measure></part><part id=\"P2\"><measure number=\"1\">"
+                     "<attributes><divisions>480</divisions>"
+                     "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>"
+                     "<note><pitch><step>" + std::string(p2step) + "</step><octave>" +
+                     std::to_string(p2oct) + "</octave></pitch><duration>480</duration>"
+                     "<voice>1</voice><type>whole</type><staff>1</staff></note>"
+                     "</measure></part></score-partwise>";
+                return x;
+            };
+            const std::string cpPos = renderStaffSvg(twoPart("C", 6, true));
+            check(cpPos.find("class=\"staff\" x1=\"150\" y1=\"240\"") != std::string::npos &&
+                  cpPos.find("class=\"staff\" x1=\"150\" y1=\"236\"") == std::string::npos,
+                  "跨声部：下一声部高音 C6 向上墨迹把上一声部块高撑到 180（顶 240，旧版 236）");
+            check(cpPos.find("data-verse=\"1\" data-row=\"0\">五") != std::string::npos,
+                  "跨声部撑开后上一声部歌词照常印出");
+            const std::string cpCtl = renderStaffSvg(twoPart("C", 4, true));
+            check(cpCtl.find("class=\"staff\" x1=\"150\" y1=\"236\"") != std::string::npos,
+                  "跨声部对照：下一声部低音 C4 无向上墨迹，块高保持 176（顶 236）不误撑");
+            const std::string cpNo = renderStaffSvg(twoPart("C", 6, false));
+            check(cpNo.find("class=\"staff\" x1=\"150\" y1=\"219\"") != std::string::npos,
+                  "跨声部无歌词对照：不触发避让（块高 159，顶 219）");
+        }
+        // #151 之二：#138 判据方向修正——歌词带下沿 + CLEAR <= 墨迹顶才跳过。
+        // 旧版写成 lyricBottom <= inkTop + CLEAR（允许 3px 重叠仍跳过），
+        // seed 50035 的 accent 顶 698、歌词带底 699 只压 1px 就漏撑。
+        // 样例：第 1 小节两视觉行歌词把 gap 撑到 85；第 2 小节低音谱 A3 顶 -5
+        // 与末行歌词带底 81 相接，旧版停在 145，新版撑到 89（谱表顶 149）。
+        {
+            std::string z =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>G</part-name></score-part></part-list><part id=\"P1\">"
+                "<measure number=\"1\"><attributes><divisions>480</divisions>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<clef number=\"2\"><sign>F</sign><line>4</line></clef>"
+                "<staves>2</staves></attributes>";
+            for (int i = 0; i < 4; ++i)
+                z += "<note><pitch><step>C</step><octave>5</octave></pitch>"
+                     "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                     "<staff>1</staff><lyric number=\"1\"><text>春</text></lyric>"
+                     "<lyric number=\"2\"><text>风</text></lyric></note>";
+            z += "<backup><duration>1920</duration></backup>"
+                 "<note><pitch><step>C</step><octave>3</octave></pitch>"
+                 "<duration>1920</duration><voice>2</voice><type>whole</type>"
+                 "<staff>2</staff></note></measure>"
+                 "<measure number=\"2\"><attributes><divisions>480</divisions></attributes>"
+                 "<note><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration>"
+                 "<voice>1</voice><type>quarter</type><staff>1</staff>"
+                 "<lyric number=\"1\"><text>月</text></lyric>"
+                 "<lyric number=\"2\"><text>风</text></lyric></note>"
+                 "<forward><duration>1440</duration></forward>"
+                 "<backup><duration>1920</duration></backup>"
+                 "<note><pitch><step>A</step><octave>3</octave></pitch>"
+                 "<duration>1920</duration><voice>2</voice><type>whole</type>"
+                 "<staff>2</staff></note></measure></part></score-partwise>";
+            const std::string sg = renderStaffSvg(z);
+            check(sg.find("class=\"staff\" x1=\"150\" y1=\"149\"") != std::string::npos &&
+                  sg.find("class=\"staff\" x1=\"150\" y1=\"145\"") == std::string::npos,
+                  "#138 判据方向：歌词带底 81 与 A3 墨迹顶 -5 仅差 CLEAR，新撑 gap 89（顶 149，旧版 145）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

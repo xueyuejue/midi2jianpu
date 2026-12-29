@@ -9827,6 +9827,31 @@ def main():
         check('viewBox="0 0 1030 1585"' in _svg221,
               "seed 50005 大谱表 gap 撑开后画布高 1585（旧版 1554）")
 
+    group("[222] v1.339.0 跨声部歌词避让与 #138 判据方向（#151）")
+    # 随机小曲 rich seed 50031（3 声部、大谱表 + 175 音节歌词）：上声部歌词带
+    # 下沿压进下一声部顶谱表向上伸出的符头/加线/符干/弧线（旧版 20 处，其中
+    # 歌词压住 tie 8 / 符干 1 / 符头 4 / 加线 4）。#151 按「歌词带底 + CLEAR -
+    # 向上墨迹顶」把上一 part 块高提到 need；同轮修正 #138 跳过条件方向
+    # （旧版允许 3px 重叠仍跳过，seed 50035 的 artic 只压 1px 就漏撑）。
+    _b64_222 = '''TVRoZAAAAAYAAQAEAeBNVHJrAAAAQQD/AwlDb25kdWN0b3IA/1EDBRYVAP9YBAkDGAgA/1kC/QCQcP9YBAwDGAjDQP9YBAcDGAiNEP9YBAICGAgA/y8ATVRyawAAA0sA/wMFUGlhbm8AwBMAkFRIAP8FA+e7v3iAVECCaJBQQAD/BQPpppY8gFBAAJBRWAD/BQPpo46BcIBRQACQUkAA/wUD5LmhgXCAUkAAkFR4AP8FBuiKguWPswCQWHiBcIBUQACAWEAAkFJgAP8FA+WknIFwgFJAAJBSQAD/BQPmpbyBcIBSQACQUngA/wUD5piOgmiAUkAAkFF4AP8FBuihjOWOuzyAUUAAkD5IAP8FA+WgqoJogD5AAJBAQAD/BQPmnIg8gEBAAJA+WAD/BQPljZcAkEpYPIA+QACASkAAkDxuAP8FA+aXtjyAPEAAkEBQAP8FA+aciIsggEBAPJA/LQD/BQPkuaGDYIA/QACQPkgA/wUD5bCPgmiAPkAAkCZQAP8FA+aYpQCQKVA8gCZAAIApQACQJFgA/wUD5pyIh0CAJEAAkCZIAP8FGOWIq+Wuveeci+eci+acieayoeacieiiq4VQgCZAAJAnHgD/BQPpppYAkCsePIAnQACAK0AAkClIAP8FA+aYjoFwgClAAJAtUAD/BQbmiJbogIUAkDlQhVCALUAAgDlAAJApHgD/BQPov5gAkCweeIApQACALEAAkCZ4AP8FA+axnzyAJkAAkCV4AP8FA+mjjjyAJUAAkCceAP8FA+S4nIVQgCdAAJAoWAD/BQPljruFUIAoQACQJFgA/wUD5LmheIAkQACQJGAA/wUG5Ye65bCPg2CAJEAAkCRQAP8FA+WbvYVQgCRAAJAoYAD/BQznlKjmnaXmiormrYx4gChAAJAkWAD/BRLlj7PovrnnlYznlJroh7PmjaJ4gCRAAJAkSAD/BQPmlYWBcIAkQACQJEgA/wUV55qE5q2M6K+N5Y+l5a2Q55So5p2leIAkQACQJHgA/wUD5piOeIAkQACQJEgA/wUG6Iez5o2iAJAwSHiAJEAAgDBAAJAkWAD/BQPloKp4gCRAg2CQKEgA/wUD5LiNgXCAKEAAkExQAP8FA+S4rYFwgExAAJBQYAD/BQPkuK2BcIBQQACQUGAA/wUD54WnPIBQQACQUGAA/wUD5ZuegXCAUEAAkFFAAP8FA+aYqACQRUB4gFFAAIBFQACQUR4A/wUD5Y+IPIBRQAD/LwBNVHJrAAAAZgD/AwVQaWFubwDBAACRN1UAkTtEAJE+VwCxCxSIOIE3QACBO0AAgT5AnniRKFgAkStPAJEvNIVQgShAAIErQACBL0CHQLELbp9wkTtRAJE/PwCRQleNEIE7QACBP0AAgUJAAP8vAE1UcmsAAAEcAP8DBVdlZGdlAMIAAJI/WoNggj9AAJJISYFwgkhAgXCSR0OBcIJHQIFwkjtkg2CCO0AAkkZGg2CCRkAAkjBAg2CCMEAAkjxIg2CCPEAAkkM/g2CCQ0AAkkZRgXCCRkCBcJIyQIFwgjJAgXCSR0eDYIJHQACSQUSDYIJBQACSPGOBcII8QIFwkkhCgXCCSECBcJJGW4FwgkZAgXCSPl+DYII+QACSO12DYII7QACSPj6DYII+QACSQEyBcIJAQIFwkkhHgXCCSECBcJI0YYFwgjRAgXCSSD+BcIJIQIFwkkZbgXCCRkCBcJI6T4FwgjpAgXCSNGSBcII0QIFwkj9WgXCCP0CBcJJCP4FwgkJAgXCSPl+DYII+QAD/LwA='''
+    _m222 = os.path.join(tmp, "rich50031.mid")
+    _x222 = os.path.join(tmp, "rich50031.xml")
+    _s222 = os.path.join(tmp, "rich50031.svg")
+    open(_m222, "wb").write(base64.b64decode(_b64_222))
+    _rc222, _, _ = run(exe, _m222, "--musicxml", _x222, "--svg", _s222)
+    check(_rc222 == 0, "seed 50031 导出 XML/SVG 成功（#151）")
+    if _rc222 == 0:
+        _xr222 = ET.parse(_x222).getroot()
+        _sr222 = ET.parse(_s222).getroot()
+        from check_staff_svg import lyric_position_errors, lyric_arc_errors, lyric_collision_errors
+        check(lyric_position_errors(_xr222, _sr222) == [],
+              "seed 50031 歌词位置与跨声部预测一致（#151）")
+        check(lyric_arc_errors(_sr222) == [] and lyric_collision_errors(_sr222) == [],
+              "seed 50031 歌词不压跨声部弧线/符头/符干/加线（#151，旧版 20 处）")
+        _svg222 = open(_s222, encoding="utf-8").read()
+        check('viewBox="0 0 1030 1224"' in _svg222,
+              "seed 50031 跨声部撑开后画布高 1224（旧版 1194）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

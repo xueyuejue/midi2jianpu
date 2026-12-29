@@ -2234,9 +2234,6 @@ std::string render(const std::vector<SvgPart>& parts) {
             // 循环一次都不跑（修复后实测仍碰撞即此因）。
             for (int st = 1; st < staffCount; ++st) {
                 if (rows[st] <= 0) continue;
-                // 本谱表在默认 gap 下的歌词带下沿（相对本谱表顶线）。
-                const int lyricBottom = LYRIC_BASE + lyricDrop[sys][pi][st] +
-                    (rows[st] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
                 for (int mi = sys * BARS_PER_SYSTEM;
                      mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
                     const SvgMeasure& m = p.measures[mi];
@@ -2250,15 +2247,21 @@ std::string render(const std::vector<SvgPart>& parts) {
                         if (b.staff != st) continue;
                         const int lx1 = b.x1 - measureLeft;
                         const int lx2 = b.x2 - measureLeft;
+                        // #151：按本字盒自己的视觉行算带底，不再拿本谱表末行
+                        // 深度一刀切（旧版 rows[st]-1 让 50005 的 row-0 字盒被
+                        // 末行深度多顶 14px，方向修正后凭 1px 误撑 4px）。字盒
+                        // 的 x 区间各自独立，只有该字盒所在行才与墨迹谈避让。
+                        const int boxBand = LYRIC_BASE + lyricDrop[sys][pi][st] +
+                            b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
                         for (const auto& ink : up) {
                             if (lx1 >= ink.x2 || lx2 <= ink.x1) continue;   // 横向不交叠
-                            // 墨迹顶 = 下谱表顶线(gap) + ink.top。当前 gap 下
-                            // 已被歌词带下沿压住才需要撑；不能让歌词带反着
-                            // 落到墨迹上方去（那会越撑越松）。
+                            // 墨迹顶 = 下谱表顶线(gap) + ink.top。歌词带底 + CLEAR
+                            // 仍低于墨迹顶才不撑（#151 修正方向：旧版写成
+                            // lyricBottom <= inkTopAbs + CLEAR，允许 3px 重叠仍跳过）。
                             const int inkTopAbs = staffGapSys[sys][pi] + ink.top;
-                            if (lyricBottom <= inkTopAbs + LYRIC_CLEAR) continue;
+                            if (boxBand + LYRIC_CLEAR <= inkTopAbs) continue;
                             staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
-                                                            lyricBottom + LYRIC_CLEAR - ink.top);
+                                                            boxBand + LYRIC_CLEAR - ink.top);
                         }
                     }
                 }
@@ -2287,6 +2290,85 @@ std::string render(const std::vector<SvgPart>& parts) {
                 }
                 partHSys[sys][pi] = std::max(partHSys[sys][pi],
                     20 + (staffCount - 1) * staffGapSys[sys][pi] + bottomExtent + 4);
+            }
+        }
+    }
+    // 跨声部避让（#151，v1.339.0）：上一声部的歌词带不得压住下一声部
+    // 顶谱表向上伸出的墨迹（符头 / 加线 / 朝上符干 / 演奏法 / 上方弧线）。
+    // #138 只处理同一 part 内的相邻谱表；part 与 part 的边界此前只有
+    // part_h 的固定算式（20 + ... + 4 或 PART_H），上一 part 底部谱表的
+    // 歌词带会落进下一 part 向上伸出的墨迹里（丰富随机探针 seed 50031 /
+    // 50007 / 50029 共 22 处：歌词压住 tie 8 / 符干 5 / 符头 5 / 加线 4）。
+    // 判定与 #138 同一把尺子：只对 x 区间真交叠、且当前 part_h 下确被压住
+    // 的组合撑开；撑法是把上一 part 的块高提到 need，下一 part 及其后整体
+    // 下移——没交叠或已有 LYRIC_CLEAR 余量的素材逐字节不变。
+    if (parts.size() > 1) {
+        // 上方弧线按 part 预排一次（相对本 part 的 yTop、含最终 gap）：
+        // preArcs 用初始 STAFF_GAP 规划，弧线相对本谱表顶线的深度与 gap
+        // 无关，这里把谱表偏移从 STAFF_GAP 换算到最终 gap。
+        std::vector<std::vector<std::vector<UpInk>>> arcUp(
+            systems, std::vector<std::vector<UpInk>>(parts.size()));
+        for (int sys = 0; sys < systems; ++sys) {
+            for (size_t pi = 0; pi < parts.size(); ++pi) {
+                const int gap = staffGapSys[sys][pi];
+                std::vector<UpInk> tmp;
+                auto addEv = [&](const ArcEvent& ev) {
+                    if (!ev.stop || ev.side >= 0) return;
+                    tmp.clear();
+                    arcUpInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side, tmp);
+                    const int off = (ev.staff - 1) * (gap - STAFF_GAP);
+                    for (const auto& ink : tmp)
+                        arcUp[sys][pi].push_back(
+                            UpInk{ink.x1, ink.x2, ink.top + off});
+                };
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col)
+                    for (size_t ni = 0;
+                         ni < preArcs.notes[sys][pi][col].size(); ++ni)
+                        for (const auto& ev : preArcs.notes[sys][pi][col][ni])
+                            addEv(ev);
+                for (const auto& ev : preArcs.tail[sys][pi]) addEv(ev);
+            }
+        }
+        for (int sys = 0; sys < systems; ++sys) {
+            for (size_t pi = 1; pi < parts.size(); ++pi) {
+                const SvgPart& prev = parts[pi - 1];
+                const SvgPart& next = parts[pi];
+                const int gapPrev = staffGapSys[sys][pi - 1];
+                const int gapNext = staffGapSys[sys][pi];
+                std::vector<UpInk> up;
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                    const int mi = sys * BARS_PER_SYSTEM + col;
+                    if (mi >= (int)next.measures.size()) continue;
+                    const SvgMeasure& m = next.measures[mi];
+                    const int mleft = LEFT + LABEL + col * MEAS_W;
+                    for (int st = 1; st <= m.staves; ++st)
+                        for (const auto& ink : staffUpInk(
+                                 m, st, artPushSys[sys][pi][col]))
+                            up.push_back(
+                                UpInk{mleft + ink.x1, mleft + ink.x2,
+                                      (st - 1) * gapNext + ink.top});
+                }
+                for (const auto& ink : arcUp[sys][pi]) up.push_back(ink);
+                if (up.empty()) continue;
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                    const int mi = sys * BARS_PER_SYSTEM + col;
+                    if (mi >= (int)prev.measures.size()) continue;
+                    const SvgMeasure& m = prev.measures[mi];
+                    const int mleft = LEFT + LABEL + col * MEAS_W;
+                    for (const auto& b : lyricBoxes(m, mleft)) {
+                        auto di = lyricDrop[sys][pi - 1].find(b.staff);
+                        const int drop =
+                            di == lyricDrop[sys][pi - 1].end() ? 0 : di->second;
+                        const int band = (b.staff - 1) * gapPrev + LYRIC_BASE +
+                            drop + b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                        for (const auto& ink : up) {
+                            if (b.x1 >= ink.x2 || b.x2 <= ink.x1) continue;
+                            const int need = band + LYRIC_CLEAR - ink.top;
+                            if (need > partHSys[sys][pi - 1])
+                                partHSys[sys][pi - 1] = need;
+                        }
+                    }
+                }
             }
         }
     }
