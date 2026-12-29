@@ -2209,7 +2209,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                 const int drop = std::max(0, lowest[st] + LYRIC_CLEAR +
                                              LYRIC_INK_TOP - LYRIC_BASE);
                 lyricDrop[sys][pi][st] = drop;
-                if (drop > 0 && st < maxStaves) {
+                if (st < staffCount) {
                     const int rowsBottom = LYRIC_BASE + drop +
                         (rows[st] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
                     staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],

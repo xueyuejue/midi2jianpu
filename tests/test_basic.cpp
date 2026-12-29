@@ -17761,15 +17761,18 @@ int main() {
                   "下一谱表朝上符干压到上一谱表歌词带时 gap 撑到 80（staff2 顶线 140）");
             check(hitSvg.find("class=\"lyric\" x=\"240\" y=\"125\"") != std::string::npos,
                   "跨谱表避让不改上一谱表歌词基线（staffY+65=125）");
-            // 乙：同一列换到 C2（符干朝下、不越顶线）→ gap 保持默认 64。
+            // 乙：同一列换到 C2（符干朝下、不越顶线）→ 不再由碰撞撑 gap，但
+            // #150 起 C5 符干朝下把歌词推低 drop=3，歌词带下沿 +4 撑到 71
+            // （staff2 顶线 131；旧版 maxStaves=1 跳过，停在 124 时歌词底 67
+            // 已压线）。
             const std::string miss = head +
                 note("C", 5, 1, 1, "\xe4\xba\x94") +
                 "<backup><duration>480</duration></backup>" +
                 note("C", 2, 2, 2, "") + tail;
             const std::string missSvg = renderStaffSvg(miss);
-            check(missSvg.find("class=\"staff\" x1=\"150\" y1=\"124\"") != std::string::npos &&
-                  missSvg.find("class=\"staff\" x1=\"150\" y1=\"144\"") != std::string::npos,
-                  "下一谱表没有向上越出顶线的墨迹时 gap 不撑（staff2 顶线仍是 124）");
+            check(missSvg.find("class=\"staff\" x1=\"150\" y1=\"131\"") != std::string::npos &&
+                  missSvg.find("class=\"staff\" x1=\"150\" y1=\"151\"") != std::string::npos,
+                  "没有向上越出顶线的墨迹时 gap 按歌词带下沿 +4 撑到 71（staff2 顶线 131）");
             // 丙：谱表 1 没歌词时也没有带可撞，gap 保持 64。
             const std::string noLy = head +
                 note("C", 5, 1, 1, "") +
@@ -18089,14 +18092,14 @@ int main() {
                 qn("C", 2, 2, 2, "\xe7\x94\xb2") + qn("D", 2, 2, 2, "\xe4\xb9\x99") +
                 qn("E", 2, 2, 2, "\xe4\xb8\x99") + qn("G", 2, 2, 2, "\xe4\xb8\x81");
             const std::string svg2 = renderStaffSvg(head2 + body2 + tail);
-            check(svg2.find("class=\"lyric\" x=\"240\" y=\"271\" font-size=\"13\" "
+            check(svg2.find("class=\"lyric\" x=\"240\" y=\"264\" font-size=\"13\" "
                            "data-verse=\"1\" data-row=\"0\">\xe7\x94\xb2</text>") != std::string::npos &&
-                  svg2.find("class=\"lyric\" x=\"265\" y=\"271\"") != std::string::npos &&
-                  svg2.find("class=\"lyric\" x=\"290\" y=\"271\"") != std::string::npos &&
-                  svg2.find("class=\"lyric\" x=\"315\" y=\"271\"") != std::string::npos,
+                  svg2.find("class=\"lyric\" x=\"265\" y=\"264\"") != std::string::npos &&
+                  svg2.find("class=\"lyric\" x=\"290\" y=\"264\"") != std::string::npos &&
+                  svg2.find("class=\"lyric\" x=\"315\" y=\"264\"") != std::string::npos,
                   "大谱表两行歌词：低音行自 240/265/290/315 起排（不再被高音行挤到 252/259 多档）");
             check(svg2.find("class=\"lyric\" x=\"240\" y=\"125\"") != std::string::npos &&
-                  svg2.find("class=\"lyric\" x=\"240\" y=\"271\"") != std::string::npos &&
+                  svg2.find("class=\"lyric\" x=\"240\" y=\"264\"") != std::string::npos &&
                   svg2.find("data-row=\"0\">\xe6\x98\xa5</text>") != std::string::npos &&
                   svg2.find("data-row=\"0\">\xe7\x94\xb2</text>") != std::string::npos,
                   "大谱表两行歌词各自 data-row 0（staff 1 与 staff 2 各从行 0 起排）");
@@ -18423,6 +18426,59 @@ int main() {
             check(renderStaffSvg(b).find(
                       "data-mark=\"trill-mark\" x=\"250\" y=\"214\"") != std::string::npos,
                   "纵向外推超 14px 时横向让位 +4px，不把记号推出 30px（旧版推 30px）");
+        }
+
+        // v1.338.0: #150 大谱表 staff1 的歌词换行出第二视觉行时必须撑开 gap。
+        // 旧版 `drop > 0 && st < maxStaves`：staff2 没有歌词时 maxStaves=1，
+        // 整段跳过，staff2 顶线停在 +64（y=124），而第二行歌词 y=136 直接压进
+        // 低音谱表；新版按 staffCount 且只要歌词带底 +4 超出现有 gap 就撑
+        // （gap 82 → staff2 顶 y=142）。无歌词 / 单谱表两个对照不误撑。
+        {
+            auto glNote = [](const char* lyr) {
+                std::string z = "<note><pitch><step>G</step><octave>4</octave></pitch>"
+                    "<duration>480</duration><voice>1</voice><type>quarter</type>"
+                    "<staff>1</staff>";
+                if (lyr && *lyr)
+                    z += std::string("<lyric number=\"1\"><text>") + lyr + "</text></lyric>";
+                return z + "</note>";
+            };
+            auto glXml = [&](bool two, bool lyr) {
+                std::string x =
+                    "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                    "<part-name>G</part-name></score-part></part-list>"
+                    "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                    "<divisions>480</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+                    "<clef number=\"1\"><sign>G</sign><line>2</line></clef>";
+                if (two) x += "<clef number=\"2\"><sign>F</sign><line>4</line></clef>";
+                x += two ? "<staves>2</staves>" : "<staves>1</staves>";
+                x += "</attributes>";
+                if (lyr) {
+                    x += glNote("超长的歌词句子用来把歌词带撑到特别宽看看");
+                    x += glNote("二") + glNote("三") + glNote("四");
+                } else {
+                    x += glNote("") + glNote("") + glNote("") + glNote("");
+                }
+                if (two) {
+                    x += "<backup><duration>1920</duration></backup>"
+                         "<note><pitch><step>C</step><octave>3</octave></pitch>"
+                         "<duration>1920</duration><voice>2</voice><type>whole</type>"
+                         "<staff>2</staff></note>";
+                }
+                return x + "</measure></part></score-partwise>";
+            };
+            const std::string twoLyr = renderStaffSvg(glXml(true, true));
+            check(twoLyr.find("class=\"staff\" x1=\"150\" y1=\"142\"") != std::string::npos &&
+                  twoLyr.find("class=\"staff\" x1=\"150\" y1=\"124\"") == std::string::npos,
+                  "大谱表 staff1 两视觉行歌词撑开 gap 82：第二谱表顶 142（旧版 124 被压）");
+            check(twoLyr.find("data-row=\"1\">三") != std::string::npos,
+                  "第二视觉行歌词照常印出（不因撑 gap 消失）");
+            const std::string twoNo = renderStaffSvg(glXml(true, false));
+            check(twoNo.find("class=\"staff\" x1=\"150\" y1=\"124\"") != std::string::npos,
+                  "大谱表无歌词对照：gap 保持 64（staff2 顶 124）不误撑");
+            const std::string oneLyr = renderStaffSvg(glXml(false, true));
+            check(oneLyr.find("viewBox=\"0 0 1030 270\"") != std::string::npos &&
+                  oneLyr.find("data-row=\"1\">三") != std::string::npos,
+                  "单谱表多视觉行歌词不触发 gap 撑开（画布高仍 270）");
         }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");

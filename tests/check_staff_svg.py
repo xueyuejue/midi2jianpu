@@ -3217,20 +3217,21 @@ def _lyric_layout(xml_root):
                                 bot = max(bot, ny + _ART_GAP + ap +
                                           _artic_extent(marks))
                     lowest[st] = max(lowest.get(st, 0), bot)
-                vr = {}
-                for note in meas.findall("note"):
-                    st = _staff_of(note)
-                    for ly in note.findall("lyric"):
-                        txt = ly.findtext("text") or ""
-                        ext = ly.find("extend") is not None
-                        if not txt and not ext:
-                            continue
-                        num = _attr_int(ly, "number", 1)
-                        if num not in vr.setdefault(st, {}):
-                            vr[st][num] = len(vr[st])
-                        rows[st] = max(rows.get(st, 0), vr[st][num] + 1)
+                # 歌词视觉行数（#150）：与 staff_svg.cpp 的 lyricVisualRows 同口径——
+                # 多段词按 number 分行之外，超宽同行避让 / 换行（placeLyric 的 shift）
+                # 产生的额外视觉行也要计入 rows，否则 gap 与块高会比产品少算行数。
+                mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                for _bx1, _bx2, _row, _bst in _lyric_boxes(meas, mleft):
+                    rows[_bst] = max(rows.get(_bst, 0), _row + 1)
             for ast, abot in arc_down.get((sys, pi), {}).items():
                 lowest[ast] = max(lowest.get(ast, 0), abot)
+            # 本系统本 part 的谱表数取所有小节的 staves（#138/#150）：不能用
+            # max_staves（有歌词的谱表里最大编号），外部 LRC 或换行多段词全挂
+            # 在第一谱表时 max_staves=1，向下撑 gap 与跨谱表避让都会整段跳过。
+            staff_count = 1
+            for mi in range(sys * BARS_PER_SYSTEM,
+                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                staff_count = max(staff_count, state[pi][mi][0])
             max_staves = max([1] + list(rows.keys()))
             for st in range(1, max_staves + 1):
                 if rows.get(st, 0) <= 0:
@@ -3239,18 +3240,12 @@ def _lyric_layout(xml_root):
                 d = max(0, lowest.get(st, 0) + _LYRIC_CLEAR +
                         _LYRIC_INK_TOP - _LYRIC_BASE)
                 drop[(sys, pi, st)] = d
-                if d > 0 and st < max_staves:
+                if st < staff_count:
                     rb = _LYRIC_BASE + d + (rows[st] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT
                     gap[sys][pi] = max(gap[sys][pi], rb + 4)
             # 跨谱表避让（#138，v1.326.0）：上一行谱表的歌词带 vs 下一行谱表
             # 向上越出顶线的墨迹，与 staff_svg.cpp 的 render 预排同口径——
-            # 只在 x 区间有交叠且当前 gap 下真的被压住时才撑。staff_count 取
-            # 本系统所有小节的 staves，不能用 max_staves（外部 LRC 词全挂在
-            # 第一谱表时 max_staves=1，循环一次都不跑）。
-            staff_count = 1
-            for mi in range(sys * BARS_PER_SYSTEM,
-                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
-                staff_count = max(staff_count, state[pi][mi][0])
+            # 只在 x 区间有交叠且当前 gap 下真的被压住时才撑。
             for st in range(1, staff_count):
                 if rows.get(st, 0) <= 0:
                     continue
@@ -6010,7 +6005,9 @@ def self_test():
     _, g_xs, _, _, _ = _lyric_layout(xs_xml)
     check(g_xs[0][0] > _STAFF_GAP,
           "下一谱表朝上符干压到上一谱表歌词带时撑开 gap：%s" % g_xs[0][0])
-    # 乙：同一列墨迹不在歌词带横向范围内 / 没有歌词时，gap 保持默认。
+    # 乙：下一谱表没有向上越出顶线的墨迹时，不再由碰撞撑 gap；但 #150 起
+    # 歌词自己带 drop（C5 符干朝下，drop=3）时仍按歌词带下沿 +4 撑到 71
+    # （旧版 maxStaves=1 跳过，停在 64，歌词底 67 已压线）。
     xs2_xml = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><divisions>480</divisions><staves>2</staves>'
@@ -6024,8 +6021,37 @@ def self_test():
         '<voice>2</voice><type>quarter</type><staff>2</staff></note>'
         '</measure></part></score-partwise>')
     _, g_xs2, _, _, _ = _lyric_layout(xs2_xml)
-    check(g_xs2[0][0] == _STAFF_GAP,
-          "下一谱表没有向上越出顶线的墨迹时 gap 不撑：%s" % g_xs2[0][0])
+    check(g_xs2[0][0] == _LYRIC_BASE + 3 + _LYRIC_INK_BOT + 4,
+          "没有向上墨迹时 gap 按歌词带下沿 +4 撑到 71（旧版停在 64）：%s" % g_xs2[0][0])
+    # ---- v1.338.0：大谱表里多视觉行歌词撑开 gap（#150）----
+    # staff1 四个音：第一音挂 20 字长词占满 row 0，后三音被同行避让挤到
+    # row 1（视觉行 2 行）；staff2 没有歌词。旧版 `drop > 0 && st < maxStaves`
+    # 因 maxStaves=1 整段跳过，gap 停在 64；新版按 staffCount=2 撑到
+    # LYRIC_BASE + 14 + LYRIC_INK_BOT + 4 = 82。无歌词对照保持 64。
+    def _gl150(lyr):
+        notes = "".join(
+            '<note><pitch><step>G</step><octave>4</octave></pitch><duration>480</duration>'
+            '<voice>1</voice><type>quarter</type><staff>1</staff>'
+            + ('<lyric number="1"><text>%s</text></lyric>' % t if t else '')
+            + '</note>' for t in lyr)
+        return ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1">'
+            '<attributes><divisions>480</divisions><staves>2</staves>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+            + notes +
+            '<backup><duration>1920</duration></backup>'
+            '<note><pitch><step>C</step><octave>3</octave></pitch><duration>1920</duration>'
+            '<voice>2</voice><type>whole</type><staff>2</staff></note>'
+            '</measure></part></score-partwise>')
+    _gl2_xml = _gl150(["超长的歌词句子用来把歌词带撑到特别宽看看",
+                       "二", "三", "四"])
+    _, g_gl2, _, _, _ = _lyric_layout(_gl2_xml)
+    check(g_gl2[0][0] == _LYRIC_BASE + _LYRIC_ROW_STEP + _LYRIC_INK_BOT + 4,
+          "大谱表 staff1 两视觉行歌词撑开 gap=82（旧版 maxStaves=1 不撑）：%s" % g_gl2[0][0])
+    _, g_gl0, _, _, _ = _lyric_layout(_gl150(["", "", "", ""]))
+    check(g_gl0[0][0] == _STAFF_GAP,
+          "大谱表无歌词对照 gap 保持 64：%s" % g_gl0[0][0])
     # ---- v1.328.0：系统块顶兜住高音墨迹与注记（#140）----
     hi_xml = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
