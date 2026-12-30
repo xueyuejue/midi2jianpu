@@ -8299,6 +8299,21 @@ check(!t142.includes('3(7 )'),
   }
 }
 
+// ---- v1.340.1：注记抬升按 part 自身弧线（#153，v1.340.0 回归）----
+{
+  // rich seed 50041：v1.340.0 把上方弧线混进系统级 arcInk[sys]（top 已加
+  // partOffset），注记抬升段又按 part 迭代并减回 partOffset，part1 的弧顶
+  // 被 part2 的 partOffset 减成 -166，整系统下移 137px（281 处坐标错）。
+  const bytes153 = Uint8Array.from(atob('TVRoZAAAAAYAAQAEAeBNVHJrAAAAOAD/AwlDb25kdWN0b3IA/1EDBhqAAP9YBAYDGAgA/1kC/AGhYP9YBAkDGAiQcP9YBAYDGAgA/y8ATVRyawAAAP0A/wMETGVhZADASYJokEceAJA7HoFwgEdAAIA7QACQR248gEdAAJBISINggEhAAJBIHgCQSx6BcIBIQACAS0AAkElQPIBJQACQM2CLIIAzQACQVGCLIIBUQACQQi08gEJAAJA+LYFwgD5AAJBCboFwgEJAAJBCUDyAQkAAkENQPIBDQACQRR6BcIBFQACQRG6CaIBEQACQRXgAkDl4PIBFQACAOUAAkElAgmiASUAAkEduAJBTboFwgEdAAIBTQHiQR1g8gEdAAJBGWDyARkAAkDEthVCAMUCCaJAvYHiAL0AAkDNAeIAzQACQM1A8gDNAAJA3YDyAN0AA/y8ATVRyawAAAHcA/wMFUGlhbm8AwQCLIJEvVwCRM2IAkTZVhVCBL0AAgTNAAIE2QIVQkSVOAJEoUACRLGOCaIElQACBKEAAgSxAiDiRL00AkTJiAJE2P5BwgS9AAIEyQACBNkAAkSo/AJEtSwCRMWGFUIEqQACBLUAAgTFAAP8vAE1UcmsAAACtAP8DBVdlZGdlAMIAAJJATYFwgkBAgXCSRUmBcIJFQIFwkjFGg2CCMUAAkkU+g2CCRUAAkkJCg2CCQkAAkjFJg2CCMUAAkjJYgXCCMkCBcJJHXINggkdAAJI9Y4Nggj1AAJI3RYNggjdAAJIxPYNggjFAAJJDQYNggkNAAJJAQYNggkBAAJI0ToNggjRAAJJHPIFwgkdAgXCSRF6DYIJEQACSM0OBcIIzQAD/LwA='), c => c.charCodeAt(0));
+  const g153 = makeCaller(mod);
+  g153.setMidi(bytes153);
+  g153.setLyrics('');
+  g153.setUseMidiLyrics(1);
+  const svg153 = g153.call('midi2jianpu_staff_svg', -1, 1) || '';
+  check(svg153.includes('viewBox="0 0 1030 1060"'),
+    'WASM seed 50041 跨 part 弧线不误抬整系统（#153，画布 1060）');
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

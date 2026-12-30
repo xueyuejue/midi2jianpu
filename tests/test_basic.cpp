@@ -18630,6 +18630,82 @@ int main() {
                   a4.find("viewBox=\"0 0 1030 424\"") != std::string::npos,
                   "#152 对照：part1 音符不高（C4）时即便 part0 高音也不抬（y=192）");
         }
+        // v1.340.1: #153 注记抬升按 part 自身弧线（v1.340.0 回归）。
+        // v1.340.0 把上方弧线混进系统级 arcInk[sys]（top 已加 partOffset），
+        // 注记抬升段又按 part 迭代并减回 partOffset：part1 的弧顶（绝对位）
+        // 被 part2 的 partOffset 减成 -232，pTop 暴涨、系统整块下移 177px
+        // （seed 50041，281 处坐标错）。现在按 (sys, pi) 分开存，判注记只
+        // 看本 part 自己上方弧线；弧顶计入系统顶墨迹仍按 partOffset 统一。
+        {
+            auto arcParts = [](const std::string& p1, const std::string& p2) {
+                std::string x =
+                    "<score-partwise version=\"4.0\"><part-list>"
+                    "<score-part id=\"P1\"><part-name>A</part-name></score-part>"
+                    "<score-part id=\"P2\"><part-name>B</part-name></score-part>"
+                    "</part-list>";
+                auto body = [](const char* id, const std::string& notes) {
+                    std::string b = "<part id=\"";
+                    b += id;
+                    b += "\"><measure number=\"1\"><attributes><divisions>480"
+                         "</divisions><clef number=\"1\"><sign>G</sign><line>2"
+                         "</line></clef></attributes>";
+                    b += notes;
+                    b += "</measure></part>";
+                    return b;
+                };
+                x += body("P1", p1);
+                x += body("P2", p2);
+                x += "</score-partwise>";
+                return x;
+            };
+            auto halfTie = [](const char* step, int oct, const char* typ) {
+                std::string s = "<note><pitch><step>";
+                s += step;
+                s += "</step><octave>";
+                s += std::to_string(oct);
+                s += "</octave></pitch><duration>960</duration><voice>1</voice>"
+                     "<type>half</type><staff>1</staff>"
+                     "<stem>up</stem><tie type=\"";
+                s += typ;
+                s += "\"/><notations><tied type=\"";
+                s += typ;
+                s += "\"/></notations></note>";
+                return s;
+            };
+            auto half = [](const char* step, int oct) {
+                std::string s = "<note><pitch><step>";
+                s += step;
+                s += "</step><octave>";
+                s += std::to_string(oct);
+                s += "</octave></pitch><duration>960</duration><voice>1</voice>"
+                     "<type>half</type><staff>1</staff>"
+                     "<stem>up</stem></note>";
+                return s;
+            };
+            const std::string ff =
+                "<direction placement=\"above\"><direction-type><words>ff"
+                "</words></direction-type></direction>";
+            // part1 两个 C7 半音上行 tie（朝上弧顶 -76 越出顶线）；part2 的 ff
+            // 在 x=296 与弧相接，跨 part 的弧不能把 part2 抬走 → y=208、画布 440。
+            const std::string b1 = renderStaffSvg(arcParts(
+                halfTie("C", 7, "start") + halfTie("C", 7, "stop"),
+                ff + half("C", 5) + half("C", 5)));
+            check(b1.find("data-kind=\"words\" data-tick=\"0\" data-offset=\"0\" "
+                          "data-row=\"0\" data-staff=\"1\">ff</text>") != std::string::npos &&
+                  b1.find("x=\"246\" y=\"208\"") != std::string::npos &&
+                  b1.find("x=\"246\" y=\"159\"") == std::string::npos &&
+                  b1.find("viewBox=\"0 0 1030 440\"") != std::string::npos &&
+                  b1.find("class=\"tie\" d=\"M246 11 Q271 -3 296 11\"") != std::string::npos,
+                  "#153：part1 的上方弧不把 part2 的 ff 抬高（y=208，画布 440，旧版 159/617）");
+            // 对照：part2 自己的 C7 也越出顶线（ff 与自己的高音相交）→ 仍按
+            // 自己 part 的墨迹抬（y=111，lift=83）。
+            const std::string b2 = renderStaffSvg(arcParts(
+                halfTie("C", 7, "start") + halfTie("C", 7, "stop"),
+                ff + half("C", 7) + half("C", 7)));
+            check(b2.find("x=\"246\" y=\"159\"") != std::string::npos &&
+                  b2.find("viewBox=\"0 0 1030 451\"") != std::string::npos,
+                  "#153 对照：part2 自己高音时按本 part 抬 60（y=159，画布 451）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

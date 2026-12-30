@@ -9883,6 +9883,33 @@ def main():
             check(_vb in _svg223,
                   "seed %d 画布高度按 part 留白（#152）：%s" % (_sd, _vb))
 
+    group("[224] v1.340.1 注记抬升按 part 自身弧线（#153）")
+    # 随机小曲 rich seed 50041：v1.340.0 把上方弧线混进系统级 arcInk[sys]
+    # （top 已加 partOffset），注记抬升段又按 part 迭代并减回 partOffset：
+    # part1 的弧顶（绝对位）被 part2 的 partOffset 减成 -166，pTop 暴涨，
+    # sysExtraForTop 误判整系统下移 137px（281 处坐标错）。#153 按 (sys,pi)
+    # 分开存弧线，判注记只看本 part 自己的弧。
+    _b64_224 = 'TVRoZAAAAAYAAQAEAeBNVHJrAAAAOAD/AwlDb25kdWN0b3IA/1EDBhqAAP9YBAYDGAgA/1kC/AGhYP9YBAkDGAiQcP9YBAYDGAgA/y8ATVRyawAAAP0A/wMETGVhZADASYJokEceAJA7HoFwgEdAAIA7QACQR248gEdAAJBISINggEhAAJBIHgCQSx6BcIBIQACAS0AAkElQPIBJQACQM2CLIIAzQACQVGCLIIBUQACQQi08gEJAAJA+LYFwgD5AAJBCboFwgEJAAJBCUDyAQkAAkENQPIBDQACQRR6BcIBFQACQRG6CaIBEQACQRXgAkDl4PIBFQACAOUAAkElAgmiASUAAkEduAJBTboFwgEdAAIBTQHiQR1g8gEdAAJBGWDyARkAAkDEthVCAMUCCaJAvYHiAL0AAkDNAeIAzQACQM1A8gDNAAJA3YDyAN0AA/y8ATVRyawAAAHcA/wMFUGlhbm8AwQCLIJEvVwCRM2IAkTZVhVCBL0AAgTNAAIE2QIVQkSVOAJEoUACRLGOCaIElQACBKEAAgSxAiDiRL00AkTJiAJE2P5BwgS9AAIEyQACBNkAAkSo/AJEtSwCRMWGFUIEqQACBLUAAgTFAAP8vAE1UcmsAAACtAP8DBVdlZGdlAMIAAJJATYFwgkBAgXCSRUmBcIJFQIFwkjFGg2CCMUAAkkU+g2CCRUAAkkJCg2CCQkAAkjFJg2CCMUAAkjJYgXCCMkCBcJJHXINggkdAAJI9Y4Nggj1AAJI3RYNggjdAAJIxPYNggjFAAJJDQYNggkNAAJJAQYNggkBAAJI0ToNggjRAAJJHPIFwgkdAgXCSRF6DYIJEQACSM0OBcIIzQAD/LwA='
+    _m224 = os.path.join(tmp, "rich50041.mid")
+    _x224 = os.path.join(tmp, "rich50041.xml")
+    _s224 = os.path.join(tmp, "rich50041.svg")
+    open(_m224, "wb").write(base64.b64decode(_b64_224))
+    _rc224, _, _ = run(exe, _m224, "--musicxml", _x224, "--svg", _s224)
+    check(_rc224 == 0, "seed 50041 导出 XML/SVG 成功（#153）")
+    if _rc224 == 0:
+        _xr224 = ET.parse(_x224).getroot()
+        _sr224 = ET.parse(_s224).getroot()
+        from check_staff_svg import compare_counts, system_top_errors
+        check(compare_counts(_xr224, _sr224) == [],
+              "seed 50041 重音/符头/调号等计数与位置一致（#153，旧版 281 处）")
+        check(tie_position_errors(_xr224, _sr224) == [],
+              "seed 50041 延音线位置与镜像一致（#153）")
+        check(system_top_errors(_xr224, _sr224) == [],
+              "seed 50041 注记/系统块不被跨 part 弧线抬高（#153）")
+        _svg224 = open(_s224, encoding="utf-8").read()
+        check('viewBox="0 0 1030 1060"' in _svg224,
+              "seed 50041 画布高 1060（v1.340.0 回归 1197）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

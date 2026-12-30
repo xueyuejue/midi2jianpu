@@ -6269,6 +6269,75 @@ def self_test():
           _sys_top_ink(x_p0hi) == ([60], [0]),
           "#152 对照：part1 自己的音符不高（C4）时即便 part0 高音也不抬：%s %s"
           % (_sys_top_ink(x_p0hi), _ann_lift_by_part(x_p0hi)))
+    # ---- v1.340.1：注记抬升按 part 自身弧线（#153，v1.340.0 回归）----
+    # v1.340.0 把上方弧线混进系统级 arcInk[sys]（top 已加 partOffset），
+    # 注记抬升段又按 part 去迭代、把它减回 partOffset：part1 的弧顶（绝对
+    # 位）被 part2 的 partOffset 减成 -166，pTop 暴涨、系统整块下移 137px
+    # （seed 50041，281 处坐标错）。现在按 (sys, pi) 分开存，判注记只看本
+    # part 自己的弧；弧顶统一到系统基准只给 sysTopInk 用。
+    def _arc_part_xml(p1notes, p2body):
+        return ET.fromstring(
+            '<score-partwise><part-list>'
+            '<score-part id="P1"><part-name>A</part-name></score-part>'
+            '<score-part id="P2"><part-name>B</part-name></score-part>'
+            '</part-list>'
+            '<part id="P1"><measure number="1"><attributes>'
+            '<divisions>480</divisions>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+            + p1notes + '</measure></part>'
+            '<part id="P2"><measure number="1"><attributes>'
+            '<divisions>480</divisions>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+            + p2body + '</measure></part></score-partwise>')
+
+    def _half_tie(step, oc, typ):
+        return ('<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+                '<duration>960</duration><voice>1</voice><type>half</type>'
+                '<staff>1</staff><stem>up</stem>'
+                '<tie type="%s"/><notations><tied type="%s"/></notations>'
+                '</note>' % (step, oc, typ, typ))
+
+    # part1 两个 C7 半音上行 tie（朝上弧顶 -76 越出顶线）；part2 的 ff
+    # 在 x=296 与弧 [246,296] 相接：本 part 自己 C5 顶 -12 不低于字盒底
+    # -20 → 不抬本 part；part1 的弧计入 sysTopInk（76）。旧版会把 part1
+    # 的弧顶（绝对位 -76+0）拿 part2 的 partOffset 去减成 -232 当 pTop。
+    x_arc = _arc_part_xml(
+        _half_tie('C', 7, 'start') + _half_tie('C', 7, 'stop'),
+        '<direction placement="above"><direction-type><words>ff</words>'
+        '</direction-type></direction>'
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<duration>960</duration><voice>1</voice><type>half</type>'
+        '<staff>1</staff><stem>up</stem></note>'
+        '<note><pitch><step>C</step><octave>5</octave></pitch>'
+        '<duration>960</duration><voice>1</voice><type>half</type>'
+        '<staff>1</staff><stem>up</stem></note>')
+    _ti_arc, _lf_arc = _sys_top_ink(x_arc)
+    check(_lf_arc == [0] and _ann_lift_by_part(x_arc) == {(0, 0): 0, (0, 1): 0},
+          "#153：part1 的上方弧不把 part2 的 ff 抬走（lift=0）：%s %s"
+          % (_ti_arc, _ann_lift_by_part(x_arc)))
+    check(_ti_arc == [76],
+          "#153：系统顶墨迹仍按 part1 弧顶 + partOffset 计入（topInk=76）：%s" % _ti_arc)
+    check(any(a["text"] == "ff" and a["y"] == 208
+              for a in _expected_annotations(x_arc)),
+          "#153：part2 的 ff 落回 y=208（旧版被抬成 159）")
+    # 对照：part2 自己也有一条越顶线的圆滑线（C7 与 C7 之间的 slur）→
+    # 只按 part2 自己的弧顶抬 part2 的注记（lift=4，与 part1 无关）。
+    x_self_arc = _arc_part_xml(
+        _half_tie('C', 7, 'start') + _half_tie('C', 7, 'stop'),
+        '<direction placement="above"><direction-type><words>ff</words>'
+        '</direction-type></direction>'
+        '<note><pitch><step>C</step><octave>7</octave></pitch>'
+        '<duration>960</duration><voice>1</voice><type>half</type>'
+        '<staff>1</staff><stem>up</stem>'
+        '<notations><slur type="start" number="1"/></notations></note>'
+        '<note><pitch><step>C</step><octave>7</octave></pitch>'
+        '<duration>960</duration><voice>1</voice><type>half</type>'
+        '<staff>1</staff><stem>up</stem>'
+        '<notations><slur type="stop" number="1"/></notations></note>')
+    _ti_self, _lf_self = _sys_top_ink(x_self_arc)
+    check(_lf_self == [83] and _ann_lift_by_part(x_self_arc) == {(0, 0): 0, (0, 1): 83},
+          "#153：part2 自己的 C7 与 ff 相交 → 只按本 part 的 pTop 抬 83：%s %s"
+          % (_ti_self, _ann_lift_by_part(x_self_arc)))
     # ---- v1.328.0：系统块顶兜住高音墨迹与注记（#140）----
     hi_xml = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'

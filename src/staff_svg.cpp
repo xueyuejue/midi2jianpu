@@ -2383,20 +2383,23 @@ std::string render(const std::vector<SvgPart>& parts) {
     // 弧线计划（#141）：与绘制共用同一份配对/续接/几何，y 相对 yTop。
     const ArcPlan arcs = planArcs(parts, staffGapSys);
     const RigTable drawRigs = buildArcRigs(arcs, parts, systems);
-    // 弧线 y 相对各自 part 的 yTop；同一系统多个 part 时把本 part 的
-    // partOffset 一并加上，统一到「系统顶谱表 yTop」基准再与注记比较。
-    std::vector<std::vector<UpInk>> arcInk(systems);
+    // 弧线 y 相对各自 part 的 yTop（#152）：按 (sys, pi) 分开存，不混进
+    // 系统级容器。产品与判据两侧同口径——
+    //   * 判「注记是否真被本 part 向上墨迹压住」只取本 (sys, pi) 的弧；
+    //   * 判「本系统最高上沿」取各 part 弧顶 + 本 part 的 partOffset（统一
+    //     到系统顶谱表 yTop 基准）后的最大值。
+    // 旧版只建一个系统级 arcInk[sys] 并把 partOffset 烘进 top，注记抬升段
+    // 再按 part 去迭代它：part 1 的弧顶（绝对位）被 part 2 的 partOffset
+    // 减成 -166，令 pTop 暴涨、sysExtraForTop 误判整系统下移 137px（seed
+    // 50041，v1.340.0 回归）。
+    std::vector<std::vector<std::vector<UpInk>>> arcInkPi(
+        systems, std::vector<std::vector<UpInk>>(parts.size()));
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
-            int partOffset = 0;
-            for (size_t q = 0; q < pi; ++q) partOffset += partHSys[sys][q];
             auto pushArc = [&](const ArcEvent& ev) {
                 if (!ev.stop) return;
-                const size_t before = arcInk[sys].size();
                 arcUpInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2,
-                         ev.side, arcInk[sys]);
-                for (size_t k = before; k < arcInk[sys].size(); ++k)
-                    arcInk[sys][k].top += partOffset;
+                         ev.side, arcInkPi[sys][pi]);
             };
             for (int col = 0; col < BARS_PER_SYSTEM; ++col)
                 for (size_t ni = 0; ni < arcs.notes[sys][pi][col].size(); ++ni)
@@ -2407,8 +2410,13 @@ std::string render(const std::vector<SvgPart>& parts) {
     }
     std::vector<int> sysTopInk(systems, 0);
     for (int sys = 0; sys < systems; ++sys) {
-        for (const auto& ink : arcInk[sys]) {
-            if (-ink.top > sysTopInk[sys]) sysTopInk[sys] = -ink.top;
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            int partOffset = 0;
+            for (size_t q = 0; q < pi; ++q) partOffset += partHSys[sys][q];
+            for (const auto& ink : arcInkPi[sys][pi]) {
+                const int up = -(ink.top + partOffset);
+                if (up > sysTopInk[sys]) sysTopInk[sys] = up;
+            }
         }
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
@@ -2476,10 +2484,10 @@ std::string render(const std::vector<SvgPart>& parts) {
                     }
                 }
             }
-            int partOffset = 0;
-            for (size_t q = 0; q < pi; ++q) partOffset += partHSys[sys][q];
-            for (const auto& ink : arcInk[sys]) {
-                const int top = ink.top - partOffset;
+            // 只取本 part 自己的上方弧线（top 相对本 part yTop，与判据
+            // _arc_up_by_part 同口径）；系统级容器不能拿来按 part 用。
+            for (const auto& ink : arcInkPi[sys][pi]) {
+                const int top = ink.top;
                 if (top >= 0) continue;
                 up.push_back(UpInk{ink.x1, ink.x2, top});
                 if (-top > pTop) pTop = -top;
