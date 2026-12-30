@@ -1955,6 +1955,7 @@ def _layout_measure(meas):
 
 _SYS_EXTRA_CACHE = {}
 _TOP_INK_CACHE = {}
+_LIFT_BY_PART_CACHE = {}
 _ART_PUSH_CACHE = {}
 
 
@@ -2091,10 +2092,13 @@ def _arc_up_slices(xml_root):
     return out
 
 def _sys_top_ink(xml_root):
-    """系统顶谱表最高上沿与注记抬升量（#140，v1.328.0）：staff_svg.cpp 的
-    sysTopInk / annLift 镜像。用 _up_ink（#138 的 staffUpInk 镜像）按本系统
-    已撑开的 gap 换算到相对 yTop 的上伸量，再按 x 区间逐对判注记是否真与
-    上墨迹交叠；返回 (top_ink, lift) 两个按系统的列表。"""
+    """系统顶谱表最高上沿与注记抬升量（#140，v1.328.0；#152 起按 part）：
+    staff_svg.cpp 的 sysTopInk / annLiftPi 镜像。用 _up_ink（#138 的
+    staffUpInk 镜像）按本系统已撑开的 gap 换算到相对 yTop 的上伸量，再按
+    x 区间逐对判注记是否真与「本 part 自己」的向上墨迹或本 part 上方弧线
+    交叠；返回 (top_ink, lift)：top_ink 为按系统（各 part 取最大，供系统
+    上方留白），lift 为按系统的注记抬升上界（各 part 的最大值），按 part
+    的抬升见 _ann_lift_by_part。"""
     key = id(xml_root)
     hit = _TOP_INK_CACHE.get(key)
     if hit is not None and hit[0] is xml_root:
@@ -2103,74 +2107,91 @@ def _sys_top_ink(xml_root):
     parts = xml_root.findall("part")
     systems = len(part_h)
     state = _clef_state_by_part(xml_root)
-    arc_slices = _arc_up_slices(xml_root)
+    arc_by_part = _arc_up_by_part(xml_root, gap)
     art_push = _art_push_by_note(xml_root)
-    top_ink = [0] * systems
+    # 先按 part 汇总本 part 的向上墨迹切片（x 绝对、top 相对本 part yTop）
+    up_by_part = {}
     for sys in range(systems):
-        for _x1, _x2, top in arc_slices[sys]:
-            if -top > top_ink[sys]:
-                top_ink[sys] = -top
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
             g = gap[sys][pi]
-            for mi in range(sys * BARS_PER_SYSTEM,
-                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+            up = []
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
                 meas = measures[mi]
                 staves, clef1 = state[pi][mi]
+                mleft = _LEFT + _LABEL + col * _MEAS_W
                 ap_map = art_push.get((sys, pi, mi), ())
                 for st in range(1, staves + 1):
                     for x1, x2, top in _up_ink(meas, staves, clef1, st, ap_map):
-                        up = -((st - 1) * g + top)
-                        if up > top_ink[sys]:
-                            top_ink[sys] = up
-    lift = [0] * systems
+                        rel_top = (st - 1) * g + top
+                        if rel_top >= 0:
+                            continue
+                        up.append((mleft + x1, mleft + x2, rel_top))
+            up.extend(arc_by_part.get((sys, pi), ()))
+            if up:
+                up_by_part[(sys, pi)] = up
+    top_ink = [0] * systems
+    for (sys, _pi), up in up_by_part.items():
+        for _x1, _x2, top in up:
+            if -top > top_ink[sys]:
+                top_ink[sys] = -top
+    lift_by_part = {}
     for sys in range(systems):
-        if top_ink[sys] <= 0:
-            continue
         for pi, part in enumerate(parts):
-            if lift[sys]:
-                break
+            up = up_by_part.get((sys, pi))
+            if not up:
+                lift_by_part[(sys, pi)] = 0
+                continue
+            ptop = 0
+            for _x1, _x2, top in up:
+                if -top > ptop:
+                    ptop = -top
+            plift = 0
             measures = part.findall("measure")
-            g = gap[sys][pi]
-            for mi in range(sys * BARS_PER_SYSTEM,
-                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
-                if lift[sys]:
-                    break
+            for col in range(BARS_PER_SYSTEM):
+                mi = sys * BARS_PER_SYSTEM + col
+                if mi >= len(measures):
+                    continue
                 meas = measures[mi]
-                staves, clef1 = state[pi][mi]
+                mleft = _LEFT + _LABEL + col * _MEAS_W
                 places, _ = _layout_measure(meas)
-                for a, pl in zip(_measure_anns(meas), places):
+                for pl in places:
                     if pl["row"] < 0:
                         continue
                     ay_bottom = -_ANN_BASE - pl["row"] * _ANN_ROW_STEP + 2
-                    ax1, ax2 = pl["xrel"], pl["xrel"] + pl["width"]
-                    ap_map = art_push.get((sys, pi, mi), ())
-                    for st in range(1, staves + 1):
-                        for ix1, ix2, top in _up_ink(meas, staves, clef1, st, ap_map):
-                            rel_top = (st - 1) * g + top
-                            if ax1 >= ix2 or ax2 <= ix1:
-                                continue
-                            if ay_bottom > rel_top:
-                                lift[sys] = top_ink[sys]
-                                break
-                        if lift[sys]:
+                    ax1, ax2 = mleft + pl["xrel"], mleft + pl["xrel"] + pl["width"]
+                    for ix1, ix2, top in up:
+                        # #148：闭区间相交（端点相接也算压住，判据 80 点采样）
+                        if ax1 > ix2 or ax2 < ix1:
+                            continue
+                        if ay_bottom > top:
+                            plift = ptop
                             break
-                    # #141：上方连音线 / 延音线弧顶（绝对 x，已统一到系统顶基准）
-                    if not lift[sys]:
-                        mleft = _LEFT + _LABEL + (mi - sys * BARS_PER_SYSTEM) * _MEAS_W
-                        abx1, abx2 = mleft + ax1, mleft + ax2
-                        for ix1, ix2, top in arc_slices[sys]:
-                            # #148：闭区间相交（端点相接也算压住，判据 80 点采样）
-                            if abx1 > ix2 or abx2 < ix1:
-                                continue
-                            if ay_bottom > top:
-                                lift[sys] = top_ink[sys]
-                                break
-                    if lift[sys]:
+                    if plift:
                         break
+                if plift:
+                    break
+            lift_by_part[(sys, pi)] = plift
+    lift = [0] * systems
+    for (sys, _pi), lv in lift_by_part.items():
+        if lv > lift[sys]:
+            lift[sys] = lv
+    _LIFT_BY_PART_CACHE[key] = (xml_root, lift_by_part)
     val = (top_ink, lift)
     _TOP_INK_CACHE[key] = (xml_root, val)
     return val
+
+
+def _ann_lift_by_part(xml_root):
+    """按 part 的注记抬升量（#152）：_sys_top_ink 顺带填入的缓存。"""
+    _sys_top_ink(xml_root)
+    hit = _LIFT_BY_PART_CACHE.get(id(xml_root))
+    if hit is not None and hit[0] is xml_root:
+        return hit[1]
+    return {}
 
 
 def _sys_extra(xml_root):
@@ -2212,7 +2233,7 @@ def _expected_annotations(xml_root):
     parts = xml_root.findall("part")
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
-    _, lift = _sys_top_ink(xml_root)
+    lift_by_part = _ann_lift_by_part(xml_root)
     block_h, part_h, gap, block_start, shift = _glyph_layout(xml_root)
     out = []
     for sys in range(systems):
@@ -2235,7 +2256,8 @@ def _expected_annotations(xml_root):
                         cls=cls, kind=a["kind"], wedge_type=a.get("wedge_type", ""),
                         tick=a["tick"], offset=a["offset"], row=pl["row"],
                         staff=a["staff"], x=x0 + pl["xrel"],
-                        y=y_top - lift[sys] - _ANN_BASE - pl["row"] * _ANN_ROW_STEP,
+                        y=y_top - lift_by_part.get((sys, pi), 0) - _ANN_BASE
+                        - pl["row"] * _ANN_ROW_STEP,
                         width=pl["width"], text=pl["text"],
                         group=(sys, pi, mi)))
     return out
@@ -6180,6 +6202,73 @@ def self_test():
     _, g_sg, _, _, _ = _lyric_layout(_sg_xml)
     check(g_sg[0][0] == 81 + _LYRIC_CLEAR + 5,
           "#138 判据方向：带底 81 与 A3 顶 -5 只差 CLEAR 时撑到 gap=89（旧版 85）：%s" % g_sg[0][0])
+    # ---- v1.340.0：注记抬升按 part 自身墨迹（#152）----
+    # 旧版 annLift 是整系统一把尺子（sysTopInk 取所有 part 向上墨迹的 max）：
+    # 只要系统里任一 part 有高音越出顶线，每个 part 的注记都被按它抬走。
+    # seed 50031 的 part1 自己的上沿只有 -20（C5 顶 -12 未与 ff 字盒底 -20
+    # 相交），却被 part0 的高音抬到 y=230 压住自己的符头/加线；seed 50037
+    # 的 part1 被自己的弧顶 -36 抬走 36 压住 tie。新版按 part 汇总各自的向上
+    # 墨迹与上方弧线，只有本 part 的墨迹与注记真交叠才抬本 part 的注记。
+    def _ann_parts(p1note, p2note, p2dir=None):
+        def dirstr(t):
+            return ('' if not t else
+                    '<direction placement="above"><direction-type><words>%s</words>'
+                    '</direction-type></direction>' % t)
+        return ET.fromstring(
+            '<score-partwise><part-list>'
+            '<score-part id="P1"><part-name>A</part-name></score-part>'
+            '<score-part id="P2"><part-name>B</part-name></score-part>'
+            '</part-list>'
+            '<part id="P1"><measure number="1"><attributes>'
+            '<divisions>480</divisions>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+            + p1note + '</measure></part>'
+            '<part id="P2"><measure number="1"><attributes>'
+            '<divisions>480</divisions>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+            + dirstr(p2dir) + p2note + '</measure></part></score-partwise>')
+
+    def _whole(st, oc):
+        return ('<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+                '<duration>1920</duration><voice>1</voice><type>whole</type>'
+                '<staff>1</staff></note>' % (st, oc))
+
+    # 对照：part0 高音 C7 把系统顶墨迹抬到 60，part1 的 ff 在 x=246 与 part1
+    # 自己的 C5（顶 -12）不相交（字盒底 -20 不低于 -12）→ part1 不抬，y=192。
+    x_hi_ff = _ann_parts(_whole('C', 7), _whole('C', 5), 'ff')
+    ti_hi_ff, lf_hi_ff = _sys_top_ink(x_hi_ff)
+    check(ti_hi_ff == [60] and lf_hi_ff == [0] and
+          _ann_lift_by_part(x_hi_ff) == {(0, 0): 0, (0, 1): 0},
+          "#152 对照：part0 高音 C7 撑系统顶墨迹到 60，但 part1 注记不受它抬（lift=0）：%s %s"
+          % (ti_hi_ff, _ann_lift_by_part(x_hi_ff)))
+    ann_hi_ff = _expected_annotations(x_hi_ff)
+    check(any(a["text"] == "ff" and a["y"] == 192 for a in ann_hi_ff),
+          "#152 对照：part1 的 ff 落 y=192（不随 part0 高音抬）")
+    # 自己的高音 C7 与 ff 真相交（顶 -60 低于字盒底 -20）→ part1 抬 60，y=159。
+    x_self_hi = _ann_parts(_whole('C', 5), _whole('C', 7), 'ff')
+    check(_ann_lift_by_part(x_self_hi) == {(0, 0): 0, (0, 1): 60} and
+          _sys_top_ink(x_self_hi) == ([60], [60]),
+          "#152：part1 自己的 C7（上伸 60）与 ff 相交 → 按 part 抬 60：%s %s"
+          % (_sys_top_ink(x_self_hi), _ann_lift_by_part(x_self_hi)))
+    check(any(a["text"] == "ff" and a["y"] == 159
+              for a in _expected_annotations(x_self_hi)),
+          "#152：part1 抬 60 后的 ff 基线 y=159")
+    # 两边都有高音：part0 C8（-95）、part1 C7（-60）→ 系统 topInk 仍取最大 95，
+    # 但 part1 的 lift 只按自己的 60（旧版整系统 95 把它多抬 35px）。
+    x_both = _ann_parts(_whole('C', 8), _whole('C', 7), 'ff')
+    check(_sys_top_ink(x_both) == ([95], [60]) and
+          _ann_lift_by_part(x_both) == {(0, 0): 0, (0, 1): 60},
+          "#152：两边都有高音时 topInk=95（系统）而 lift=60（按 part，旧版 95）：%s %s"
+          % (_sys_top_ink(x_both), _ann_lift_by_part(x_both)))
+    check(any(a["text"] == "ff" and a["y"] == 167
+              for a in _expected_annotations(x_both)),
+          "#152：两边高音不把 part1 的 ff 多抬 35px（旧版整系统 95）")
+    # part0 高音 + part1 低音 C4（顶 +12，无向上墨迹）：part1 完全不抬，y=192。
+    x_p0hi = _ann_parts(_whole('C', 7), _whole('C', 4), 'ff')
+    check(_ann_lift_by_part(x_p0hi) == {(0, 0): 0, (0, 1): 0} and
+          _sys_top_ink(x_p0hi) == ([60], [0]),
+          "#152 对照：part1 自己的音符不高（C4）时即便 part0 高音也不抬：%s %s"
+          % (_sys_top_ink(x_p0hi), _ann_lift_by_part(x_p0hi)))
     # ---- v1.328.0：系统块顶兜住高音墨迹与注记（#140）----
     hi_xml = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'

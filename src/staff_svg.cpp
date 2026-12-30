@@ -2446,63 +2446,81 @@ std::string render(const std::vector<SvgPart>& parts) {
             if (sys < systems) sysRows[sys] = std::max(sysRows[sys], rows);
         }
     }
-    // 注记与顶谱表向上墨迹的碰撞判定（#140）：与 #138 同理，按 x 区间
-    // 逐对判，只有真交叠才把该系统注记整组抬到最高墨迹之上；否则注记
-    // 与整张谱逐字节不变。
-    std::vector<int> annLift(systems, 0);
+    // 注记与顶谱表向上墨迹的碰撞判定（#140 / #152）：按 x 区间逐对判，
+    // 只有真交叠才抬注记；抬升量改为「本 part 自身」的向上墨迹（#152：
+    // 旧版用整个系统的 sysTopInk，part 1 的注记会被 part 0 的墨迹抬走
+    // 反而压住自己 part 的音符——seed 50031 的 ff 被抬 40 后落到 230，
+    // 压住本 part 符头/加线；seed 50037 的 p 被抬 40 压住本 part tie）。
+    std::vector<std::vector<int>> annLiftPi(parts.size());
+    for (size_t pi = 0; pi < parts.size(); ++pi)
+        annLiftPi[pi].assign(systems, 0);
     for (int sys = 0; sys < systems; ++sys) {
-        if (sysTopInk[sys] <= 0) continue;
-        for (size_t pi = 0; pi < parts.size() && !annLift[sys]; ++pi) {
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
             const SvgPart& p = parts[pi];
             const int gap = staffGapSys[sys][pi];
-            for (int col = 0; col < BARS_PER_SYSTEM && !annLift[sys]; ++col) {
+            // 本 part 在本系统的向上墨迹切片：x 绝对，top 相对本 part yTop
+            std::vector<UpInk> up;
+            int pTop = 0;
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
                 const int mi = sys * BARS_PER_SYSTEM + col;
                 if (mi >= (int)p.measures.size()) continue;
                 const SvgMeasure& m = p.measures[mi];
+                const int mleft = LEFT + LABEL + col * MEAS_W;
+                for (int st = 1; st <= m.staves; ++st) {
+                    for (const auto& ink : staffUpInk(
+                             m, st, artPushSys[sys][pi][mi % BARS_PER_SYSTEM])) {
+                        const int top = (st - 1) * gap + ink.top;
+                        if (top >= 0) continue;
+                        up.push_back(UpInk{mleft + ink.x1, mleft + ink.x2, top});
+                        if (-top > pTop) pTop = -top;
+                    }
+                }
+            }
+            int partOffset = 0;
+            for (size_t q = 0; q < pi; ++q) partOffset += partHSys[sys][q];
+            for (const auto& ink : arcInk[sys]) {
+                const int top = ink.top - partOffset;
+                if (top >= 0) continue;
+                up.push_back(UpInk{ink.x1, ink.x2, top});
+                if (-top > pTop) pTop = -top;
+            }
+            if (pTop <= 0) continue;
+            for (int col = 0; col < BARS_PER_SYSTEM && !annLiftPi[pi][sys]; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi >= (int)p.measures.size()) continue;
+                const SvgMeasure& m = p.measures[mi];
+                const int mleft = LEFT + LABEL + col * MEAS_W;
                 for (const auto& pl : annPlace[pi][mi]) {
                     if (pl.row < 0) continue;
-                    // 注记字盒下沿相对 yTop；上墨迹占 [relTop, 0]
+                    // 注记字盒下沿相对 yTop；上墨迹占 [top, 0]
                     const int ayBottom = -ANN_BASE - pl.row * ANN_ROW_STEP + 2;
-                    const int ax1 = pl.xrel, ax2 = pl.xrel + pl.width;
-                    for (int st = 1; st <= m.staves && !annLift[sys]; ++st) {
-                        for (const auto& ink : staffUpInk(
-                                 m, st, artPushSys[sys][pi][mi % BARS_PER_SYSTEM])) {
-                            const int relTop = (st - 1) * gap + ink.top;
-                            if (ax1 >= ink.x2 || ax2 <= ink.x1) continue;
-                            if (ayBottom > relTop) {
-                                annLift[sys] = sysTopInk[sys];
-                                break;
-                            }
+                    const int ax1 = mleft + pl.xrel, ax2 = mleft + pl.xrel + pl.width;
+                    for (const auto& ink : up) {
+                        // 判据是「含端点」的闭区间相交（判据尺子 80 点采样，
+                        // 端点 x=456 恰落在注记左缘 456 上）：边界相接也算压住，
+                        // 故用严格 > / < 判分离（#148，seed 18041/18074）。
+                        if (ax1 > ink.x2 || ax2 < ink.x1) continue;
+                        if (ayBottom > ink.top) {
+                            annLiftPi[pi][sys] = pTop;
+                            break;
                         }
                     }
-                    // #141：上方连音线 / 延音线的弧顶同样会穿过注记带，
-                    // 弧线 x 已是绝对坐标，注记 x 需加上小节左缘。
-                    if (!annLift[sys]) {
-                        const int abx1 = LEFT + LABEL + col * MEAS_W + ax1;
-                        const int abx2 = LEFT + LABEL + col * MEAS_W + ax2;
-                        for (const auto& ink : arcInk[sys]) {
-                            // 判据是「含端点」的闭区间相交（判据尺子 80 点采样，
-                            // 端点 x=456 恰落在注记左缘 456 上）：边界相接也算压住，
-                            // 故用严格 > / < 判分离（#148，seed 18041/18074）。
-                            if (abx1 > ink.x2 || abx2 < ink.x1) continue;
-                            if (ayBottom > ink.top) {
-                                annLift[sys] = sysTopInk[sys];
-                                break;
-                            }
-                        }
-                    }
+                    if (annLiftPi[pi][sys]) break;
                 }
             }
         }
     }
     // 每个系统下移「自身及之前各系统所需留白」之和：系统 s 的顶部离上
     // 一系统块底 = SYSTEM_GAP + 本系统所需留白，上一系统内容不会被压。
+    // 注记抬升量取本系统各 part 的最大值（#152：旧版是一把系统级 annLift）。
     std::vector<int> sysShift(systems, 0);
     int extraTotal = 0;
     for (int s = 0; s < systems; ++s) {
-        extraTotal += sysExtraForTop(sysRows[s], sysTopInk[s], annLift[s]);
+        int lift = 0;
+        for (size_t pi = 0; pi < parts.size(); ++pi)
+            if (annLiftPi[pi][s] > lift) lift = annLiftPi[pi][s];
+        extraTotal += sysExtraForTop(sysRows[s], sysTopInk[s], lift);
         sysShift[s] = extraTotal;
-
     }
     const int W = LEFT + LABEL + BARS_PER_SYSTEM * MEAS_W + LEFT;
     int blocksTotal = 0;
@@ -2575,8 +2593,9 @@ std::string render(const std::vector<SvgPart>& parts) {
                     if (pl.row < 0) continue;
                     const SvgAnn& a = m.anns[ai];
                     const int ax = x + pl.xrel;
-                    // 注记排在本系统最高墨迹之上（lift=0 时与旧版逐位相同）
-                    const int ay = yTop - annLift[sys] - ANN_BASE
+                    // 注记排在本 part 最高墨迹之上（lift=0 时与旧版逐位相同；
+                    // #152 起按 part 自身墨迹算，不再被同系统其它 part 抬走）
+                    const int ay = yTop - annLiftPi[pi][sys] - ANN_BASE
                                    - pl.row * ANN_ROW_STEP;
                     if (a.kind == AnnKind::Wedge) {
                         // 渐强「<」左窄右宽、渐弱「>」左宽右窄；中轴在基线

@@ -18558,6 +18558,78 @@ int main() {
                   sg.find("class=\"staff\" x1=\"150\" y1=\"145\"") == std::string::npos,
                   "#138 判据方向：歌词带底 81 与 A3 墨迹顶 -5 仅差 CLEAR，新撑 gap 89（顶 149，旧版 145）");
         }
+        // v1.340.0: #152 注记抬升按 part 自身墨迹。
+        // 旧版 annLift 是整个系统一把尺子（sysTopInk 取所有 part 向上墨迹的
+        // max）：只要系统里任一 part 有高音越出顶线，每个 part 的注记都被按它
+        // 抬走——seed 50031 的 part1 自己的上沿只有 -20，ff 却被 part0 的
+        // 高音抬到 y=230 压住本 part 的符头/加线；seed 50037 的 p 被抬 40
+        // 压住本 part tie。新版按 part 汇总各自的向上墨迹与本 part 上方弧线，
+        // 只有本 part 的墨迹与注记真交叠才抬本 part 的注记。
+        {
+            auto annParts = [](const std::string& p1, const std::string& p2) {
+                std::string x =
+                    "<score-partwise version=\"4.0\"><part-list>"
+                    "<score-part id=\"P1\"><part-name>A</part-name></score-part>"
+                    "<score-part id=\"P2\"><part-name>B</part-name></score-part>"
+                    "</part-list>";
+                auto body = [](const char* id, const std::string& dir,
+                               const std::string& notes) {
+                    std::string b = "<part id=\"";
+                    b += id;
+                    b += "\"><measure number=\"1\"><attributes><divisions>480"
+                         "</divisions><clef number=\"1\"><sign>G</sign><line>2"
+                         "</line></clef></attributes>";
+                    b += dir;
+                    b += notes;
+                    b += "</measure></part>";
+                    return b;
+                };
+                const std::string ff =
+                    "<direction placement=\"above\"><direction-type><words>ff"
+                    "</words></direction-type></direction>";
+                x += body("P1", "", p1);
+                x += body("P2", ff, p2);
+                x += "</score-partwise>";
+                return x;
+            };
+            auto whole = [](const char* step, int oct) {
+                std::string s = "<note><pitch><step>";
+                s += step;
+                s += "</step><octave>";
+                s += std::to_string(oct);
+                s += "</octave></pitch><duration>1920</duration><voice>1"
+                     "</voice><type>whole</type><staff>1</staff></note>";
+                return s;
+            };
+            // 对照：part0 高音 C7（上伸 60）撑系统顶墨迹，part1 自己的 C5 顶 -12
+            // 与 ff 字盒底 -20 不相交 → part1 不抬，ff 落 y=192（旧版 159）。
+            const std::string a1 =
+                renderStaffSvg(annParts(whole("C", 7), whole("C", 5)));
+            check(a1.find("data-kind=\"words\" data-tick=\"0\" data-offset=\"0\" "
+                          "data-row=\"0\" data-staff=\"1\">ff</text>") != std::string::npos &&
+                  a1.find("x=\"246\" y=\"192\"") != std::string::npos &&
+                  a1.find("x=\"246\" y=\"159\"") == std::string::npos,
+                  "#152 对照：part0 高音不把 part1 的 ff 抬高（落 y=192，旧版 159）");
+            // part1 自己的 C7（上伸 60）与 ff 真交叠 → part1 抬 60，y=159。
+            const std::string a2 =
+                renderStaffSvg(annParts(whole("C", 5), whole("C", 7)));
+            check(a2.find("x=\"246\" y=\"159\"") != std::string::npos &&
+                  a2.find("viewBox=\"0 0 1030 451\"") != std::string::npos,
+                  "#152：part1 自己的 C7 与 ff 交叠 → 按 part 抬 60（y=159，画布 451）");
+            // 两边都有高音：part0 C8（-95）、part1 C7（-60）→ part1 只按自己的
+            // 60 抬（y=167），旧版整系统 95 把它多抬 35px 到 y=132。
+            const std::string a3 =
+                renderStaffSvg(annParts(whole("C", 8), whole("C", 7)));
+            check(a3.find("x=\"246\" y=\"167\"") != std::string::npos &&
+                  a3.find("viewBox=\"0 0 1030 459\"") != std::string::npos,
+                  "#152：两边高音时 part1 只按自己 60 抬（y=167，旧版 132）");
+            // part0 高音 + part1 低音 C4（无向上墨迹）：part1 不抬，y=192。
+            const std::string a4 =
+                renderStaffSvg(annParts(whole("C", 7), whole("C", 4)));
+            check(a4.find("x=\"246\" y=\"192\"") != std::string::npos &&
+                  a4.find("viewBox=\"0 0 1030 424\"") != std::string::npos,
+                  "#152 对照：part1 音符不高（C4）时即便 part0 高音也不抬（y=192）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }
