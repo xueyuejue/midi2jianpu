@@ -9910,6 +9910,30 @@ def main():
         check('viewBox="0 0 1030 1060"' in _svg224,
               "seed 50041 画布高 1060（v1.340.0 回归 1197）")
 
+    group("[225] v1.341.0 跨声部注记避让向下墨迹（#154）")
+    # 丰富随机探针 seed 50048：part1 的「Chorus 2 / Cdim」注记落在 part0
+    # 低音谱表的低音符头 / 下加线 / 符干 / 演奏法上（22 处）。#154 把上一
+    # part 块高按 x 交叠撑到 need，注记与上一 part 的向下墨迹及向下弧线
+    # 一并错开。
+    _b64_225 = 'TVRoZAAAAAYAAQADAeBNVHJrAAAAmQD/AwlDb25kdWN0b3IA/1EDB6EgAP9YBAQDGAgA/1kCAgGPAP9YBAMCGAgA/wZI6LaF6ZW/5Lit5paH5q616JC95ZCN56ew6LaF6ZW/5Lit5paH5q616JC95ZCN56ew6LaF6ZW/5Lit5paH5q616JC95ZCN56ewAP8GCENob3J1cyAyoWD/WAQMAxgIlkD/WAQEAxgIAP8vAE1UcmsAAAFwAP8DBVBpYW5vAMAoAJBLHgCQTx4AsAscg2CAS0AAgE9AAJBKLTyASkAAkE5QgXCATkA8kFJ4eIBSQACQQG54gEBAAJA+QHiAPkAAkDpAAJA9QHiAOkAAgD1AAJA8SHiAPEAAkEBIPIBAQACQQUA8gEFAAJBCboFwgEJAAJBCYHiAQkAAkCUegXCAJUAAkCRugXCAJEAAkCRIPIAkQACQJkA8gCZAAJAqSACQNkg8gCpAAIA2QACQKXiCaIApQACQJ0CBcIAnQACQJWA8gCVAAJAkQACQJ0A8gCRAAIAnQACQJkA8gCZAAJArLYsggCtAAJBBeIJogEFAAJA9SHiAPUAAkD9gAJBLYDyAP0AAgEtAAJBAHoVQgEBAPJA/bniAP0AAkDJug2CAMkAAkDEtALALXYVQgDFAAJAvLYJogC9AAJAtHodAgC1AAJAvHjyAL0CBcJAtQACQOUA8gC1AAIA5QACQLliHQIAuQAD/LwBNVHJrAAAA1wD/AwVXZWRnZQDCAACSNF6DYII0QACSN0SBcII3QIFwkj9XgXCCP0CBcJIyPINggjJAAJI/Q4Nggj9AAJIxXINggjFAAJJCTIFwgkJAgXCSR0SDYIJHQACSOz+BcII7QIFwkkRRgXCCRECBcJJGWINggkZAAJI/RINggj9AAJI2XIFwgjZAgXCSPWGBcII9QIFwkjxVgXCCPECBcJI1VINggjVAAJJETINggkRAAJI4YoNggjhAAJI2TYFwgjZAgXCSP0iBcII/QIFwkjpGg2CCOkAA/y8A'
+    _m225 = os.path.join(tmp, "rich50048.mid")
+    _x225 = os.path.join(tmp, "rich50048.xml")
+    _s225 = os.path.join(tmp, "rich50048.svg")
+    open(_m225, "wb").write(base64.b64decode(_b64_225))
+    _rc225, _, _ = run(exe, _m225, "--musicxml", _x225, "--svg", _s225)
+    check(_rc225 == 0, "seed 50048 导出 XML/SVG 成功（#154）")
+    if _rc225 == 0:
+        _xr225 = ET.parse(_x225).getroot()
+        _sr225 = ET.parse(_s225).getroot()
+        from check_staff_svg import compare_counts, system_top_errors
+        check(compare_counts(_xr225, _sr225) == [],
+              "seed 50048 符头/小节线等计数与位置一致（#154）")
+        check(system_top_errors(_xr225, _sr225) == [],
+              "seed 50048 跨声部注记不压上一 part 音符 / 加线 / 弧线（#154，旧版 22 处）")
+        _svg225 = open(_s225, encoding="utf-8").read()
+        check('viewBox="0 0 1030 802"' in _svg225,
+              "seed 50048 画布高 802（旧版 778）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

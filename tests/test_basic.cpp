@@ -18706,6 +18706,43 @@ int main() {
                   b2.find("viewBox=\"0 0 1030 451\"") != std::string::npos,
                   "#153 对照：part2 自己高音时按本 part 抬 60（y=159，画布 451）");
         }
+        // v1.341.0: #154 下一 part 的注记带避开上一 part 向下墨迹。
+        // part0 大谱表低音 C2（下加线底 129、符头底 129 相对顶谱表顶线）；
+        // part1 同一 x=246 有 harmony（row0）+ ff（row1）。旧版 part_h=153，
+        // ff y=177（盒 168..179）压住下加线 y=174，和弦名 y=191 压住符头
+        // y=184 与加线共 3 处；#154 按 need=177 撑开上一 part 块高。
+        {
+            const std::string downXml =
+                "<score-partwise version=\"4.0\"><part-list>"
+                "<score-part id=\"P1\"><part-name>Piano</part-name></score-part>"
+                "<score-part id=\"P2\"><part-name>Chorus</part-name></score-part>"
+                "</part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>"
+                "<note><rest/><duration>1920</duration><voice>1</voice><type>whole</type>"
+                "<staff>1</staff></note>"
+                "<note><pitch><step>C</step><octave>2</octave></pitch>"
+                "<duration>1920</duration><voice>2</voice><type>whole</type>"
+                "<staff>2</staff></note></measure></part>"
+                "<part id=\"P2\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>"
+                "<harmony><root><step>C</step></root><kind>major</kind></harmony>"
+                "<direction placement=\"above\"><direction-type><words>ff</words>"
+                "</direction-type></direction>"
+                "<note><pitch><step>C</step><octave>5</octave></pitch>"
+                "<duration>1920</duration><voice>1</voice><type>whole</type>"
+                "<staff>1</staff></note></measure></part></score-partwise>";
+            const std::string d = renderStaffSvg(downXml);
+            check(d.find("viewBox=\"0 0 1030 447\"") != std::string::npos &&
+                  d.find("x=\"246\" y=\"201\"") != std::string::npos &&
+                  d.find("x=\"246\" y=\"215\"") != std::string::npos,
+                  "#154：下一 part 注记带避开上一 part 下加线 / 符头（ff y=201，旧版 177）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }

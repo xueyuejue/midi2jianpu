@@ -1786,6 +1786,60 @@ std::vector<UpInk> staffUpInk(const SvgMeasure& m, int staff,
     return out;
 }
 
+// 谱表下方墨迹列（#154）：staffUpInk 的向下镜像，x 相对小节左缘、bot 相对
+// 本谱表顶线。按判据 system_top_errors 的四类墨迹盒同口径逐类取——符头
+// [nx±6, ny+5]、下方加线 [nx±10, lastLedger+1]、朝下符干 [nx+5..nx+7,
+// tip+1]、下方演奏法记号按 artBoxes 的真实盒。只用于「下一 part 的注记带
+// 不得压住上一 part 底部谱表向下伸出的墨迹」跨声部避让，不改任何音符坐标。
+struct DownInk {
+    int x1, x2, bot;
+};
+std::vector<DownInk> staffDownInk(const SvgMeasure& m, int staff,
+                                  const std::vector<int>& artPush = {}) {
+    const long total = measureTicks(m);
+    const int usable = MEAS_W - 110;
+    std::map<int, long> pen, lastX;
+    std::vector<int> nxv(m.notes.size());
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const auto& n = m.notes[ni];
+        int nx = 96;
+        if (n.chord) {
+            auto li = lastX.find(n.voice);
+            if (li != lastX.end()) nx = li->second;
+        } else {
+            nx = 96 + (int)(pen[n.voice] * usable / total);
+            pen[n.voice] += n.duration;
+            lastX[n.voice] = nx;
+        }
+        nxv[ni] = nx;
+    }
+    const SvgBeamPlan bp = planBeams(m, nxv, 0, 0);
+    std::vector<DownInk> out;
+    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+        const SvgNote& n = m.notes[ni];
+        if (n.rest || std::max(1, n.staff) != staff) continue;
+        const int ny = noteY(m, n, 0);
+        const int nx = nxv[ni];
+        out.push_back(DownInk{nx - 6, nx + 6, ny + 5});
+        if (ny >= 50) {
+            const int lastLedger = 50 + ((ny - 50) / LINE_STEP) * LINE_STEP;
+            out.push_back(DownInk{nx - 10, nx + 10, lastLedger + 1});
+        }
+        const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, 0);
+        if (n.type != "whole" && down) {
+            const int tip = bp.tipY[ni] ? bp.tipY[ni] : ny + BEAM_STEM;
+            out.push_back(DownInk{nx + 5, nx + 7, tip + 1});
+        }
+        if (!down && !n.articulations.empty()) {
+            const int ap = ni < artPush.size() ? artPush[ni] : 0;
+            const int ay = ny + ART_GAP + ap;
+            for (const auto& b : artBoxes(n, nx))
+                out.push_back(DownInk{b.x1, b.x2, ay + b.y2});
+        }
+    }
+    return out;
+}
+
 // 一段歌词的字盒（相对小节左缘的 x 区间 + 视觉行号，v1.326.0 / #138）：
 // 复刻 drawLyrics → placeLyric 的落位（右移避让 / 右缘截断 / 换行），
 // 给跨谱表避让提供「这一行的字到底占多宽」。返回 (x1, x2, row)。
@@ -2110,6 +2164,29 @@ void arcUpInk(bool tie, int x1, int y1, int x2, int y2, int side,
             xl = std::min(xl, xx); xr = std::max(xr, xx); top = std::min(top, yy);
         }
         if (top < 0) out.push_back(UpInk{xl, xr, top});
+    }
+}
+
+// 向下弧线的墨迹切片（#154）：arcUpInk 的向下镜像，返回 (xl, xr, bot)，
+// x 为绝对坐标、bot 相对本 part 顶谱表 yTop；供跨声部注记避让用，判据侧
+// _arc_up_by_part(..., downward=True) 同口径。
+void arcDownInk(bool tie, int x1, int y1, int x2, int y2, int side,
+                std::vector<DownInk>& out) {
+    if (side <= 0) return;
+    const ArcGeom g = arcSegGeom(tie, x1, y1, x2, y2, side);
+    const int N = 8;
+    for (int i = 0; i < N; ++i) {
+        const double t0 = (double)i / N, t1 = (double)(i + 1) / N;
+        int xl = INT_MAX, xr = INT_MIN, bot = INT_MIN;
+        for (int k = 0; k <= 4; ++k) {
+            const double t = t0 + (t1 - t0) * k / 4, u = 1 - t;
+            const int xx = (int)std::llround(u * u * g.x1 + 2 * u * t * g.qx +
+                                             t * t * g.x2);
+            const int yy = (int)std::llround(u * u * g.ay + 2 * u * t * g.qy +
+                                             t * t * g.by);
+            xl = std::min(xl, xx); xr = std::max(xr, xx); bot = std::max(bot, yy);
+        }
+        out.push_back(DownInk{xl, xr, bot});
     }
 }
 
@@ -2517,6 +2594,71 @@ std::string render(const std::vector<SvgPart>& parts) {
                 }
             }
         }
+    }
+    // 跨声部避让（#154，v1.341.0）：下一 part 的注记带不得压住上一 part
+    // 底部谱表向下伸出的墨迹（符头 / 加线 / 朝下符干 / 演奏法）。#151 管的是
+    // 反向（上一 part 歌词 vs 下一 part 向上墨迹），注记带此前只由
+    // sysExtraForTop 在系统顶整体下移，同一系统块内 part 边界却没有避让：
+    // 丰富随机探针 seed 50048 的 part1「Chorus 2」压住 part0 低音谱表的
+    // 符头 / 下加线 / 符干 / 演奏法共 22 处。与 #151 同口径：逐对 x 交叠才
+    // 撑，撑法是把上一 part 块高 partHSys[sys][pi-1] 提到 need，下一 part
+    // 及其后整体下移；没交叠或已有 ANN_CLEAR 余量的谱面逐字节不变。
+    const int ANN_CLEAR = LYRIC_CLEAR;
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 1; pi < parts.size(); ++pi) {
+            const SvgPart& prev = parts[pi - 1];
+            const SvgPart& next = parts[pi];
+            const int gapPrev = staffGapSys[sys][pi - 1];
+            const int lift = annLiftPi[pi][sys];
+            // 按系统聚合上一 part 的向下墨迹与向下弧线：跨小节的延音线把
+            // stop 事件登记在后一小节，按列配对会漏掉前一小节的注记（seed
+            // 50116）。与 staffDownInk 同基准（bot 相对上一 part 顶谱表）。
+            std::vector<DownInk> down;
+            auto pushDownArc = [&](const ArcEvent& ev) {
+                if (!ev.stop) return;
+                arcDownInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side, down);
+            };
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi < (int)prev.measures.size()) {
+                    const int mleft = LEFT + LABEL + col * MEAS_W;
+                    for (int st = 1; st <= prev.measures[mi].staves; ++st)
+                        for (const auto& ink : staffDownInk(
+                                 prev.measures[mi], st,
+                                 artPushSys[sys][pi - 1][col]))
+                            down.push_back(DownInk{
+                                mleft + ink.x1, mleft + ink.x2,
+                                (st - 1) * gapPrev + ink.bot});
+                }
+                for (const auto& ni : preArcs.notes[sys][pi - 1][col])
+                    for (const auto& ev : ni) pushDownArc(ev);
+            }
+            for (const auto& ev : preArcs.tail[sys][pi - 1]) pushDownArc(ev);
+            if (down.empty()) continue;
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi >= (int)next.measures.size()) continue;
+                const int mleft = LEFT + LABEL + col * MEAS_W;
+                for (const auto& pl : annPlace[pi][mi]) {
+                    if (pl.row < 0) continue;
+                    const int ax1 = mleft + pl.xrel;
+                    const int ax2 = ax1 + pl.width;
+                    const int annTop = -ANN_BASE - pl.row * ANN_ROW_STEP - 9 - lift;
+                    for (const auto& ink : down) {
+                        if (ax1 > ink.x2 || ax2 < ink.x1) continue;
+                        const int need = ink.bot + ANN_CLEAR - annTop;
+                        if (need > partHSys[sys][pi - 1])
+                            partHSys[sys][pi - 1] = need;
+                    }
+                }
+            }
+        }
+    }
+    for (int sys = 0; sys < systems; ++sys) {
+        blockHSys[sys] = SYSTEM_GAP;
+        for (size_t pi = 0; pi < parts.size(); ++pi)
+            blockHSys[sys] += partHSys[sys][pi];
+        if (sys > 0) blockStart[sys] = blockStart[sys - 1] + blockHSys[sys - 1];
     }
     // 每个系统下移「自身及之前各系统所需留白」之和：系统 s 的顶部离上
     // 一系统块底 = SYSTEM_GAP + 本系统所需留白，上一系统内容不会被压。
