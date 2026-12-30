@@ -9934,6 +9934,31 @@ def main():
         check('viewBox="0 0 1030 802"' in _svg225,
               "seed 50048 画布高 802（旧版 778）")
 
+    group("[226] v1.342.0 跨谱表上方弧线避让歌词 / 演奏法（#155）")
+    # 丰富随机探针 seed 50044：staff2 的 F3 上方 tie 弧顶钻进 staff1 歌词
+    # 「春」字盒（歌词压住 tie）。#155 把下一谱表越过顶线的上方弧线纳入
+    # 跨谱表 gap 预算，按 x 交叠与 1px 净空撑开。
+    _b64_226 = 'TVRoZAAAAAYAAQADAeBNVHJrAAAAdwD/AwlDb25kdWN0b3IA/1EDBRYVAP9YBAICGAgA/1kC+wCHQP9YBAMCGAiWQP9YBAwDGAgA/wYY6LaF6ZW/5Lit5paH5q616JC95ZCN56ewrQD/WAQDAhgIAP8GBEHmrrWLIP9YBAQDGAiPAP9YBAQDGAgA/y8ATVRyawAAAxQA/wMJ5Li75peL5b6LAMAAAJA1bgD/BQPnhacAsAsog2CANUAAkDlIAP8FA+S4rYE4sEB/giiAOUAAkD1uAP8FA+aYpYVCsEAAhV6APUAAkC5AAP8FA+aYjgCQIkCDYIAuQACAIkAAkCxAAP8FA+S4jYJogCxAAJAsUAD/BQPmnIiDYIAsQACQLVgA/wUD5bCPPIAtQACQLEgA/wUD54WnPIAsQACQKngA/wUD5LiciyCAKkAAkCtIAP8FA+mjjoNdsEB/h0OAK0AAkE4eAP8FA+aYjgCQQh6BbrBAAAKwC3CJMIBOQACAQkAAkEpuAP8FDOW4puaSkeWIsOeJuYFwgEpAAJBIUAD/BQPlpJyDYIBIQACQRngA/wUD5LitPIBGQACQQh4A/wUD5Litg2CAQkAAkEZYAP8FBuWIsOeJuXiARkAAkEoeAP8FGOeci+acieayoeacieiiq+aIquaWreaIlgCQPh48gEpAAIA+QACQQ2AA/wUD5Y2XAJErRoNggENAAJBBbgD/BQPloKqCaIBBQACQRW4A/wUD5Y+IgmiARUAAkERAAP8FA+WwjzyAREAAkEVQAP8FA+mjjniARUA8kEh4AP8FA+aIkTyASEAAkExQAP8FBuW4puaSkYIusEB/gTKATEAAkEt4AP8FA+WbnjyAS0AAkElIAP8FA+i/mIFwgElAAJBHbgD/BQPlj4g8gEdAAJBDeAD/BQnogIXpobblh7o8gENAAJBUQAD/BQPlj4gAkEhAAJEnRjyAVEAAgEhAAJBUHgD/BRjoioLlj7PovrnnlYznlJroh7PmjaLooYwAkFcegnOwQAAxgStAPIBUQACAV0B4kFRgAP8FA+S4rTyAVEAAkFJYAP8FGOeci+acieayoeacieiiq+aIquaWreaIloFwgFJAAJEyRoFwkEN4AP8FD+eJueWIq+Wuveeci+eci4NggENAAJA/HgD/BQzotoXplb/nmoTmrYw8gD9AAJA+HgD/BQPpo454gD5AAJBCYAD/BQPlpJw8gSdAAIBCQIdAgTJAAP8vAE1UcmsAAAEAAP8DBVBpYW5vAMEwAJEsPgCRMFAAkTNFALELFINggSxAAIEwQACBM0CDYJEmVACRKjQAkS1EiyCBJkAAgSpAAIEtQACRJzsAkSs9AJEuN4sggSdAAIErQACBLkAAkSZCAJEpRQCRLTyFUIEmQACBKUAAgS1AkHCRM0MAkTZSAJE6VoFwsQtug2CBM0AAgTZAAIE6QJBwkStgAJEvRgCRMlGFUIErQACBL0AAgTJAhVCRJ1cAkSpbAJEuS4NggSdAAIEqQACBLkCDYJEvRgCRMlgAkTZTgXCBL0AAgTJAAIE2QIVQkS1JAJEwUACRNEWBcIEtQACBMEAAgTRAAP8vAA=='
+    _m226 = os.path.join(tmp, "rich50044.mid")
+    _x226 = os.path.join(tmp, "rich50044.xml")
+    _s226 = os.path.join(tmp, "rich50044.svg")
+    open(_m226, "wb").write(base64.b64decode(_b64_226))
+    _rc226, _, _ = run(exe, _m226, "--musicxml", _x226, "--svg", _s226)
+    check(_rc226 == 0, "seed 50044 导出 XML/SVG 成功（#155）")
+    if _rc226 == 0:
+        _xr226 = ET.parse(_x226).getroot()
+        _sr226 = ET.parse(_s226).getroot()
+        from check_staff_svg import compare_counts, lyric_arc_errors, system_top_errors
+        check(compare_counts(_xr226, _sr226) == [],
+              "seed 50044 符头/小节线等计数与位置一致（#155）")
+        check(lyric_arc_errors(_sr226) == [],
+              "seed 50044 歌词不压跨谱表上方 tie（#155，旧版 1 处）")
+        check(system_top_errors(_xr226, _sr226) == [],
+              "seed 50044 系统顶与注记避让一致（#155）")
+        _svg226 = open(_s226, encoding="utf-8").read()
+        check('viewBox="0 0 1030 1231"' in _svg226,
+              "seed 50044 画布高 1231（旧版 1221）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

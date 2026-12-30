@@ -1957,9 +1957,11 @@ _SYS_EXTRA_CACHE = {}
 _TOP_INK_CACHE = {}
 _LIFT_BY_PART_CACHE = {}
 _ART_PUSH_CACHE = {}
+_ART_DX_CACHE = {}
 
 
-def _arc_up_by_part(xml_root, gap, downward=False):
+def _arc_up_by_part(xml_root, gap, downward=False, with_staff=False,
+                    own_staff=False):
     """系统上方（或 downward=True 时下方）连音线 / 延音线弧顶切片（按 part
     拆分，#151；#154 加 downward）：staff_svg.cpp 的 planArcs + arcUpInk /
     arcDownInk 镜像。只依赖传入的 gap，不碰 _lyric_layout / _sys_extra，
@@ -1989,9 +1991,19 @@ def _arc_up_by_part(xml_root, gap, downward=False):
                 xs.append(int(xx + 0.5) if xx >= 0 else int(xx - 0.5))
                 ys.append(int(yy + 0.5) if yy >= 0 else int(yy - 0.5))
             val = max(ys) if downward else min(ys)
-            if (downward and val > 0) or (not downward and val < 0):
-                slices.append((min(xs), max(xs), val))
+            slices.append((min(xs), max(xs), val))
         return slices
+
+    def emit(key, tie, lx, ly, rx, ry, side, staff):
+        for x1, x2, val in sample_arc(tie, lx, ly, rx, ry, side):
+            # #155：own_staff=True 时换算到弧所属谱表顶线（相对 yTop 的
+            # 切片可能被滤掉，而相对本谱表顶线却越出顶线）。
+            if own_staff:
+                val -= (staff - 1) * gap[key[0]][key[1]]
+            if (downward and val <= 0) or (not downward and val >= 0):
+                continue
+            out.setdefault(key, []).append((x1, x2, val, staff) if with_staff
+                                           else (x1, x2, val))
 
     sl_by_part = [{} for _ in parts]
     tt_by_part = [{} for _ in parts]
@@ -2042,10 +2054,9 @@ def _arc_up_by_part(xml_root, gap, downward=False):
                         if typ == "stop":
                             st = tt.pop(_tie_key(note, voice, num, staff), None)
                             if st is not None:
-                                for x1, x2, top in sample_arc(
-                                        True, st["lx"], st["ly"],
-                                        nx, sy + ny, st["side"]):
-                                    out.setdefault((sys, pi), []).append((x1, x2, top))
+                                emit((sys, pi), True, st["lx"], st["ly"],
+                                     nx, sy + ny, st["side"],
+                                     max(st["staff"], staff))
                         elif typ == "start":
                             # #154：ny 相对本谱表顶线，侧别要按 rel<=20 判，
                             # 故 sy 传 0（与产品 stemDown(nyRel, staffOff)
@@ -2058,10 +2069,9 @@ def _arc_up_by_part(xml_root, gap, downward=False):
                         if typ == "stop":
                             st = sl.pop((voice, num), None)
                             if st is not None:
-                                for x1, x2, top in sample_arc(
-                                        False, st["lx"], st["ly"],
-                                        nx, sy + ny, st["side"]):
-                                    out.setdefault((sys, pi), []).append((x1, x2, top))
+                                emit((sys, pi), False, st["lx"], st["ly"],
+                                     nx, sy + ny, st["side"],
+                                     max(st["staff"], staff))
                         elif typ == "start":
                             sl[(voice, num)] = {
                                 "side": _slur_side(note, ny, 0, place),
@@ -2070,17 +2080,40 @@ def _arc_up_by_part(xml_root, gap, downward=False):
             if cols_here > 0:
                 edge_x = _LEFT + _LABEL + cols_here * _MEAS_W - _SLUR_EDGE
                 for st in sl.values():
-                    for x1, x2, top in sample_arc(
-                            False, st["lx"], st["ly"], edge_x, st["ly"], st["side"]):
-                        out.setdefault((sys, pi), []).append((x1, x2, top))
+                    emit((sys, pi), False, st["lx"], st["ly"],
+                         edge_x, st["ly"], st["side"], st["staff"])
                     st["lx"] = edge_x
                     st["rel"] = st["ly"] - (st["staff"] - 1) * g
                 for st in tt.values():
-                    for x1, x2, top in sample_arc(
-                            True, st["lx"], st["ly"], edge_x, st["ly"], st["side"]):
-                        out.setdefault((sys, pi), []).append((x1, x2, top))
+                    emit((sys, pi), True, st["lx"], st["ly"],
+                         edge_x, st["ly"], st["side"], st["staff"])
                     st["lx"] = edge_x
                     st["rel"] = st["ly"] - (st["staff"] - 1) * g
+    return out
+
+
+_ARC_UP_STAFF_CACHE = {}
+
+
+def _arc_up_by_staff(xml_root):
+    """#155：按 (sys, pi, staff) 分组的「越过本谱表顶线」的上方弧线切片，
+    与 staff_svg.cpp 的 arcUpStaff 镜像。用初始 _STAFF_GAP 规划一次，弧面相对
+    本谱表顶线的形状与最终 gap 无关；返回 (x1, x2, top) 的 x 为绝对坐标、
+    top 相对本谱表顶线（只留 top<0）。"""
+    key = id(xml_root)
+    hit = _ARC_UP_STAFF_CACHE.get(key)
+    if hit is not None and hit[0] is xml_root:
+        return hit[1]
+    parts = xml_root.findall("part")
+    bars = max((len(p.findall("measure")) for p in parts), default=0)
+    systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
+    g0 = [[_STAFF_GAP] * len(parts) for _ in range(systems)]
+    raw = _arc_up_by_part(xml_root, g0, with_staff=True, own_staff=True)
+    out = {}
+    for (sys, pi), slices in raw.items():
+        for x1, x2, top, staff in slices:
+            out.setdefault((sys, pi, staff), []).append((x1, x2, top))
+    _ARC_UP_STAFF_CACHE[key] = (xml_root, out)
     return out
 
 
@@ -2834,8 +2867,8 @@ def _art_box_need(rigs, side, ny, boxes):
         before = push
         for bx1, bx2, by1, by2 in boxes:
             for tie, x1, y1, x2, y2, rside in rigs:
-                if rside != side:
-                    continue
+                # #155：不按 rside 过滤——低音上的上方弧会扫过高音下方的
+                # 演奏法记号（seed 50127），按真实弧面与记号盒求交即可。
                 ax1, ax2 = min(x1, x2), max(x1, x2)
                 if bx2 < ax1 or bx1 > ax2:
                     continue
@@ -2895,6 +2928,7 @@ def _art_push_by_note(xml_root):
     hit = _ART_PUSH_CACHE.get(key)
     if hit is not None and hit[0] is xml_root:
         return hit[1]
+    dx_map = {}
     parts = xml_root.findall("part")
     bars = max((len(p.findall("measure")) for p in parts), default=0)
     systems = max(1, (bars + BARS_PER_SYSTEM - 1) // BARS_PER_SYSTEM)
@@ -3072,20 +3106,31 @@ def _art_push_by_note(xml_root):
                 # 与 _up_ink 同一套 planBeams 口径求符干方向
                 dirs, _ = _beam_dirs_tips(notes)
                 pushes = []
+                dxs = []
                 for ni, r in enumerate(notes):
                     marks = _xml_articulations(r["note"])
                     ext = _artic_extent(marks) if (marks and not r["rest"]) else 0
                     if not ext:
                         pushes.append((0, 0))
+                        dxs.append(0)
                         continue
                     dn = (dirs[ni] > 0) if ni in dirs else (r["y"] <= r["sy"] + 20)
                     side = -1 if dn else 1
                     rr = rigs[sys][pi][col].get(max(1, r["staff"]), ())
-                    _dx, push = _art_push_for(rr, side, r["y"], marks, r["x"])
+                    dx, push = _art_push_for(rr, side, r["y"], marks, r["x"])
                     pushes.append((push, 0) if side < 0 else (0, push))
+                    dxs.append(dx)
                 out[(sys, pi, mi)] = pushes
+                dx_map[(sys, pi, mi)] = dxs
     _ART_PUSH_CACHE[key] = (xml_root, out)
+    _ART_DX_CACHE[key] = (xml_root, dx_map)
     return out
+
+
+def _art_dx_by_note(xml_root):
+    """#155：与 _art_push_by_note 同源的横向让位 dx（#149）。"""
+    _art_push_by_note(xml_root)
+    return _ART_DX_CACHE[id(xml_root)][1]
 
 
 def _arc_down_ink(xml_root):
@@ -3221,6 +3266,9 @@ def _lyric_layout(xml_root):
     for (asys, api, ast), abot in _arc_down_ink(xml_root).items():
         arc_down.setdefault((asys, api), {})[ast] = abot
     art_push = _art_push_by_note(xml_root)
+    art_dx = _art_dx_by_note(xml_root)
+    arc_up_staff = _arc_up_by_staff(xml_root)
+    down_arts = {}
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
@@ -3347,6 +3395,14 @@ def _lyric_layout(xml_root):
                                 ap = ap_map[ni][1] if ni < len(ap_map) else 0
                                 bot = max(bot, ny + _ART_GAP + ap +
                                           _artic_extent(marks))
+                                # #155：与绘制同源的记号精确盒（含横向让位 dx），
+                                # 供「下一谱表上方弧线 vs 本谱表下方记号」避让。
+                                mleft0 = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                                dx = art_dx.get((sys, pi, mi), ())[ni] if ni < len(art_dx.get((sys, pi, mi), ())) else 0
+                                ay0 = ny + _ART_GAP + ap
+                                for bx1, bx2, _by1, by2 in _art_boxes(marks, mleft0 + r["x"], dx):
+                                    down_arts.setdefault((sys, pi, mi), []).append(
+                                        (bx1, bx2, ay0 + by2, st))
                     lowest[st] = max(lowest.get(st, 0), bot)
                 # 歌词视觉行数（#150）：与 staff_svg.cpp 的 lyricVisualRows 同口径——
                 # 多段词按 number 分行之外，超宽同行避让 / 换行（placeLyric 的 shift）
@@ -3388,24 +3444,58 @@ def _lyric_layout(xml_root):
                         continue
                     up = _up_ink(meas, staves, clef1, st + 1,
                                  art_push.get((sys, pi, mi), ()))
-                    if not up:
-                        continue
                     mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
-                    for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
+                    if up:
+                        for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
+                            if bst != st:
+                                continue
+                            lx1, lx2 = bx1 - mleft, bx2 - mleft
+                            # #151：按本字盒自己的视觉行算带底（旧版拿本谱表末行
+                            # rows[st]-1 一刀切，让 50005 的 row-0 字盒被多顶 14px）。
+                            box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
+                                        _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                            for (ix1, ix2, itop) in up:
+                                if lx1 >= ix2 or lx2 <= ix1:
+                                    continue
+                                if box_band + _LYRIC_CLEAR <= gap[sys][pi] + itop:
+                                    continue
+                                gap[sys][pi] = max(gap[sys][pi],
+                                                   box_band + _LYRIC_CLEAR - itop)
+                    # #155：下一谱表越过顶线的上方弧线也可能钻进上一谱表歌词带，
+                    # 判据为字盒与弧面零相交（闭区间），故留 1px 净空。
+                    for ix1, ix2, itop in arc_up_staff.get((sys, pi, st + 1), ()):
+                        if ix2 < mleft or ix1 > mleft + _MEAS_W:
+                            continue
+                        for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
+                            if bst != st or bx1 >= ix2 or bx2 <= ix1:
+                                continue
+                            box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
+                                        _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                            need = box_band + 1 - itop
+                            if need > gap[sys][pi]:
+                                gap[sys][pi] = need
+            # #155：下一谱表越过顶线的上方弧线也不得压住上一谱表符头下方的
+            # 演奏法记号（seed 50104），与 staff_svg.cpp 同口径逐对判 x 交叠。
+            for st in range(1, staff_count):
+                local = arc_up_staff.get((sys, pi, st + 1), ())
+                if not local:
+                    continue
+                for mi in range(sys * BARS_PER_SYSTEM,
+                                min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                    mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                    arcs = [a for a in local
+                            if a[1] >= mleft and a[0] <= mleft + _MEAS_W]
+                    if not arcs:
+                        continue
+                    for bx1, bx2, bbot, bst in down_arts.get((sys, pi, mi), ()):
                         if bst != st:
                             continue
-                        lx1, lx2 = bx1 - mleft, bx2 - mleft
-                        # #151：按本字盒自己的视觉行算带底（旧版拿本谱表末行
-                        # rows[st]-1 一刀切，让 50005 的 row-0 字盒被多顶 14px）。
-                        box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
-                                    _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
-                        for (ix1, ix2, itop) in up:
-                            if lx1 >= ix2 or lx2 <= ix1:
+                        for ix1, ix2, itop in arcs:
+                            if bx1 >= ix2 or bx2 <= ix1:
                                 continue
-                            if box_band + _LYRIC_CLEAR <= gap[sys][pi] + itop:
-                                continue
-                            gap[sys][pi] = max(gap[sys][pi],
-                                               box_band + _LYRIC_CLEAR - itop)
+                            need = bbot + 1 - itop
+                            if need > gap[sys][pi]:
+                                gap[sys][pi] = need
             # 块高必须兜住最底下一行谱表的墨迹（#139，v1.327.0）：与
             # staff_svg.cpp 同口径——按 staff_count 与底部谱表真实下沿
             # （最低墨迹、有歌词时取歌词带下沿的较大者）算一次，取 max
@@ -6566,6 +6656,87 @@ def self_test():
     check(len(_ad.get((0, 0), ())) == 8 and
           all(bot > 0 for _x1, _x2, bot in _ad[(0, 0)]),
           "#154：第 2 谱表下方延音线给出 8 段向下切片：%s" % (_ad.get((0, 0), ())[:2],))
+    # ---- v1.342.0：跨谱表 / 反向侧上方弧线避让（#155）----
+    _hdr155 = ('<score-partwise version="4.0"><part-list><score-part id="P1">'
+               '<part-name>Piano</part-name></score-part></part-list>'
+               '<part id="P1"><measure number="1"><attributes>'
+               '<divisions>480</divisions>'
+               '<time><beats>4</beats><beat-type>4</beat-type></time>')
+    _grand155 = ('<staves>2</staves>'
+                 '<clef number="1"><sign>G</sign><line>2</line></clef>'
+                 '<clef number="2"><sign>F</sign><line>4</line></clef>')
+    _g155 = '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+    _tail155 = '</measure></part></score-partwise>'
+
+    def _n155(step, octv, dur, ty, voice, st, extra=''):
+        return ('<note><pitch><step>%s</step><octave>%d</octave></pitch>'
+                '<duration>%d</duration><voice>%d</voice><type>%s</type>'
+                '<staff>%d</staff>%s</note>') % (step, octv, dur, voice,
+                                                ty, st, extra)
+
+    _tieUp155 = '<notations><tied type="start" placement="above"/></notations>'
+    _tieStop155 = '<notations><tied type="stop"/></notations>'
+    # 甲：staff2 F3 上方 tie 越过本谱表顶线（top<0，相对 yTop 却 >0），
+    # 钻进 staff1 歌词「春」字盒；gap 76 → 80（旧版停在 76）。
+    _x155a = ET.fromstring(
+        _hdr155 + _grand155 + '</attributes>' +
+        _n155('C', 4, 1920, 'whole', 1, 1,
+              '<lyric number="1"><syllabic>single</syllabic><text>春</text></lyric>') +
+        _n155('F', 3, 960, 'half', 2, 2, _tieUp155) +
+        _n155('F', 3, 960, 'half', 2, 2, _tieStop155) + _tail155)
+    _s155a = _arc_up_by_staff(_x155a)
+    check(len(_s155a.get((0, 0, 2), ())) == 8 and
+          all(top < 0 for _x1, _x2, top in _s155a[(0, 0, 2)]) and
+          _lyric_layout(_x155a)[1] == [[80]],
+          "#155：_arc_up_by_staff 收 relative-to-staff 越顶弧并按歌词带撑 gap=80：%s"
+          % (_lyric_layout(_x155a)[1],))
+    # 乙：staff1 C4 下方 accent 被 staff2 E3 上方 tie 穿过；gap 72 → 73。
+    _x155b = ET.fromstring(
+        _hdr155 + _grand155 + '</attributes>' +
+        _n155('C', 4, 1920, 'whole', 1, 1,
+              '<notations><articulations><accent/></articulations></notations>') +
+        _n155('E', 3, 960, 'half', 2, 2, _tieUp155) +
+        _n155('E', 3, 960, 'half', 2, 2, _tieStop155) + _tail155)
+    check(_lyric_layout(_x155b)[1] == [[73]],
+          "#155：跨谱表上方 tie 按记号精确盒撑 gap=73：%s"
+          % (_lyric_layout(_x155b)[1],))
+    # 丙：同谱表低音 E3 的上方 tie（side<0）扫过同 x 和弦高音 D4 的下方
+    # accent（side>0）；_art_box_need 不按 rside 过滤，外推 7px。
+    _x155c = ET.fromstring(
+        _hdr155 + _g155 +
+        _n155('E', 3, 960, 'half', 1, 1, _tieUp155) +
+        _n155('E', 3, 960, 'half', 1, 1, _tieStop155) +
+        '<note><chord/><pitch><step>D</step><octave>4</octave></pitch>'
+        '<duration>960</duration><voice>1</voice><type>half</type>'
+        '<staff>1</staff><notations><articulations><accent/>'
+        '</articulations></notations></note>' + _tail155)
+    check(_art_push_by_note(_x155c)[(0, 0, 0)][2] == (0, 7),
+          "#155：反向侧弧线也计入记号外推（push_down=7）：%s"
+          % (_art_push_by_note(_x155c)[(0, 0, 0)],))
+    # 丁：独立几何尺子抓出甲/乙的旧位红、新位绿（与产品同形）。
+    _old155a = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<text class="lyric" x="240" y="130">春</text>'
+        '<path class="tie" d="M246 132 Q271 118 296 132"/></svg>')
+    _new155a = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<text class="lyric" x="240" y="130">春</text>'
+        '<path class="tie" d="M246 136 Q271 122 296 136"/></svg>')
+    _old155b = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<polyline class="artic" data-mark="accent" fill="none" '
+        'points="241,122 251,126 241,130"/>'
+        '<path class="tie" d="M246 125 Q271 111 296 125"/></svg>')
+    _new155b = ET.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<polyline class="artic" data-mark="accent" fill="none" '
+        'points="241,122 251,126 241,130"/>'
+        '<path class="tie" d="M246 134 Q271 120 296 134"/></svg>')
+    check(len(lyric_arc_errors(_old155a)) == 1 and
+          lyric_arc_errors(_new155a) == [] and
+          len(artic_arc_errors(_old155b)) == 1 and
+          artic_arc_errors(_new155b) == [],
+          "#155：独立几何尺子抓出旧位 2 处压弧、新位 0 处")
     # ---- v1.328.0：系统块顶兜住高音墨迹与注记（#140）----
     hi_xml = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'

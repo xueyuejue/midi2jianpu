@@ -1556,7 +1556,10 @@ int artPushNeed(const std::vector<ArcRig>& rigs, bool down, int ny,
       const int before = push;
       for (const auto& b : boxes) {
         for (const auto& a : rigs) {
-          if (a.side != side) continue;
+          // #155：不按 a.side 过滤——低音上的上方弧可能从高音的下方演奏法
+          // 记号带穿过（seed 50127：tie M340 469 Q398 455 456 469 是下方
+          // 音符的 side<0 弧，却压到上方音符 side>0 的 accent）。直线按
+          // 记号盒与真实弧面求交，只推真正相交的弧，不动其余素材。
           const int ax1 = std::min(a.x1, a.x2), ax2 = std::max(a.x1, a.x2);
           if (b.x2 < ax1 || b.x1 > ax2) continue;
           const int agap = a.tie ? TIE_GAP : SLUR_GAP;
@@ -2239,6 +2242,54 @@ std::string render(const std::vector<SvgPart>& parts) {
             for (const auto& ev : preArcs.tail[sys][pi]) pushDown(ev);
         }
     }
+    // 向上弧线按所属谱表切片（#155）：弧线相对本谱表顶线的形状与 staffGapSys
+    // 无关（preArcs 用初始 STAFF_GAP 规划，减掉对应谱表偏移后与最终 gap 同值）。
+    // 只留越过本谱表顶线（top<0）的切片，x 为绝对坐标，供跨谱表避让按 x
+    // 区间逐对判——上方弧线可能越过本谱表顶线、钻进上一谱表的歌词带或下方
+    // 演奏法记号带（seed 50044 / 50188 / 50104）。
+    std::vector<std::vector<std::vector<std::vector<UpInk>>>> arcUpStaff(
+        systems, std::vector<std::vector<std::vector<UpInk>>>(parts.size()));
+    for (int sys = 0; sys < systems; ++sys) {
+        for (size_t pi = 0; pi < parts.size(); ++pi) {
+            int maxSt = 1;
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                const int mi = sys * BARS_PER_SYSTEM + col;
+                if (mi < (int)parts[pi].measures.size())
+                    maxSt = std::max(maxSt, parts[pi].measures[mi].staves);
+            }
+            arcUpStaff[sys][pi].resize(maxSt + 1);
+            auto addUp = [&](const ArcEvent& ev) {
+                if (!ev.stop || ev.side >= 0 || ev.staff < 1) return;
+                const ArcGeom g =
+                    arcSegGeom(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side);
+                const int off = (ev.staff - 1) * STAFF_GAP;
+                const int N = 8;
+                for (int i = 0; i < N; ++i) {
+                    const double t0 = (double)i / N, t1 = (double)(i + 1) / N;
+                    int xl = INT_MAX, xr = INT_MIN, top = INT_MAX;
+                    for (int k = 0; k <= 4; ++k) {
+                        const double t = t0 + (t1 - t0) * k / 4, u = 1 - t;
+                        const int xx = (int)std::llround(
+                            u * u * g.x1 + 2 * u * t * g.qx + t * t * g.x2);
+                        const int yy = (int)std::llround(
+                            u * u * g.ay + 2 * u * t * g.qy + t * t * g.by) - off;
+                        xl = std::min(xl, xx);
+                        xr = std::max(xr, xx);
+                        top = std::min(top, yy);
+                    }
+                    if (top < 0)
+                        arcUpStaff[sys][pi][ev.staff - 1].push_back(
+                            UpInk{xl, xr, top});
+                }
+            };
+            for (int col = 0; col < BARS_PER_SYSTEM; ++col)
+                for (size_t ni = 0;
+                     ni < preArcs.notes[sys][pi][col].size(); ++ni)
+                    for (const auto& ev : preArcs.notes[sys][pi][col][ni])
+                        addUp(ev);
+            for (const auto& ev : preArcs.tail[sys][pi]) addUp(ev);
+        }
+    }
     // #147：演奏法记号外推量在块高预算与绘制之间共用一把尺子（artPushFor）。
     // 预算用 preArcs（外推只取 side/tie，与最终 arcs 同值），避免把被外推
     // 出去的 trill-mark 等记号留在块底/块顶之外。
@@ -2315,10 +2366,10 @@ std::string render(const std::vector<SvgPart>& parts) {
                      mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
                     const SvgMeasure& m = p.measures[mi];
                     if (m.staves <= st) continue;
+                    const int col = mi % BARS_PER_SYSTEM;
+                    const int measureLeft = LEFT + LABEL + col * MEAS_W;
                     const std::vector<UpInk> up =
-                        staffUpInk(m, st + 1, artPushSys[sys][pi][mi % BARS_PER_SYSTEM]);
-                    if (up.empty()) continue;
-                    const int measureLeft = LEFT + LABEL + (mi % BARS_PER_SYSTEM) * MEAS_W;
+                        staffUpInk(m, st + 1, artPushSys[sys][pi][col]);
                     const std::vector<LyricBox> boxes = lyricBoxes(m, measureLeft);
                     for (const auto& b : boxes) {
                         if (b.staff != st) continue;
@@ -2339,6 +2390,94 @@ std::string render(const std::vector<SvgPart>& parts) {
                             if (boxBand + LYRIC_CLEAR <= inkTopAbs) continue;
                             staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
                                                             boxBand + LYRIC_CLEAR - ink.top);
+                        }
+                    }
+                    // #155：下一谱表越过顶线的上方弧线（side<0、top<0）也可能
+                    // 钻进上一谱表的歌词带（seed 50044 / 50188）。弧面判据是
+                    // 与歌词字盒零相交（闭区间），故只需 1px 净空，不沿用
+                    // staffUpInk 的 LYRIC_CLEAR=3，避免把 1px 余量的素材多撑。
+                    if (st + 1 < (int)arcUpStaff[sys][pi].size()) {
+                        for (const auto& ink : arcUpStaff[sys][pi][st]) {
+                            if (ink.x2 < measureLeft ||
+                                ink.x1 > measureLeft + MEAS_W) continue;
+                            for (const auto& b : boxes) {
+                                if (b.staff != st) continue;
+                                if (b.x1 >= ink.x2 || b.x2 <= ink.x1) continue;
+                                const int boxBand = LYRIC_BASE +
+                                    lyricDrop[sys][pi][st] +
+                                    b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                                const int need = boxBand + 1 - ink.top;
+                                if (need > staffGapSys[sys][pi])
+                                    staffGapSys[sys][pi] = need;
+                            }
+                        }
+                    }
+                }
+            }
+            // #155：下一谱表越过顶线的上方弧线也不得压住上一谱表落在符头
+            // 下方的演奏法记号（seed 50104）。与 #138 歌词避让同一把尺子：
+            // 弧线按 x 区间逐对判，只对真交叠的记号盒撑 gap；记号盒用与绘制
+            // 同源的 artPushFor（preRigs 与 drawRigs 相对本谱表同形）。
+            for (int st = 1; st < staffCount; ++st) {
+                if (st + 1 >= (int)arcUpStaff[sys][pi].size() ||
+                    arcUpStaff[sys][pi][st].empty()) continue;
+                for (int mi = sys * BARS_PER_SYSTEM;
+                     mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
+                    const SvgMeasure& m = p.measures[mi];
+                    if (m.staves <= st) continue;
+                    const int col = mi % BARS_PER_SYSTEM;
+                    const int measureLeft = LEFT + LABEL + col * MEAS_W;
+                    std::vector<UpInk> local;
+                    for (const auto& ink : arcUpStaff[sys][pi][st]) {
+                        if (ink.x2 < measureLeft ||
+                            ink.x1 > measureLeft + MEAS_W) continue;
+                        local.push_back(UpInk{ink.x1, ink.x2, ink.top});
+                    }
+                    if (local.empty()) continue;
+                    const long total = measureTicks(m);
+                    const int usable = MEAS_W - 110;
+                    std::map<int, long> pen, lastX;
+                    std::vector<int> nxv(m.notes.size());
+                    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                        const auto& n = m.notes[ni];
+                        int nx = 96;
+                        if (n.chord) {
+                            auto li = lastX.find(n.voice);
+                            if (li != lastX.end()) nx = li->second;
+                        } else {
+                            nx = 96 + (int)(pen[n.voice] * usable / total);
+                            pen[n.voice] += n.duration;
+                            lastX[n.voice] = nx;
+                        }
+                        nxv[ni] = nx;
+                    }
+                    const SvgBeamPlan bp = planBeams(m, nxv, 0, staffGapSys[sys][pi]);
+                    static const std::vector<ArcRig> kNoRig;
+                    const auto& rigsByStaff = preRigs[sys][pi][col];
+                    auto rit = rigsByStaff.find(st);
+                    const auto& rigs = rit == rigsByStaff.end() ? kNoRig : rit->second;
+                    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                        const auto& n = m.notes[ni];
+                        if (n.rest || n.articulations.empty() ||
+                            std::max(1, n.staff) != st) continue;
+                        const int nx = nxv[ni];
+                        const int ny = noteY(m, n, 0);
+                        const bool down = bp.dir[ni] ? (bp.dir[ni] > 0)
+                                                     : stemDown(ny, 0);
+                        if (down) continue;   // 朝下记号才落在谱表下方
+                        int artDx = 0;
+                        const int artPush = artPushFor(
+                            n, false, articExtent(n.articulations), nx, ny,
+                            rigs, ART_GAP, &artDx);
+                        const int ay = ny + ART_GAP + artPush;
+                        for (const auto& b :
+                             artBoxes(n, measureLeft + nx, artDx)) {
+                            for (const auto& ink : local) {
+                                if (b.x1 >= ink.x2 || b.x2 <= ink.x1) continue;
+                                const int need = ay + b.y2 + 1 - ink.top;
+                                if (need > staffGapSys[sys][pi])
+                                    staffGapSys[sys][pi] = need;
+                            }
                         }
                     }
                 }

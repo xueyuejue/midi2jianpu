@@ -18743,6 +18743,79 @@ int main() {
                   d.find("x=\"246\" y=\"215\"") != std::string::npos,
                   "#154：下一 part 注记带避开上一 part 下加线 / 符头（ff y=201，旧版 177）");
         }
+        // v1.342.0: #155 跨谱表 / 同谱表反向弧线避让。
+        {
+            const std::string head =
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">"
+                "<part-name>Piano</part-name></score-part></part-list>"
+                "<part id=\"P1\"><measure number=\"1\"><attributes>"
+                "<divisions>480</divisions>"
+                "<time><beats>4</beats><beat-type>4</beat-type></time>";
+            const std::string grand =
+                "<staves>2</staves>"
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+                "<clef number=\"2\"><sign>F</sign><line>4</line></clef>";
+            const std::string gclef =
+                "<clef number=\"1\"><sign>G</sign><line>2</line></clef></attributes>";
+            const std::string tail = "</measure></part></score-partwise>";
+            auto noteXml = [](const char* step, int octv, int dur,
+                              const char* ty, int voice, int st,
+                              const std::string& extra) {
+                return std::string("<note><pitch><step>") + step +
+                       "</step><octave>" + std::to_string(octv) + "</octave></pitch>"
+                       "<duration>" + std::to_string(dur) + "</duration><voice>" +
+                       std::to_string(voice) + "</voice><type>" + ty +
+                       "</type><staff>" + std::to_string(st) + "</staff>" +
+                       extra + "</note>";
+            };
+            const std::string tieUp =
+                "<notations><tied type=\"start\" placement=\"above\"/></notations>";
+            const std::string tieStop = "<notations><tied type=\"stop\"/></notations>";
+            // A: staff2 的 F3 上方 tie 弧顶越出本谱表顶线、钻进 staff1 歌词
+            // 「春」字盒 (240..251, 118..132)。旧版 tie M246 132 Q271 118 296 132
+            // 与字盒相交；#155 把 gap +4 → M246 136 Q271 122 296 132（底 136）。
+            const std::string a = renderStaffSvg(
+                head + grand + "</attributes>" +
+                noteXml("C", 4, 1920, "whole", 1, 1,
+                        "<lyric number=\"1\"><syllabic>single</syllabic>"
+                        "<text>春</text></lyric>") +
+                noteXml("F", 3, 960, "half", 2, 2, tieUp) +
+                noteXml("F", 3, 960, "half", 2, 2, tieStop) + tail);
+            check(a.find("class=\"tie\" d=\"M246 136 Q271 122 296 136\"") !=
+                      std::string::npos &&
+                  a.find("x=\"240\" y=\"130\"") != std::string::npos &&
+                  a.find("viewBox=\"0 0 1030 270\"") != std::string::npos,
+                  "#155 A：下一谱表上方 tie 不压上一谱表歌词（旧版 132/118 相交）");
+            // B: staff1 的 C4 下方 accent (241..251, 122..130) 被 staff2 的
+            // E3 上方 tie M246 125 Q271 111 296 125 穿过；#155 撑 gap →
+            // tie 下移到 134，记号盒不变。
+            const std::string b = renderStaffSvg(
+                head + grand + "</attributes>" +
+                noteXml("C", 4, 1920, "whole", 1, 1,
+                        "<notations><articulations><accent/></articulations>"
+                        "</notations>") +
+                noteXml("E", 3, 960, "half", 2, 2, tieUp) +
+                noteXml("E", 3, 960, "half", 2, 2, tieStop) + tail);
+            check(b.find("class=\"tie\" d=\"M246 134 Q271 120 296 134\"") !=
+                      std::string::npos &&
+                  b.find("points=\"241,122 251,126 241,130\"") != std::string::npos,
+                  "#155 B：下一谱表上方 tie 不压上一谱表下方 accent（旧版 y=125）");
+            // C: 同谱表低音 E3 的上方 tie M246 121 Q271 107 296 121 扫过
+            // 同一 x 上和弦高音 D4 的下方 accent（旧版 117..125）；#155
+            // 取消 artPushNeed 的同侧过滤，记号外推 +7 → 盒 124..132。
+            const std::string c = renderStaffSvg(
+                head + gclef +
+                noteXml("E", 3, 960, "half", 1, 1, tieUp) +
+                noteXml("E", 3, 960, "half", 1, 1, tieStop) +
+                "<note><chord/><pitch><step>D</step><octave>4</octave></pitch>"
+                "<duration>960</duration><voice>1</voice><type>half</type>"
+                "<staff>1</staff><notations><articulations><accent/>"
+                "</articulations></notations></note>" + tail);
+            check(c.find("class=\"tie\" d=\"M246 121 Q271 107 296 121\"") !=
+                      std::string::npos &&
+                  c.find("points=\"291,124 301,128 291,132\"") != std::string::npos,
+                  "#155 C：反向侧同谱表 tie 推开下方 accent（旧版 117..125）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }
