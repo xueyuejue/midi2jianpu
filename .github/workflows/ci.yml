@@ -343,8 +343,15 @@ jobs:
       - name: SVG 五线谱产物对账（315 项自测 + 132 份素材）
         # SVG 只从 MusicXML 再渲染一次；逐份数 SVG 元素并与 XML 标记对账，
         # 顺带核「加 --svg 不改 XML」与「同输入逐字节同输出」。
+        # 失败时把输出末段以 ::error 注解透出——job 日志匿名读不到，
+        # 注解走 check-runs API 任何人都读得到（与 smoke.py 的 ci_report 同理）。
         run: |
-          python3 tests/check_staff_svg.py --self-test
+          python3 tests/check_staff_svg.py --self-test 2>&1 | tee /tmp/svg_st.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            tail -40 /tmp/svg_st.log | while IFS= read -r line; do echo "::error::${line:0:380}"; done
+            exit "$rc"
+          fi
           python3 tests/check_staff_svg.py build/midi2jianpu
 
       - name: CLI 端到端冒烟（230 组）
