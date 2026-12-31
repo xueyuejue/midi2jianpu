@@ -349,7 +349,7 @@ jobs:
           python3 tests/check_staff_svg.py --self-test 2>&1 | tee /tmp/svg_st.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            tail -40 /tmp/svg_st.log | while IFS= read -r line; do echo "::error::${line:0:380}"; done
+            grep -E "\[FAIL\]|Traceback|Error|自测" /tmp/svg_st.log | tail -10 | while IFS= read -r line; do echo "::error::${line:0:380}"; done
             exit "$rc"
           fi
           python3 tests/check_staff_svg.py build/midi2jianpu
