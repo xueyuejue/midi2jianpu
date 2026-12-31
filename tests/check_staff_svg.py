@@ -494,16 +494,23 @@ def _ordered_artic_notes(xml_root):
     SVG 每行 4 小节，一行内先画完一个 part 再画下一个；不能直接按 XML 全局
     note 顺序配对——多 part 素材的第 1 行会把 Piano 的音插在 Vocal 第 5 小
     节之前（v1.308 首版判据就在 expression.mid 上错位 4 颗，误报旧版丢记号）。
+    每项为 (记号名列表, push_up, push_down)：push 取 _art_push_by_note 的
+    同小节同音镜像（含 rest 占位对齐），供落位判据按 ART_GAP+push 精确
+    预期纵向距离（#158：弧线避让把记号推过 30px 是 artPushFor 的设计回退，
+    固定 9..30 带会误报——seed 50635 双 tie 夹缝里的 accent dy=33）。
     """
+    ap_all = _art_push_by_note(xml_root)
     parts = []
-    for part in xml_root.findall("part"):
+    for pi, part in enumerate(xml_root.findall("part")):
         measures = []
-        for m in part.findall("measure"):
+        for mi, m in enumerate(part.findall("measure")):
+            aps = ap_all.get((mi // BARS_PER_SYSTEM, pi, mi), [])
             items = []
-            for note in m.findall("note"):
+            for ni, note in enumerate(m.findall("note")):
                 if note.find("rest") is not None:
                     continue
-                items.append(_xml_articulations(note))
+                ap_up, ap_down = aps[ni] if ni < len(aps) else (0, 0)
+                items.append((_xml_articulations(note), ap_up, ap_down))
             measures.append(items)
         if measures:
             parts.append(measures)
@@ -548,12 +555,12 @@ def artic_position_errors(xml_root, svg_root):
                 cur["stem"] = None
         elif cls == "artic" and cur is not None:
             cur["marks"].append(el)
-    if not any(expected) and not any(h["marks"] for h in heads):
+    if not any(w for w, _, _ in expected) and not any(h["marks"] for h in heads):
         return []      # 合成 SVG 无演奏法记号：本判据只管有记号的产物
     if len(expected) != len(heads):
         return [("演奏法符头配对数", len(expected), len(heads))]
     errs = []
-    for i, (want, h) in enumerate(zip(expected, heads)):
+    for i, ((want, ap_up, ap_down), h) in enumerate(zip(expected, heads)):
         idx = i + 1
         have = h["marks"]
         if len(want) != len(have):
@@ -594,9 +601,16 @@ def artic_position_errors(xml_root, svg_root):
             down = h["stem"][1] > h["stem"][0]      # 符干朝下（向下延伸）
         for name, mx, my in geom:
             dy = my - cy
-            if abs(dy) < 9 or abs(dy) > 30:
+            # #158：纵向距离按模型精确预期 ART_GAP + push（记号画在哪侧就
+            # 用哪侧的外推量）——弧线避让的 artPushFor 无解回退会保留最小
+            # 碰撞外推、dy 可以超过 30（seed 50635 双 tie 夹缝 accent
+            # dy=33 是设计行为），固定 9..30 带会误报。tol 1px 容纳几何
+            # 取整。
+            ap = ap_up if dy < 0 else ap_down
+            want_dy = _ART_GAP + ap
+            if abs(abs(dy) - want_dy) > 1:
                 errs.append(("第 %d 颗 %s 纵向距离" % (idx, name),
-                             "9..30", round(dy, 1)))
+                             str(want_dy), round(dy, 1)))
                 continue
             if down is True and dy > -9:
                 errs.append(("第 %d 颗 %s 落位" % (idx, name),
@@ -2140,12 +2154,33 @@ def _sys_top_ink(xml_root):
     上方留白），lift 为按系统的注记抬升上界（各 part 的最大值），按 part
     的抬升见 _ann_lift_by_part。"""
     drop, gap, part_h, block_h, block_start = _lyric_layout(xml_root)
-    return _sys_top_ink_impl(xml_root, gap, len(part_h))
+    up_by_part, n_ink_by, lift = _sys_top_ink_impl(xml_root, gap, len(part_h))
+    # top_ink（#158）：staffUpInk 镜像切片与渲染器 sysTopInk 的 staffUpInk
+    # 段同式、不加 partOffset；弧线切片相对本 part 的 yTop，必须加
+    # partOffset（sum(part_h[sys][:pi])）才是相对系统顶 yTop 的量——渲染器
+    # #152 的 arcInkPi 段同式。缺它会把后继 part 自己顶线上方的弧（距系统
+    # 顶还差几百 px）误判成越出系统顶，整张谱多余下移 5px（seed 50728，
+    # 系统 1 起全体 y 偏 -5、121 项判据错）。
+    top_ink = [0] * len(part_h)
+    for (sys, pi), up in up_by_part.items():
+        n_ink = n_ink_by.get((sys, pi), 0)
+        off = sum(part_h[sys][:pi])
+        for kind, (_x1, _x2, top) in enumerate(up):
+            cand = -top if kind < n_ink else -(top + off)
+            if cand > top_ink[sys]:
+                top_ink[sys] = cand
+    return top_ink, lift
 
 
 def _sys_top_ink_impl(xml_root, gap, systems):
     """_sys_top_ink 的实体：gap 由调用方给定，供 _lyric_layout 内的跨声部
-    注记避让（#154）复用，避免与 _lyric_layout 互相递归。"""
+    注记避让（#154）复用，避免与 _lyric_layout 互相递归。缓存按 part 相对
+    量纲的墨迹切片与注记抬升；top_ink（系统顶上伸量）在 _sys_top_ink 里
+    用最终 part_h 补 partOffset 后再算（#158）——弧线切片相对本 part 的
+    yTop，pi≥1 的弧顶必须加 partOffset 才是相对系统顶 yTop 的量（渲染器
+    #152 同式），缺它会把后继 part 自己顶线上方的弧误判成越出系统顶。
+    staffUpInk 镜像切片与渲染器 sysTopInk 的 staffUpInk 段同式、不加
+    partOffset（两侧同口径）。"""
     key = id(xml_root)
     hit = _TOP_INK_CACHE.get(key)
     if hit is not None and hit[0] is xml_root:
@@ -2154,13 +2189,18 @@ def _sys_top_ink_impl(xml_root, gap, systems):
     state = _clef_state_by_part(xml_root)
     arc_by_part = _arc_up_by_part(xml_root, gap)
     art_push = _art_push_by_note(xml_root)
-    # 先按 part 汇总本 part 的向上墨迹切片（x 绝对、top 相对本 part yTop）
+    # 先按 part 汇总本 part 的向上墨迹切片（x 绝对、top 相对本 part yTop）。
+    # n_ink_by 记录每 (sys, pi) 的 staffUpInk 镜像切片数：切片列表前段是
+    # 墨迹、后段是弧线（_arc_up_by_part），wrapper 算 top_ink 时两段换算
+    # 不同（弧线要加 partOffset，#158）。
     up_by_part = {}
+    n_ink_by = {}
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
             g = gap[sys][pi]
             up = []
+            n_ink = 0
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -2175,14 +2215,11 @@ def _sys_top_ink_impl(xml_root, gap, systems):
                         if rel_top >= 0:
                             continue
                         up.append((mleft + x1, mleft + x2, rel_top))
+                        n_ink += 1
             up.extend(arc_by_part.get((sys, pi), ()))
             if up:
                 up_by_part[(sys, pi)] = up
-    top_ink = [0] * systems
-    for (sys, _pi), up in up_by_part.items():
-        for _x1, _x2, top in up:
-            if -top > top_ink[sys]:
-                top_ink[sys] = -top
+                n_ink_by[(sys, pi)] = n_ink
     lift_by_part = {}
     for sys in range(systems):
         for pi, part in enumerate(parts):
@@ -2225,7 +2262,7 @@ def _sys_top_ink_impl(xml_root, gap, systems):
         if lv > lift[sys]:
             lift[sys] = lv
     _LIFT_BY_PART_CACHE[key] = (xml_root, lift_by_part)
-    val = (top_ink, lift)
+    val = (up_by_part, n_ink_by, lift)
     _TOP_INK_CACHE[key] = (xml_root, val)
     return val
 
@@ -3499,7 +3536,7 @@ def _lyric_layout(xml_root):
                         if bst != st:
                             continue
                         for ix1, ix2, itop in arcs:
-                        # #157：弧面闭区间零相交，端点相接也算压住。
+                            # #157：弧面闭区间零相交，端点相接也算压住。
                             if bx1 > ix2 or bx2 < ix1:
                                 continue
                             need = bbot + 1 - itop
@@ -3558,7 +3595,7 @@ def _lyric_layout(xml_root):
                                 drop.get((sys, pi - 1, bst), 0) +
                                 brow * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
                         for ix1, ix2, itop in up:
-                        # #157：弧面闭区间零相交，端点相接也算压住。
+                            # #157：弧面闭区间零相交，端点相接也算压住。
                             if bx1 > ix2 or bx2 < ix1:
                                 continue
                             need = band + _LYRIC_CLEAR - itop
@@ -7056,6 +7093,79 @@ def self_test():
     check(_lyric_layout(_x157d)[1] == [[80]],
           "#157：弧面端点与字盒相接也撑 gap=80（旧开区间停在 76）：%s"
           % (_lyric_layout(_x157d)[1],))
+    # ---- v1.345.0：系统顶墨迹弧线的 partOffset（#158）----
+    # part1 的上方 slur 顶到本 part 顶线上方 87px 处，但 part0 的块高
+    # 150 足够深：弧顶距系统顶 yTop 还差 150-87=63px，不应计入系统顶
+    # 墨迹。旧版把 pi>=1 的弧顶直接当系统顶量纲（缺 #152 的 partOffset
+    # 换算），top_ink=87 → 系统整体多下移 31px（seed 50728 全体 y 偏
+    # -5、121 项判据错）。pi1 自己的符头/加线墨迹（-60/-65）与渲染器
+    # staffUpInk 段同口径、不加 partOffset，仍计 65。
+    _x158a = ET.fromstring(
+        '<score-partwise version="4.0"><part-list>'
+        '<score-part id="P1"><part-name>A</part-name></score-part>'
+        '<score-part id="P2"><part-name>B</part-name></score-part>'
+        '</part-list>'
+        '<part id="P1"><measure number="1">'
+        '<attributes><divisions>480</divisions>'
+        '<time><beats>4</beats><beat-type>4</beat-type></time>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+        '<note><pitch><step>C</step><octave>4</octave></pitch><duration>1920'
+        '</duration><voice>1</voice><type>whole</type></note>'
+        '</measure></part>'
+        '<part id="P2"><measure number="1">'
+        '<attributes><divisions>480</divisions>'
+        '<time><beats>4</beats><beat-type>4</beat-type></time>'
+        '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+        '<note><pitch><step>C</step><octave>7</octave></pitch><duration>960'
+        '</duration><voice>1</voice><type>quarter</type>'
+        '<notations><slur type="start" placement="above"/></notations></note>'
+        '<note><pitch><step>D</step><octave>7</octave></pitch><duration>960'
+        '</duration><voice>1</voice><type>quarter</type>'
+        '<notations><slur type="stop"/></notations></note>'
+        '</measure></part></score-partwise>')
+    check(_sys_top_ink(_x158a)[0] == [65],
+          "#158：pi1 弧顶按 partOffset 换算后不计入系统顶墨迹（旧 87）：%s"
+          % (_sys_top_ink(_x158a)[0],))
+    check(_sys_extra(_x158a) == [9],
+          "#158：pi1 弧不再把系统顶撑出 31px（extra 只剩符头墨迹的 9）：%s"
+          % (_sys_extra(_x158a),))
+
+    # ---- v1.345.0：演奏法纵向距离按模型外推精确预期（#158）----
+    # 双声部 tie 链在 accent 下方叠两层：artPushFor 先撑开上层 tie 又落到
+    # 下层 tie，横向让位无解时按设计保留最小碰撞外推（push 21 > 上限 14），
+    # dy=16+21=37 超过旧的固定 9..30 带（seed 50635 accent dy=33 被误报）。
+    # 落位判据改按 ART_GAP+push 精确预期，tol 1px。
+    _xml158b = ET.fromstring(
+        '<score-partwise version="4.0"><part-list>'
+        '<score-part id="P1"><part-name>A</part-name></score-part></part-list>'
+        '<part id="P1"><measure number="1"><attributes><divisions>480</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef number="1"><sign>G</sign><line>2</line></clef></attributes><note><pitch><step>D</step><octave>4</octave></pitch><duration>60</duration><voice>1</voice><type>32nd</type></note><note><pitch><step>D</step><alter>1</alter><octave>4</octave></pitch><duration>720</duration><tie type="start" /><voice>1</voice><type>quarter</type><dot /><notations><tied type="start" /></notations></note><note><chord /><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>720</duration><tie type="start" /><voice>1</voice><type>quarter</type><dot /><notations><tied type="start" /></notations></note><note><pitch><step>D</step><alter>1</alter><octave>4</octave></pitch><duration>180</duration><tie type="stop" /><tie type="start" /><voice>1</voice><type>16th</type><dot /><notations><tied type="stop" /><tied type="start" /></notations></note><note><chord /><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>180</duration><tie type="stop" /><tie type="start" /><voice>1</voice><type>16th</type><dot /><notations><tied type="stop" /><tied type="start" /></notations></note><backup><duration>960</duration></backup><note><rest /><duration>240</duration><voice>2</voice><type>eighth</type></note><note><rest /><duration>60</duration><voice>2</voice><type>32nd</type></note><note><pitch><step>F</step><octave>4</octave></pitch><duration>480</duration><voice>2</voice><type>quarter</type><notations><articulations><accent /></articulations></notations></note><note><pitch><step>F</step><octave>4</octave></pitch><duration>120</duration><voice>2</voice><type>16th</type><beam number="1">begin</beam><beam number="2">begin</beam><notations><articulations><accent /></articulations></notations></note><note><pitch><step>F</step><octave>4</octave></pitch><duration>60</duration><tie type="start" /><voice>2</voice><type>32nd</type><beam number="1">end</beam><beam number="2">end</beam><beam number="3">backward hook</beam><notations><tied type="start" /></notations></note>    </measure></part></score-partwise>')
+    _ap158 = _art_push_by_note(_xml158b)[(0, 0, 0)][8]
+    check(_ap158 == (0, 21),
+          "#158：双链夹缝 accent 的最小碰撞外推 push_down=21（超上限 14）：%s"
+          % (_ap158,))
+
+    def _svg158b(d6):
+        heads = []
+        for i in range(8):
+            cx = 200 + i * 40
+            heads.append('<ellipse class="notehead" cx="%d" cy="100"/>' % cx)
+            heads.append('<line class="stem" x1="%d" y1="100" x2="%d" y2="66"/>'
+                         % (cx + 6, cx + 6))
+            if i in (5, 6):
+                yy = 100 + (16 if i == 5 else d6)
+                heads.append('<polyline class="artic" data-mark="accent" fill="none" '
+                             'points="%d,%d %d,%d %d,%d"/>'
+                             % (cx - 5, yy - 4, cx + 5, yy, cx - 5, yy + 4))
+        return ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg"><g>%s</g></svg>'
+                             % ''.join(heads))
+
+    check(artic_position_errors(_xml158b, _svg158b(37)) == [],
+          "#158：accent 无解回退 dy=37（>30）按模型预期放行：%s"
+          % (artic_position_errors(_xml158b, _svg158b(37)),))
+    check(len(artic_position_errors(_xml158b, _svg158b(16))) == 1 and
+          "纵向距离" in artic_position_errors(_xml158b, _svg158b(16))[0][0],
+          "#158：未避让的 accent dy=16 与模型预期 37 不符被点名")
+
     # ---- v1.343.0：连梁方向中钱带谱表偏移（#156）----
     # notes 用绝对 y（sy=64，staff 2），组内 y=59/64（全部在中钱 sy+20=84
     # 上方）——C++ planBeams 判朝下；旧版 mid=20 把整组判朝上。两组同形
