@@ -3474,7 +3474,8 @@ def _lyric_layout(xml_root):
                         if ix2 < mleft or ix1 > mleft + _MEAS_W:
                             continue
                         for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
-                            if bst != st or bx1 >= ix2 or bx2 <= ix1:
+                            # #157：弧面闭区间零相交，端点相接也算压住。
+                            if bst != st or bx1 > ix2 or bx2 < ix1:
                                 continue
                             box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
                                         _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
@@ -3498,7 +3499,8 @@ def _lyric_layout(xml_root):
                         if bst != st:
                             continue
                         for ix1, ix2, itop in arcs:
-                            if bx1 >= ix2 or bx2 <= ix1:
+                        # #157：弧面闭区间零相交，端点相接也算压住。
+                            if bx1 > ix2 or bx2 < ix1:
                                 continue
                             need = bbot + 1 - itop
                             if need > gap[sys][pi]:
@@ -3556,7 +3558,8 @@ def _lyric_layout(xml_root):
                                 drop.get((sys, pi - 1, bst), 0) +
                                 brow * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
                         for ix1, ix2, itop in up:
-                            if bx1 >= ix2 or bx2 <= ix1:
+                        # #157：弧面闭区间零相交，端点相接也算压住。
+                            if bx1 > ix2 or bx2 < ix1:
                                 continue
                             need = band + _LYRIC_CLEAR - itop
                             if need > part_h[sys][pi - 1]:
@@ -7035,6 +7038,24 @@ def self_test():
         '<svg xmlns="http://www.w3.org/2000/svg"><g>'
         '<text class="lyric">一</text><path class="tie"/></g></svg>')) == [],
         "轻壳自测（无坐标）不空转歌词弧线判据")
+    # ---- v1.344.0：弧面闭区间端点相接（#157）----
+    # tie 终点 x=271 恰落在歌词「春」字盒左缘 271 上。旧开区间
+    # （bx1 >= ix2）当作横向分离跳过，gap 停在 76；对账判据
+    # lyric_arc_errors 是闭区间零相交 → 模型按闭区间撑到 80。
+    _x157d = ET.fromstring(
+        _hdr155 + _grand155 + '</attributes>' +
+        _n155('C', 4, 1200, 'quarter', 1, 1) +
+        _n155('D', 4, 2640, 'half', 1, 1,
+              '<lyric number="1"><syllabic>single</syllabic><text>春</text></lyric>') +
+        _n155('F', 3, 960, 'half', 2, 2, _tieUp155) +
+        _n155('F', 3, 960, 'half', 2, 2, _tieStop155) + _tail155)
+    _bb157 = _lyric_boxes(_x157d.find('part').find('measure'), _LEFT + _LABEL)
+    check(any(b[0] == _LEFT + _LABEL + 121 for b in _bb157),
+          "#157：歌词字盒左缘构造到 x=%d（tie 终点 x=%d）"
+          % (_LEFT + _LABEL + 121, _LEFT + _LABEL + 121))
+    check(_lyric_layout(_x157d)[1] == [[80]],
+          "#157：弧面端点与字盒相接也撑 gap=80（旧开区间停在 76）：%s"
+          % (_lyric_layout(_x157d)[1],))
     # ---- v1.343.0：连梁方向中钱带谱表偏移（#156）----
     # notes 用绝对 y（sy=64，staff 2），组内 y=59/64（全部在中钱 sy+20=84
     # 上方）——C++ planBeams 判朝下；旧版 mid=20 把整组判朝上。两组同形

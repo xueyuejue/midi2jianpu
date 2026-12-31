@@ -18815,6 +18815,23 @@ int main() {
                       std::string::npos &&
                   c.find("points=\"291,124 301,128 291,132\"") != std::string::npos,
                   "#155 C：反向侧同谱表 tie 推开下方 accent（旧版 117..125）");
+            // D: staff1 的歌词「春」字盒左缘 271 恰好等于 staff2 上方 tie
+            // 的右端点 x=271（M246 132 Q258 118 271 132）。旧版 #155 弧段用
+            // 开区间（bx1 >= ix2）把端点相接的组合跳过，tie 与字盒真实
+            // 相交；#157 按对账判据的闭区间口径撑 gap → tie 下移到 136。
+            const std::string dd = renderStaffSvg(
+                head + grand + "</attributes>" +
+                noteXml("C", 4, 1200, "quarter", 1, 1, "") +
+                noteXml("D", 4, 2640, "half", 1, 1,
+                        "<lyric number=\"1\"><syllabic>single</syllabic>"
+                        "<text>春</text></lyric>") +
+                noteXml("F", 3, 960, "half", 2, 2, tieUp) +
+                noteXml("F", 3, 960, "half", 2, 2, tieStop) + tail);
+            check(dd.find("class=\"tie\" d=\"M246 136 Q258 122 271 136\"") !=
+                      std::string::npos &&
+                  dd.find("x=\"271\" y=\"130\"") != std::string::npos &&
+                  dd.find("viewBox=\"0 0 1030 270\"") != std::string::npos,
+                  "#157 D：tie 终点 x 恰在歌词字盒边缘也撑开（旧开区间 132 相交）");
         }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");

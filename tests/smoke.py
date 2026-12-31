@@ -9959,6 +9959,55 @@ def main():
         check('viewBox="0 0 1030 1231"' in _svg226,
               "seed 50044 画布高 1231（旧版 1221）")
 
+    group("[227] v1.344.0 跨声部注记避让向下弧线量纲（#157）")
+    # 丰富随机探针 seed 50517：part0 staff2 的下方延音线在 #154 注记避让里
+    # 用初始 STAFF_GAP 规划的弧 y（少 (staff-1)*(gapPrev-64)=55px），
+    # 注记盒真实压住弧线；#157 换算到最终 gap 后注记整体下移（画布
+    # 1293 -> 1307）。
+    _b64_227 = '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'
+    _m227 = os.path.join(tmp, "rich50517.mid")
+    _x227 = os.path.join(tmp, "rich50517.xml")
+    _s227 = os.path.join(tmp, "rich50517.svg")
+    open(_m227, "wb").write(base64.b64decode(_b64_227))
+    _rc227, _, _ = run(exe, _m227, "--musicxml", _x227, "--svg", _s227)
+    check(_rc227 == 0, "seed 50517 导出 XML/SVG 成功（#157）")
+    if _rc227 == 0:
+        _xr227 = ET.parse(_x227).getroot()
+        _sr227 = ET.parse(_s227).getroot()
+        from check_staff_svg import compare_counts, system_top_errors
+        check(compare_counts(_xr227, _sr227) == [],
+              "seed 50517 符头/休止/歌词等计数与位置一致（#157，旧判据 310 项）")
+        check(system_top_errors(_xr227, _sr227) == [],
+              "seed 50517 系统顶与注记避让一致（#157）")
+        _svg227 = open(_s227, encoding="utf-8").read()
+        check('viewBox="0 0 1030 1307"' in _svg227,
+              "seed 50517 画布高 1307（旧版 1293，#154 换算后注记下移）")
+
+    group("[228] v1.344.0 弧面闭区间端点相接（#157）")
+    # 丰富随机探针 seed 50520：staff2 上方 tie 的终点 x=754 恰好落在
+    # staff1 歌词「词」字盒左缘 754 上。旧版开区间（bx1 >= ix2）把它跳过，
+    # SVG 里 tie 与字盒真实相交；#157 按对账判据的闭区间口径撑开 gap。
+    _b64_228 = 'TVRoZAAAAAYAAQADAeBNVHJrAAAAUwD/AwlDb25kdWN0b3IA/1EDBRYVAP9YBAkDGAgA/1kCBAGyUP9YBAkDGAiQcP9YBAYDGAiWQP9YBAkDGAgA/wYFVmVyc2WQcP9YBAMCGAgA/y8ATVRyawAABJUA/wMETGVhZADAMACQPG4A/wUM6Iez5o2i6KGM5YiweIA8QACQPG4A/wUD5ZueeIA8QACQQG4A/wUD5qW8hVCAQEAAkD9uAP8FA+aYpQCQRm6CaIA/QACARkAAkEN4AP8FDOWIsOeJueWIq+WuvQCQRniBcIBDQACARkCBcJBHWAD/BQPmlYV4gEdAAJBGHgD/BQ/otoXplb/nmoTmrYzor414gEZAAJBEQAD/BQPlsI88gERAAJBIWAD/BQnor43lj6XlrZA8gEhAAJEnRoMkkD1gAP8FA+e7vwCQRGA8gD1AAIBEQACQPmAA/wUD5rGfgXCAPkAAkD54AP8FA+aYpQCQSng8gD5AAIBKQACQPFgA/wUD6aOOPIA8QACQOy0A/wUD5Y67eIA7QIVQkDdQAP8FA+aYjjyAN0AAkDt4AP8FA+WbnoJogDtAAJA7UAD/BQPnhac8gDtAAJBLLQD/BQPnu7+BcIBLQACQTC0A/wUJ55Sa6Iez5o2igXCATEAAkFBYAP8FA+WgqoJogFBAAJBQeAD/BQPpo44AkFR4gXCBJ0B4gFBAAIBUQACQTC0A/wUD6aOOeIBMQACQSh4A/wUM6ICF6aG25Ye65bCPeIBKQACQTngA/wUD5pioAJBaeHiATkAAgFpAAJBOYAD/BQ/nlJroh7PmjaLooYzliLCCaIBOQACQUHgA/wUD5pWFeIBQQACQVG4A/wUJ6K+N5Y+l5a2QPIBUQACQVG4A/wUD54WnPIBUQACQTmAA/wUM6L6555WM55Sa6IezhVCATkAAkE94AP8FA+aYpYFwgE9AAJBLHgD/BQPlj4iCaIBLQACQS0gA/wUD5rGfAJBOSIFwgEtAAIBOQACQTB4A/wUS5Y+l5a2Q55So5p2l5oqK5q2MAJBAHniATEAAgEBAAJBMSAD/BQPlpJyCaIBMQACQSEAA/wUD5pWFPIBIQACQRlgA/wUD5L2VPIBGQACQRmAA/wUD5Y+IPIBGQACQRkgA/wUG5bim5pKRg2CARkAAkEZ4AP8FA+i/mBOwQH+FPYBGQACQSh4A/wUS6KKr5oiq5pat5oiW6ICF6aG2PIBKQACQSG4A/wUD5oiReIBIQACQPUgA/wUV5o2i6KGM5Yiw5LiL5LiA6KeG6KeJErBAf4IhsEAAebBAf4IkgD1AAJBBSAD/BQPkuJx4gEFAAJBCWAD/BRXplb/nmoTmrYzor43lj6XlrZDnlKgMsEAAgwGwQABTgEJAAJBDUAD/BQzlj7PovrnnlYznlJo8gENAAJA/eAD/BQbmiKrmlq08gD9AAJA/YAD/BQPmmI48gD9AAJBBLQD/BRjmnaXmiormrYzor43luKbmkpHliLDnibk8gEFAAJA/QAD/BQnmkpHliLDnibmBcIA/QACQQ2AA/wUD5LicgXCAQ0AAkEN4AP8FA+S4rYJogENAAJBBYAD/BQPkuaGFUIBBQACQQW4A/wUP55yL55yL5pyJ5rKh5pyJgXCAQUAAkEAeAP8FA+e7v4FwgEBAAJBEbgD/BQPloKoAkTJGiyCARECFUIEyQAD/LwBNVHJrAAAAswD/AwVQaWFubwDBMACxCxSQcJEwYwCRMzsAkTdNiDiBMEAAgTNAAIE3QIg4kTVKAJE4VgCRPEKQcIE1QACBOEAAgTxAAJEkNgCRKFQAkStTiDixC26IOIEkQACBKEAAgStAiyCRKE4AkSxhAJEvQ4sggShAAIEsQACBL0AAkTk6AJE9YwCRQDSIOIE5QACBPUAAgUBAiDiROVUAkT1VAJFAWYVQgTlAAIE9QACBQEAA/y8A'
+    _m228 = os.path.join(tmp, "rich50520.mid")
+    _x228 = os.path.join(tmp, "rich50520.xml")
+    _s228 = os.path.join(tmp, "rich50520.svg")
+    open(_m228, "wb").write(base64.b64decode(_b64_228))
+    _rc228, _, _ = run(exe, _m228, "--musicxml", _x228, "--svg", _s228)
+    check(_rc228 == 0, "seed 50520 导出 XML/SVG 成功（#157）")
+    if _rc228 == 0:
+        _xr228 = ET.parse(_x228).getroot()
+        _sr228 = ET.parse(_s228).getroot()
+        from check_staff_svg import compare_counts, lyric_arc_errors, system_top_errors
+        check(compare_counts(_xr228, _sr228) == [],
+              "seed 50520 符头/小节线等计数与位置一致（#157）")
+        check(lyric_arc_errors(_sr228) == [],
+              "seed 50520 歌词不压端点相接的 tie（#157，旧版 1 处）")
+        check(system_top_errors(_xr228, _sr228) == [],
+              "seed 50520 系统顶与注记避让一致（#157）")
+        _svg228 = open(_s228, encoding="utf-8").read()
+        check('viewBox="0 0 1030 1186"' in _svg228,
+              "seed 50520 画布高 1186（旧版 1180，端点相接撑 gap）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

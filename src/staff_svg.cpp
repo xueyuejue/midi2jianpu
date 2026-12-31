@@ -2227,10 +2227,17 @@ std::string render(const std::vector<SvgPart>& parts) {
     for (int sys = 0; sys < systems; ++sys) {
         for (size_t pi = 0; pi < parts.size(); ++pi) {
             const int gap = staffGapSys[sys][pi];
+            (void)gap;
             auto pushDown = [&](const ArcEvent& ev) {
                 if (!ev.stop || ev.side <= 0) return;
+                // #157：preArcs 用初始 STAFF_GAP 一次性规划（此时 gap 还在
+                // 预排中被逐段撑大），ev.y 已含 (staff-1)*STAFF_GAP 偏移；
+                // 弧随谱表整体移动，相对本谱表顶线的深度与最终 gap 无关，
+                // 所以这里只减 (staff-1)*STAFF_GAP。旧版减当前 gap，一旦
+                // 前面小节把 gap 撑过 64，staff≥2 的向下弧 rel 被多减
+                // (staff-1)*(gap-64)，歌词避让低估弧线真实位置。
                 const int rel = std::max(ev.y1, ev.y2) + arcDownDepth(ev.tie) -
-                                (ev.staff - 1) * gap;
+                                (ev.staff - 1) * STAFF_GAP;
                 auto& m = arcDown[sys][pi];
                 auto it = m.find(ev.staff);
                 if (it == m.end() || rel > it->second) m[ev.staff] = rel;
@@ -2402,7 +2409,12 @@ std::string render(const std::vector<SvgPart>& parts) {
                                 ink.x1 > measureLeft + MEAS_W) continue;
                             for (const auto& b : boxes) {
                                 if (b.staff != st) continue;
-                                if (b.x1 >= ink.x2 || b.x2 <= ink.x1) continue;
+                                // #157：弧面判据（lyric_arc_errors）是字盒与
+                                // 弧面零相交的**闭区间**——tie 终点 x 恰落在
+                                // 字盒边缘也算压住（seed 50520/50472）。旧版
+                                // 开区间把这种端点相接的组合跳过，SVG 里留
+                                // 真实相交。
+                                if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
                                 const int boxBand = LYRIC_BASE +
                                     lyricDrop[sys][pi][st] +
                                     b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
@@ -2473,7 +2485,9 @@ std::string render(const std::vector<SvgPart>& parts) {
                         for (const auto& b :
                              artBoxes(n, measureLeft + nx, artDx)) {
                             for (const auto& ink : local) {
-                                if (b.x1 >= ink.x2 || b.x2 <= ink.x1) continue;
+                                // #157：与 artic_arc_errors 的闭区间口径一致，
+                                // 记号盒与弧面端点相接也算压住。
+                                if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
                                 const int need = ay + b.y2 + 1 - ink.top;
                                 if (need > staffGapSys[sys][pi])
                                     staffGapSys[sys][pi] = need;
@@ -2578,7 +2592,9 @@ std::string render(const std::vector<SvgPart>& parts) {
                         const int band = (b.staff - 1) * gapPrev + LYRIC_BASE +
                             drop + b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
                         for (const auto& ink : up) {
-                            if (b.x1 >= ink.x2 || b.x2 <= ink.x1) continue;
+                            // #157：弧面也是闭区间零相交（lyric_arc_errors），
+                            // 跨声部弧线端点与字盒边缘相接同样算压住。
+                            if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
                             const int need = band + LYRIC_CLEAR - ink.top;
                             if (need > partHSys[sys][pi - 1])
                                 partHSys[sys][pi - 1] = need;
@@ -2755,7 +2771,16 @@ std::string render(const std::vector<SvgPart>& parts) {
             std::vector<DownInk> down;
             auto pushDownArc = [&](const ArcEvent& ev) {
                 if (!ev.stop) return;
+                // #157：preArcs 的 y 按初始 STAFF_GAP 规划（含
+                // (staff-1)*STAFF_GAP 偏移），而本段比较用的 staffDownInk
+                // 项按最终 gapPrev 偏移；弧线随谱表移动，真实位置应换算到
+                // 最终 gap。旧版直接用 64 规划的 y，gap 撑大后 staff≥2 的
+                // 向下弧 bot 少 (staff-1)*(gapPrev-64)，注记避让低估
+                // （seed 50517 系统 0 少 55px，注记盒真压弧线）。
+                const size_t base = down.size();
                 arcDownInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side, down);
+                const int off = (ev.staff - 1) * (gapPrev - STAFF_GAP);
+                for (size_t k = base; k < down.size(); ++k) down[k].bot += off;
             };
             for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
                 const int mi = sys * BARS_PER_SYSTEM + col;
