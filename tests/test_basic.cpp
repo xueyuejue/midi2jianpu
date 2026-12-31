@@ -18517,8 +18517,11 @@ int main() {
             check(cpCtl.find("class=\"staff\" x1=\"150\" y1=\"236\"") != std::string::npos,
                   "跨声部对照：下一声部低音 C4 无向上墨迹，块高保持 176（顶 236）不误撑");
             const std::string cpNo = renderStaffSvg(twoPart("C", 6, false));
-            check(cpNo.find("class=\"staff\" x1=\"150\" y1=\"219\"") != std::string::npos,
-                  "跨声部无歌词对照：不触发避让（块高 159，顶 219）");
+            // #159：无歌词时上一 part 的向下墨迹（C0 符头下缘 135）与下一
+            // part 的向上墨迹（C6 顶 -25）在旧块高 159 下本就重叠 1px，旧版
+            // 没有这把尺子；#159 提到 163（顶 223）。
+            check(cpNo.find("class=\"staff\" x1=\"150\" y1=\"223\"") != std::string::npos,
+                  "跨声部无歌词对照：低音墨迹 vs 高音墨迹也兜住（#159 块高 163，顶 223）");
         }
         // #151 之二：#138 判据方向修正——歌词带下沿 + CLEAR <= 墨迹顶才跳过。
         // 旧版写成 lyricBottom <= inkTop + CLEAR（允许 3px 重叠仍跳过），
@@ -18787,8 +18790,9 @@ int main() {
                   a.find("viewBox=\"0 0 1030 270\"") != std::string::npos,
                   "#155 A：下一谱表上方 tie 不压上一谱表歌词（旧版 132/118 相交）");
             // B: staff1 的 C4 下方 accent (241..251, 122..130) 被 staff2 的
-            // E3 上方 tie M246 125 Q271 111 296 125 穿过；#155 撑 gap →
-            // tie 下移到 134，记号盒不变。
+            // E3 上方 tie 穿过；#155 撑 gap，#159 起外推量按合并后的跨谱表
+            // 弧算（同小节全部谱表），gap 73 → 79，tie 下移到 140，
+            // 记号盒不变、与弧面净空更大。
             const std::string b = renderStaffSvg(
                 head + grand + "</attributes>" +
                 noteXml("C", 4, 1920, "whole", 1, 1,
@@ -18796,10 +18800,10 @@ int main() {
                         "</notations>") +
                 noteXml("E", 3, 960, "half", 2, 2, tieUp) +
                 noteXml("E", 3, 960, "half", 2, 2, tieStop) + tail);
-            check(b.find("class=\"tie\" d=\"M246 134 Q271 120 296 134\"") !=
+            check(b.find("class=\"tie\" d=\"M246 140 Q271 126 296 140\"") !=
                       std::string::npos &&
                   b.find("points=\"241,122 251,126 241,130\"") != std::string::npos,
-                  "#155 B：下一谱表上方 tie 不压上一谱表下方 accent（旧版 y=125）");
+                  "#155 B：下一谱表上方 tie 不压上一谱表下方 accent（#159 gap=79）");
             // C: 同谱表低音 E3 的上方 tie M246 121 Q271 107 296 121 扫过
             // 同一 x 上和弦高音 D4 的下方 accent（旧版 117..125）；#155
             // 取消 artPushNeed 的同侧过滤，记号外推 +7 → 盒 124..132。

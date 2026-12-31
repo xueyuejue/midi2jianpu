@@ -10008,6 +10008,61 @@ def main():
         check('viewBox="0 0 1030 1186"' in _svg228,
               "seed 50520 画布高 1186（旧版 1180，端点相接撑 gap）")
 
+    group("[229] v1.346.0 跨谱表弧进演奏法避让视野（#159）")
+    # 丰富随机探针 seed 50839：staff1 深音的下挂延音线（弧腹伸到 staff2
+    # 顶线附近）压住 staff2 音符上方的 accent。rigs 按 staff 分键是历史
+    # 口径，ev.y 早已含谱表偏移；#159 把同小节全部谱表的弧拼成一张表。
+    _b64_229 = 'TVRoZAAAAAYAAQADAeBNVHJrAAAASQD/AwlDb25kdWN0b3IA/1EDB6EgAP9YBAQCGAgA/1kCAQCeAP9YBAQCGAgA/wYEQeauta0A/1gEBAMYCI8A/1gEAwIYCAD/LwBNVHJrAAAB1wD/AwVHcmFuZADAAINgkD9gPIA/QACQP0iHQIA/QACQP0CBcIA/QHiQPVA8gD1AAJBESDyAREAAkEMth0CAQ0AAkEMeeIBDQACQRy0+sEB/OoBHQACQSEiDYIBIQACQRGA8gERAPJBIbgCQPG48gEhAAIA8QACQMi14gDJAAJAzeIIMsEAAhTSAM0AAkDJYgXCAMkCBcJAzYIFwgDNAAJAxHgCQNR54gDFAAIA1QACQSliHQIBKQACQRkg8gEZAAJBCeACQRXiDYIBCQACARUAAkEAeeIBAQACQQVA8gEFAAJBBUACQSFCBcIBBQACASEAAkERAh0CAREA8kEhAg2CASEAAkExgeIBMQACQSHg8gEhAAJBEboFwgERAAJAlHoNggCVAAJAkUDyAJEAAkChueIAoQACQKXh4gClAAJArWHiAK0AAkC9QPIAvQACQR0CBcIBHQACQQ0A8gENAAJBDSACQR0iDYIBDQACAR0AAkEJQPIBCQACQRkA8gEZAAJBHWDyAR0AAkEVYgXCARUAAkEkegXCASUAAkEtggXCAS0AAkE0ePIBNQIJokE9AeIBPQACQTVgAkFlYPIBNQACAWUAAkFEePIBRQACQUEg8gFBAAP8vAE1UcmsAAACaAP8DBVBpYW5vAMEwALELFJ4AkSRGAJEoNwCRK1uHQIEkQACBKEAAgStAh0CROEYAkTxhAJE/Y4VQsQtuiTCBOEAAgTxAAIE/QACRJ04AkSo6AJEuOYNggSdAAIEqQACBLkCSYJEmTwCRKToAkS1bgXCBJkAAgSlAAIEtQIVQkTdHAJE6NwCRPkSFUIE3QACBOkAAgT5AAP8vAA=='
+    _m229 = os.path.join(tmp, "rich50839.mid")
+    _x229 = os.path.join(tmp, "rich50839.xml")
+    _s229 = os.path.join(tmp, "rich50839.svg")
+    open(_m229, "wb").write(base64.b64decode(_b64_229))
+    _rc229, _, _ = run(exe, _m229, "--musicxml", _x229, "--svg", _s229)
+    check(_rc229 == 0, "seed 50839 导出 XML/SVG 成功（#159）")
+    if _rc229 == 0:
+        _xr229 = ET.parse(_x229).getroot()
+        _sr229 = ET.parse(_s229).getroot()
+        from check_staff_svg import compare_counts, system_top_errors
+        check(compare_counts(_xr229, _sr229) == [],
+              "seed 50839 符头/休止/歌词等计数与位置一致（#159）")
+        check(system_top_errors(_xr229, _sr229) == [],
+              "seed 50839 系统顶与注记避让一致（#159）")
+        check(artic_arc_errors(_sr229) == [],
+              "seed 50839 演奏法不再压住跨谱表延音线（#159，旧判据 1 项）")
+        check(artic_position_errors(_xr229, _sr229) == [],
+              "seed 50839 accent 纵向距离按模型外推（#159）")
+        _svg229 = open(_s229, encoding="utf-8").read()
+        check('viewBox="0 0 1030 763"' in _svg229,
+              "seed 50839 画布高 763（accent 让位后系统块变化）")
+
+    group("[230] v1.346.0 跨声部演奏法 vs 上挂弧线撑块高（#159）")
+    # 丰富随机探针 seed 50992：part0 staff2 的 accent 压住 part1 staff1
+    # 和弦上挂延音线（弧腹升到上一 part 底谱表下方）。#151 只管歌词带、
+    # #154 只管注记带；#159 把上一 part 向下墨迹（含演奏法/向下弧线）对
+    # 下一 part 向上墨迹的避让补上，撑开 part 边界。
+    _b64_230 = 'TVRoZAAAAAYAAQAEAeBNVHJrAAAAkwD/AwlDb25kdWN0b3IA/1EDBRYVAP9YBAcDGAgA/1kC/QEA/wYw6LaF6ZW/5Lit5paH5q616JC95ZCN56ew6LaF6ZW/5Lit5paH5q616JC95ZCN56ewpzD/WAQMAxgIw0D/WAQMAxgIw0D/WAQCAhgIAP8GCENob3J1cyAyh0D/WAQEAhgIngD/WAQEAhgIAP8vAE1UcmsAAAO6AP8DCeS4u+aXi+W+iwDAEwCQMmAAsAsogXCAMkB4kDFIPIAxQACQMHiBcIAwQACQLlh4gC5AAJAqbgCQLm54gCpAAIAuQACQKHiBcIAoQACQJniBcIAmQACQJUh4gCVAAJAmLQCQLS14gCZAAIAtQACQJUA8gCVAAJEsRniQM1h4gDNAAJAxWIFwgDFAAJAxSACQNEh4gDFAAIA0QACQLR6BcIAtQACQKWA8gClAAJArWIFwgCtAAJApYDyAKUCBcJApQHiAKUAAkCVgPIAlQACQKVA8gClAAIEsQACQS0gAkS5GPIBLQIFwkElIPIBJQACQSy08gEtAAJBLSDyAS0AAkEoeAJBNHjyASkAAgE1AeJBKHniASkAAkEluPIBJQACQSC2BcIBIQACQSUCBcIBJQACQSlg8gEpAeJBJQHiASUAAkEtIPIBLQACBLkAAkCtuAJEnRjyAK0AAkCtYeIArQACQL2CCaIAvQACQL2CFUIAvQACQMy2CaIAzQACQMR4AkD0eh0CAMUAAgD1AgXCQM0A8gDNAAJAxLQCRKUZ4gDFAAJAtbodAgC1AAJApeIJogSdAgmiAKUAAkC1gh0CALUAAkClAPIApQACQKXg8gClAAIEpQACQLC2HQIAsQACQLHiCaIAsQACQKx6HQIArQINgkCcteIAnQACQTWCDYIBNQIsgkFFgh0CAUUAAkDNQAJErRniAM0AAkDVgeIA1QACQOS0AkD0tgXCAOUAAgD1AAJA7LQCQLy2LIIA7QACAL0AAkDctAJA6LXiAN0AAgDpAAJA7YINggDtAAJA/SIIYsAtxUIA/QIsggStAAJAweACQM3iBcIAwQACAM0AAkDEehVCAMUAAkC1QPIAtQIJokC9QPIAvQACQQh4AkEkeAJEoRjyAQkAAgElAAJBEbniAREAAkEYePIBGQACQR2AAkE5gPIBHQACATkAAkEceg2CAR0AAkEktPIBJQHiBKEAAkFBYAJEwRoFwgFBAAJBRHoNggFFAAJBPeINggE9AeJBOUACQUlB4gE5AAIBSQACQUHh4gFBAAJBRSDyAUUCBcJBQWDyAUEAAkEMtAJBPLYFwgENAAIBPQACQQ0gAkE9Ig2CAQ0AAgE9Ah0CQQngAkEV4PIBCQACARUA8kD5gAJAyYHiBMEAAgD5AAIAyQACQKHiDYIAoQACQJEiBcIAkQACQJR48gCVAAJAleIdAgCVAAJAkbgCQJ248gCRAAIAnQACQJmA8gCZAAJAobjyAKEAA/y8ATVRyawAAAPgA/wMFUGlhbm8AwQCaIJE8SACRQFQAkUNRgySBPEAAgUBAAIFDQIlskTxCAJE/RgCRQ16FUIE8QACBP0AAgUNAkHCROkUAkT1TAJFBRZZAgTpAAIE9QACBQUAAkTJZAJE1SwCROWKLIIEyQACBNUAAgTlAiyCRJFMAkSg/AJErXpZAgSRAAIEoQACBK0CWQJE3SQCROkgAkT5IiyCBN0AAgTpAAIE+QIsgkSc1AJEqQwCRLkCDYIEnQACBKkAAgS5AkmCROVUAkTxjAJFARI8AgTlAAIE8QACBQEAAkS9PAJEzQQCRNmCHQIEvQACBM0AAgTZAAP8vAE1UcmsAAAJPAP8DBVdlZGdlAMIAAJI4ZIFwgjhAgXCSRUCDYIJFQACSQWSDYIJBQACSOkuBcII6QIFwkjE/g2CCMUAAkjpMg2CCOkAAkjdYg2CCN0AAkkVfg2CCRUAAkkg9g2CCSEAAkkBCgXCCQECBcJJBV4FwgkFAgXCSOkmDYII6QACSNUWBcII1QIFwkj5AgXCCPkCBcJI+V4Nggj5AAJI/SoNggj9AAJI6P4FwgjpAgXCSQUKBcIJBQIFwkjBRgXCCMECBcJJFRIFwgkVAgXCSM02BcIIzQIFwkjtGg2CCO0AAkkRQg2CCREAAkjtfg2CCO0AAkjNGg2CCM0AAkkRag2CCREAAkj5dgXCCPkCBcJJBP4NggkFAAJI5SoNggjlAAJJCXoNggkJAAJJBYYNggkFAAJI1S4FwgjVAgXCSMU6BcIIxQIFwkj8+g2CCP0AAkjhigXCCOECBcJI0XINggjRAAJJHXINggkdAAJI4V4NggjhAAJI6UoNggjpAAJJDQIFwgkNAgXCSNUGDYII1QACSQ0+BcIJDQIFwkjtVgXCCO0CBcJJGS4NggkZAAJJBTIFwgkFAgXCSMUqBcIIxQIFwkjVXg2CCNUAAkkJWg2CCQkAAkj1YgXCCPUCBcJJBYoNggkFAAJI6SoNggjpAAJIxV4FwgjFAgXCSQkmBcIJCQIFwkkBjgXCCQECBcJIxPoNggjFAAJI5T4NggjlAAJI7RoFwgjtAgXCSNEiBcII0QIFwkkJig2CCQkAAkjZFg2CCNkAAkjVNgXCCNUAA/y8A'
+    _m230 = os.path.join(tmp, "rich50992.mid")
+    _x230 = os.path.join(tmp, "rich50992.xml")
+    _s230 = os.path.join(tmp, "rich50992.svg")
+    open(_m230, "wb").write(base64.b64decode(_b64_230))
+    _rc230, _, _ = run(exe, _m230, "--musicxml", _x230, "--svg", _s230)
+    check(_rc230 == 0, "seed 50992 导出 XML/SVG 成功（#159）")
+    if _rc230 == 0:
+        _xr230 = ET.parse(_x230).getroot()
+        _sr230 = ET.parse(_s230).getroot()
+        from check_staff_svg import compare_counts, system_top_errors
+        check(compare_counts(_xr230, _sr230) == [],
+              "seed 50992 符头/休止/歌词等计数与位置一致（#159）")
+        check(system_top_errors(_xr230, _sr230) == [],
+              "seed 50992 系统顶与注记避让一致（#159）")
+        check(artic_arc_errors(_sr230) == [],
+              "seed 50992 演奏法不再压住跨声部上挂延音线（#159，旧判据 2 项）")
+        check(artic_position_errors(_xr230, _sr230) == [],
+              "seed 50992 accent 纵向距离按模型外推（#159）")
+        _svg230 = open(_s230, encoding="utf-8").read()
+        check('viewBox="0 0 1030 2103"' in _svg230,
+              "seed 50992 画布高 2103（part 边界撑开后整体下移）")
+
     if failures:
         print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={

@@ -499,7 +499,8 @@ def _ordered_artic_notes(xml_root):
     预期纵向距离（#158：弧线避让把记号推过 30px 是 artPushFor 的设计回退，
     固定 9..30 带会误报——seed 50635 双 tie 夹缝里的 accent dy=33）。
     """
-    ap_all = _art_push_by_note(xml_root)
+    # #159：落位预期按绘制侧（最终 gap）外推量，预算侧只服务布局。
+    ap_all = _art_push_draw_by_note(xml_root)
     parts = []
     for pi, part in enumerate(xml_root.findall("part")):
         measures = []
@@ -1971,6 +1972,7 @@ _SYS_EXTRA_CACHE = {}
 _TOP_INK_CACHE = {}
 _LIFT_BY_PART_CACHE = {}
 _ART_PUSH_CACHE = {}
+_ART_PUSH_DRAW_CACHE = {}
 _ART_DX_CACHE = {}
 
 
@@ -2963,13 +2965,21 @@ def _art_push_for(rigs, side, ny, marks, nx):
     return 0, p0
 
 
-def _art_push_by_note(xml_root):
+def _art_push_by_note(xml_root, gaps=None):
     """每小节每颗音的 #142/#148 外推量镜像：与 staff_svg.cpp 的
     artPushFor / planArtPush 同口径——按 planArcs + buildArcRigs 摊平同小节
     同谱表所有 stop 段的真实二次贝塞尔几何，迭代到不动点；返回
-    {(sys, pi, mi): [(push_up, push_down), ...]}。"""
-    key = id(xml_root)
-    hit = _ART_PUSH_CACHE.get(key)
+    {(sys, pi, mi): [(push_up, push_down), ...]}。
+
+    #159：gaps 缺省 None 按初始 _STAFF_GAP 规划（与 C++ preArcs 预算同口径，
+    _lyric_layout 的块高/间距预算用）；传 {(sys, pi): gap} 时按最终谱表间距
+    规划（与 C++ drawRigs 同口径，#158 纵向距离的落位预期用）——谱表间距被
+    撑大后 staff>=2 的弧线 y 随 (staff-1)*gap 下移，弧面与演奏法的真实碰撞
+    关系跟着变，两个阶段必须各用各的量纲（seed 50613：预算期推 13、绘制期
+    弧已下移不碰撞，落位预期若仍按预算期就假红）。"""
+    cache = _ART_PUSH_CACHE if gaps is None else _ART_PUSH_DRAW_CACHE
+    key = (id(xml_root), id(gaps) if gaps is not None else 0)
+    hit = cache.get(key)
     if hit is not None and hit[0] is xml_root:
         return hit[1]
     dx_map = {}
@@ -2985,7 +2995,7 @@ def _art_push_by_note(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            g = _STAFF_GAP
+            g = gaps[(sys, pi)] if gaps else _STAFF_GAP
             sl, tt = sl_by_part[pi], tt_by_part[pi]
             for kv in sl.values():
                 kv["lx"] = _LEFT + _LABEL + 96 - _SLUR_EDGE
@@ -3105,7 +3115,7 @@ def _art_push_by_note(xml_root):
     for sys in range(systems):
         for pi, part in enumerate(parts):
             measures = part.findall("measure")
-            g = _STAFF_GAP
+            g = gaps[(sys, pi)] if gaps else _STAFF_GAP
             for col in range(BARS_PER_SYSTEM):
                 mi = sys * BARS_PER_SYSTEM + col
                 if mi >= len(measures):
@@ -3160,21 +3170,39 @@ def _art_push_by_note(xml_root):
                         continue
                     dn = (dirs[ni] > 0) if ni in dirs else (r["y"] <= r["sy"] + 20)
                     side = -1 if dn else 1
-                    rr = rigs[sys][pi][col].get(max(1, r["staff"]), ())
+                    # #159：跨谱表弧合并进视野（ev.y 已含 (staff-1)*gap 偏移，
+                    # 纯拼接无需换算）——staff1 下挂延音线要被 staff2 音符
+                    # 上方的演奏法看见（seed 50839）。
+                    rr = [rig for stv in rigs[sys][pi][col].values()
+                          for rig in stv]
                     dx, push = _art_push_for(rr, side, r["y"], marks, r["x"])
                     pushes.append((push, 0) if side < 0 else (0, push))
                     dxs.append(dx)
                 out[(sys, pi, mi)] = pushes
                 dx_map[(sys, pi, mi)] = dxs
-    _ART_PUSH_CACHE[key] = (xml_root, out)
-    _ART_DX_CACHE[key] = (xml_root, dx_map)
+    cache[key] = (xml_root, out)
+    if gaps is None:
+        _ART_DX_CACHE[key] = (xml_root, dx_map)
     return out
 
 
 def _art_dx_by_note(xml_root):
     """#155：与 _art_push_by_note 同源的横向让位 dx（#149）。"""
     _art_push_by_note(xml_root)
-    return _ART_DX_CACHE[id(xml_root)][1]
+    return _ART_DX_CACHE[(id(xml_root), 0)][1]
+
+
+def _art_push_draw_by_note(xml_root):
+    """#159：绘制侧外推量镜像——按最终谱表间距规划弧线（与 C++ drawRigs
+    同口径）。谱表间距被歌词/弧线避让撑大后，staff>=2 的弧线真实 y 随
+    (staff-1)*gap 下移，演奏法与弧面的碰撞关系以最终位置为准；预算期
+    （初始 gap）只服务块高/间距，落位判据 (#158) 必须用这一份。"""
+    gaps = {}
+    _, gtab, _, _, _ = _lyric_layout(xml_root)
+    for sys in range(len(gtab)):
+        for pi in range(len(gtab[sys])):
+            gaps[(sys, pi)] = gtab[sys][pi]
+    return _art_push_by_note(xml_root, gaps)
 
 
 def _arc_down_ink(xml_root):
@@ -3652,6 +3680,58 @@ def _lyric_layout(xml_root):
                             need = bot + ann_clear - ann_top
                             if need > part_h[sys][pi - 1]:
                                 part_h[sys][pi - 1] = need
+    # 跨声部避让（#159，v1.346.0）：与 staff_svg.cpp 同口径——上一 part 底部
+    # 伸出的墨迹（符头 / 加线 / 符干 / 演奏法 / 向下弧线）不得压住下一 part
+    # 顶谱表向上伸出的墨迹（符头 / 加线 / 朝上符干 / 演奏法 / 上方弧线）。
+    # #151 只管上一 part 的歌词带、#154 只管下一 part 的注记带——seed 50992
+    # 的 part0 staff2 accent 压住 part1 staff1 和弦上挂延音线，两侧都没人管
+    # （演奏法上方是本 part 自己的符头、纵向推不动，只有撑开 part 边界）。
+    # 逐对 x 交叠才撑，撑法是把上一 part 块高提到 need。
+    if len(parts) > 1:
+        for sys in range(systems):
+            for pi in range(1, len(parts)):
+                nmeas = parts[pi].findall("measure")
+                pmeas = parts[pi - 1].findall("measure")
+                gap_prev = gap[sys][pi - 1]
+                gap_next = gap[sys][pi]
+                up = []
+                for col in range(BARS_PER_SYSTEM):
+                    mi = sys * BARS_PER_SYSTEM + col
+                    if mi >= len(nmeas):
+                        continue
+                    meas = nmeas[mi]
+                    staves, clef1 = state[pi][mi]
+                    mleft = _LEFT + _LABEL + col * _MEAS_W
+                    for st in range(1, staves + 1):
+                        for ux1, ux2, utop in _up_ink(
+                                meas, staves, clef1, st,
+                                art_push.get((sys, pi, mi), ())):
+                            up.append((mleft + ux1, mleft + ux2,
+                                       (st - 1) * gap_next + utop))
+                up.extend(arc_up.get((sys, pi), ()))
+                if not up:
+                    continue
+                down = []
+                for col in range(BARS_PER_SYSTEM):
+                    mi = sys * BARS_PER_SYSTEM + col
+                    if mi < len(pmeas):
+                        pst, pclef = state[pi - 1][mi]
+                        mleft = _LEFT + _LABEL + col * _MEAS_W
+                        for st in range(1, pst + 1):
+                            for x1, x2, bot in _down_ink(
+                                    pmeas[mi], pst, pclef, st,
+                                    art_push.get((sys, pi - 1, mi), ())):
+                                down.append((mleft + x1, mleft + x2,
+                                             (st - 1) * gap_prev + bot))
+                down.extend(arc_down.get((sys, pi - 1), ()))
+                for ix1, ix2, itop in up:
+                    for dx1, dx2, dbot in down:
+                        # #157：闭区间口径，端点相接也算压住。
+                        if dx1 > ix2 or dx2 < ix1:
+                            continue
+                        need = dbot + _LYRIC_CLEAR - itop
+                        if need > part_h[sys][pi - 1]:
+                            part_h[sys][pi - 1] = need
     block_h = [sum(part_h[sys]) + _SYS_GAP for sys in range(systems)]
     block_start = [0] * systems
     for sys in range(1, systems):
@@ -6451,8 +6531,12 @@ def self_test():
     check(g_cp_ctl[0][0] == 20 + 152 + 4,
           "跨声部对照：下一 part 低音 C4 无向上墨迹，块高保持 176 不误撑：%s" % g_cp_ctl[0][0])
     _, _, g_cp_no, _, _ = _lyric_layout(_cp_parts("C", 6, lyr=False))
-    check(g_cp_no[0][0] == 159,
-          "跨声部无歌词对照：不触发避让（块高 159）：%s" % g_cp_no[0][0])
+    # #159：无歌词时上一 part 的向下墨迹（C0 符头下缘 135）与下一 part 的
+    # 向上墨迹（C6 全音符顶 -25）在旧块高 159 下本来就重叠 1px（135 > 159
+    # - 25 = 134），旧判据没有这把尺子；#159 提到 163（135 + 3 + 25）。
+    check(g_cp_no[0][0] == 163,
+          "跨声部无歌词对照：低音墨迹 vs 高音墨迹也兜住（#159 块高 163）：%s"
+          % g_cp_no[0][0])
     # #138 判据方向：歌词带下沿 + CLEAR <= 墨迹顶才跳过；旧版写成
     # lyricBottom <= inkTop + CLEAR（允许 3px 重叠仍跳过）。第 1 小节两视觉行
     # 歌词撑到 gap=85；第 2 小节低音谱 A3（全音符顶 -5）与末行带底 81 只差
@@ -6737,15 +6821,17 @@ def self_test():
           _lyric_layout(_x155a)[1] == [[80]],
           "#155：_arc_up_by_staff 收 relative-to-staff 越顶弧并按歌词带撑 gap=80：%s"
           % (_lyric_layout(_x155a)[1],))
-    # 乙：staff1 C4 下方 accent 被 staff2 E3 上方 tie 穿过；gap 72 → 73。
+    # 乙：staff1 C4 下方 accent 被 staff2 E3 上方 tie 穿过；gap 72 → 79。
+    # #159：外推量按合并后的跨谱表弧算（同小节全部谱表），accent 让位时
+    # 把 staff2 的 tie 也算进视野，外推比旧版多 6px，gap 相应撑到 79。
     _x155b = ET.fromstring(
         _hdr155 + _grand155 + '</attributes>' +
         _n155('C', 4, 1920, 'whole', 1, 1,
               '<notations><articulations><accent/></articulations></notations>') +
         _n155('E', 3, 960, 'half', 2, 2, _tieUp155) +
         _n155('E', 3, 960, 'half', 2, 2, _tieStop155) + _tail155)
-    check(_lyric_layout(_x155b)[1] == [[73]],
-          "#155：跨谱表上方 tie 按记号精确盒撑 gap=73：%s"
+    check(_lyric_layout(_x155b)[1] == [[79]],
+          "#155：跨谱表上方 tie 按记号精确盒撑 gap=79（#159 合并跨谱表弧）：%s"
           % (_lyric_layout(_x155b)[1],))
     # 丙：同谱表低音 E3 的上方 tie（side<0）扫过同 x 和弦高音 D4 的下方
     # accent（side>0）；_art_box_need 不按 rside 过滤，外推 7px。
@@ -7165,6 +7251,80 @@ def self_test():
     check(len(artic_position_errors(_xml158b, _svg158b(16))) == 1 and
           "纵向距离" in artic_position_errors(_xml158b, _svg158b(16))[0][0],
           "#158：未避让的 accent dy=16 与模型预期 37 不符被点名")
+
+    # ---- v1.346.0：跨谱表 rigs 合并 / 两阶段外推量纲 / 跨 part 块高（#159）----
+    # 甲（seed 50839 同构）：staff1 深音 E2 下挂延音线（弧腹 64..71 落到
+    # staff2 顶线附近），staff2 D3 音符上方的 accent（盒 64..72）被弧腹压住。
+    # 旧 rigs 按 staff 分键，staff2 的音查不到 staff1 的弧（push 0）；
+    # #159 合并同小节全部谱表后外推 11（ev.y 已含 (staff-1)*gap 偏移，
+    # 纯拼接无需换算）。
+    _xml159a = ET.fromstring(
+        '<score-partwise version="4.0"><part-list><score-part id="P1">'
+        '<part-name>Piano</part-name></score-part></part-list>'
+        '<part id="P1"><measure number="1"><attributes><divisions>480</divisions>'
+        '<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>'
+        '<clef number="1"><sign>F</sign><line>4</line></clef>'
+        '<clef number="2"><sign>G</sign><line>2</line></clef></attributes>'
+        '<note><pitch><step>E</step><octave>2</octave></pitch><duration>960</duration>'
+        '<voice>1</voice><type>half</type><staff>1</staff>'
+        '<notations><tied type="start" placement="below"/></notations></note>'
+        '<note><pitch><step>E</step><octave>2</octave></pitch><duration>960</duration>'
+        '<voice>1</voice><type>half</type><staff>1</staff>'
+        '<notations><tied type="stop"/></notations></note>'
+        '<note><rest/><duration>96</duration><voice>2</voice>'
+        '<type>16th</type><staff>2</staff></note>'
+        '<note><pitch><step>D</step><octave>3</octave></pitch><duration>1824</duration>'
+        '<voice>2</voice><type>half</type><staff>2</staff>'
+        '<notations><articulations><accent/></articulations></notations></note>'
+        '</measure></part></score-partwise>')
+    check(_art_push_by_note(_xml159a)[(0, 0, 0)][3] == (11, 0),
+          "#159：staff1 下挂延音线计入 staff2 accent 视野（合并 rigs，push_up=11）：%s"
+          % (_art_push_by_note(_xml159a)[(0, 0, 0)],))
+    # 乙：同一形状按最终 gap=96 规划时 accent 随 (staff-1)*gap 下移、弧腹
+    # 不再相交——预算期（初始 _STAFF_GAP，只服务块高/间距）与绘制期（最终
+    # gap，#158 落位预期用）各用各的量纲，外推必须分开算；绘制侧镜像与
+    # 预算镜像在 gap 未被撑大时同值。
+    check(_art_push_by_note(_xml159a, {(0, 0): 96})[(0, 0, 0)][3] == (0, 0) and
+          _art_push_draw_by_note(_xml159a) == _art_push_by_note(_xml159a),
+          "#159：预算/绘制两阶段外推量纲分开（gap=96 时弧腹已让开、push 归零）")
+    # 丙（seed 50992 同构）：part0 staff2 C2 下方 accent（演奏法上方是本
+    # part 自己的符头、纵向推不动）vs part1 staff1 A5 上挂延音线——只有
+    # 撑开 part 边界一条路。无歌词无注记，四级块高全部出自 #159 跨 part 块：
+    # 裸 153 -> 上挂 tie 161 -> 下方 accent 168 -> 双全 174。
+    _p0159 = ('<part id="P1"><measure number="1"><attributes><divisions>480</divisions>'
+              '<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>'
+              '<clef number="1"><sign>F</sign><line>4</line></clef>'
+              '<clef number="2"><sign>G</sign><line>2</line></clef></attributes>'
+              '<note><rest/><duration>1920</duration><voice>1</voice>'
+              '<type>whole</type><staff>1</staff></note>'
+              '<note><pitch><step>C</step><octave>2</octave></pitch>'
+              '<duration>1920</duration><voice>2</voice><type>whole</type>'
+              '<staff>2</staff>%s</note></measure></part>')
+    _p1159 = ('<part id="P2"><measure number="1"><attributes><divisions>480</divisions>'
+              '<time><beats>4</beats><beat-type>4</beat-type></time>'
+              '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>%s'
+              '</measure></part>')
+    _acc159 = '<notations><articulations><accent/></articulations></notations>'
+    _a5tie159 = ('<note><pitch><step>A</step><octave>5</octave></pitch>'
+                 '<duration>960</duration><voice>1</voice><type>half</type>'
+                 '<notations><tied type="start" placement="above"/></notations></note>'
+                 '<note><pitch><step>A</step><octave>5</octave></pitch>'
+                 '<duration>960</duration><voice>1</voice><type>half</type>'
+                 '<notations><tied type="stop"/></notations></note>')
+    _hdr159 = ('<score-partwise version="4.0"><part-list>'
+               '<score-part id="P1"><part-name>Piano</part-name></score-part>'
+               '<score-part id="P2"><part-name>Flute</part-name></score-part>'
+               '</part-list>')
+    _xml159c = ET.fromstring(_hdr159 + (_p0159 % _acc159) +
+                             (_p1159 % _a5tie159) + '</score-partwise>')
+    _xml159c_notie = ET.fromstring(_hdr159 + (_p0159 % _acc159) +
+                                   (_p1159 % ('<note><rest/><duration>1920</duration>'
+                                              '<voice>1</voice><type>whole</type>'
+                                              '</note>')) + '</score-partwise>')
+    check(_lyric_layout(_xml159c)[2] == [[174, 150]] and
+          _lyric_layout(_xml159c_notie)[2] == [[168, 150]],
+          "#159：part1 上挂弧把 part0 块高撑到 174（无 tie 对照 168）：%s"
+          % (_lyric_layout(_xml159c)[2],))
 
     # ---- v1.343.0：连梁方向中钱带谱表偏移（#156）----
     # notes 用绝对 y（sy=64，staff 2），组内 y=59/64（全部在中钱 sy+20=84

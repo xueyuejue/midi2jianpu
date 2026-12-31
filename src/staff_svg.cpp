@@ -1519,6 +1519,19 @@ buildArcRigs(const ArcPlan& plan, const std::vector<SvgPart>& parts,
     return out;
 }
 
+// #159：rigs 按 staff 分键只是历史口径，ev.y 早已含 (staff-1)*gap 的谱表
+// 偏移（part 级量纲）。演奏法避让必须看见**别的谱表**伸过来的弧——
+// seed 50839：staff1 深音的下挂延音线（弧腹伸到 staff2 顶线附近）压住
+// staff2 音符上方的 accent，staff2 的音按自己的键查 rigs 查不到它。
+// 把同小节全部谱表的弧拼成一张表即可，无需换算 y。
+std::vector<ArcRig> mergeStaffRigs(
+    const std::map<int, std::vector<ArcRig>>& byStaff) {
+    std::vector<ArcRig> out;
+    for (const auto& kv : byStaff)
+        out.insert(out.end(), kv.second.begin(), kv.second.end());
+    return out;
+}
+
 // #149：记号在 SVG 上真实画出的盒（与判据 _svg_artic_box 同源）——
 // 圆点 ±2、tenuto 线 ±1、多边形 ±4、文字 [cx, cx+utf8Width] × [ay-6, ay+5]。
 // 旧版一律按 [nx±ext, ay±ext] 的对称盒算弧线碰撞，文字记号（tr）实际向右
@@ -1630,7 +1643,6 @@ int artPushFor(const SvgNote& n, bool down, int /*ext*/, int nx, int ny,
 std::vector<int> planArtPush(
     const SvgMeasure& m,
     const std::map<int, std::vector<ArcRig>>& rigsByStaff, int gap) {
-    static const std::vector<ArcRig> kNoRig;
     std::vector<int> out(m.notes.size(), 0);
     const long total = measureTicks(m);
     const int usable = MEAS_W - 110;
@@ -1649,17 +1661,18 @@ std::vector<int> planArtPush(
         }
         nxv[ni] = nx;
     }
+    // #159：跨谱表弧合并进视野（同小节全部谱表，y 无需换算）。
+    const std::vector<ArcRig> mergedRigs = mergeStaffRigs(rigsByStaff);
     for (size_t ni = 0; ni < m.notes.size(); ++ni) {
         const SvgNote& n = m.notes[ni];
         const int staffOff = (std::max(1, n.staff) - 1) * gap;
         // rigs 的 y 相对 yTop（含谱表偏移），故这里也要含 staffOff，
         // 与绘制侧的 nyRel 同量纲（否则第二谱表整体差一个 gap）。
+        // #159：跨谱表弧合并进视野（同小节全部谱表，y 无需换算）。
         const int ny = noteY(m, n, staffOff);
         const bool down = stemDown(ny, staffOff);
-        auto rit = rigsByStaff.find(std::max(1, n.staff));
-        auto& rr = rit == rigsByStaff.end() ? kNoRig : rit->second;
         out[ni] = artPushFor(n, down, articExtent(n.articulations),
-                             nxv[ni], ny, rr);
+                             nxv[ni], ny, mergedRigs);
     }
     return out;
 }
@@ -2311,7 +2324,6 @@ std::string render(const std::vector<SvgPart>& parts) {
             for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
                 const int mi = sys * BARS_PER_SYSTEM + col;
                 if (mi >= (int)p.measures.size()) continue;
-                static const std::vector<ArcRig> kNoRig;
                 artPushSys[sys][pi][col] = planArtPush(
                     p.measures[mi], preRigs[sys][pi][col], staffGapSys[sys][pi]);
             }
@@ -2464,10 +2476,10 @@ std::string render(const std::vector<SvgPart>& parts) {
                         nxv[ni] = nx;
                     }
                     const SvgBeamPlan bp = planBeams(m, nxv, 0, staffGapSys[sys][pi]);
-                    static const std::vector<ArcRig> kNoRig;
-                    const auto& rigsByStaff = preRigs[sys][pi][col];
-                    auto rit = rigsByStaff.find(st);
-                    const auto& rigs = rit == rigsByStaff.end() ? kNoRig : rit->second;
+                    // #159：与 planArtPush / 绘制同一把合并尺子，外推量三处
+                    // 同源（此处算出的 ay 才是绘制时的真实位置）。
+                    const std::vector<ArcRig> mergedRigs =
+                        mergeStaffRigs(preRigs[sys][pi][col]);
                     for (size_t ni = 0; ni < m.notes.size(); ++ni) {
                         const auto& n = m.notes[ni];
                         if (n.rest || n.articulations.empty() ||
@@ -2480,7 +2492,7 @@ std::string render(const std::vector<SvgPart>& parts) {
                         int artDx = 0;
                         const int artPush = artPushFor(
                             n, false, articExtent(n.articulations), nx, ny,
-                            rigs, ART_GAP, &artDx);
+                            mergedRigs, ART_GAP, &artDx);
                         const int ay = ny + ART_GAP + artPush;
                         for (const auto& b :
                              artBoxes(n, measureLeft + nx, artDx)) {
@@ -2818,6 +2830,100 @@ std::string render(const std::vector<SvgPart>& parts) {
             }
         }
     }
+    // 跨声部避让（#159，v1.346.0）：上一 part 底部伸出的墨迹（符头 / 加线 /
+    // 符干 / 演奏法 / 向下弧线）不得压住下一 part 顶谱表向上伸出的墨迹
+    // （符头 / 加线 / 朝上符干 / 演奏法 / 上方弧线）。#151 只管上一 part 的
+    // 歌词带，#154 只管下一 part 的注记带——上一 part 底谱表的**演奏法**
+    // 落进下一 part 顶谱表**上挂延音线**的弧面里时，两侧都没人管（丰富
+    // 随机探针 seed 50992：part0 staff2 的 accent 压住 part1 staff1 和弦
+    // 上挂延音线 2 处，演奏法上方是本 part 自己的符头、纵向推不动，只有
+    // 撑开 part 边界一条路）。与 #151/#154 同口径：逐对 x 交叠才撑，撑法
+    // 是把上一 part 块高提到 need，下一 part 及其后整体下移；没交叠或已
+    // 有 LYRIC_CLEAR 余量的素材逐字节不变。
+    if (parts.size() > 1) {
+        std::vector<std::vector<std::vector<UpInk>>> arcUpX(
+            systems, std::vector<std::vector<UpInk>>(parts.size()));
+        for (int sys = 0; sys < systems; ++sys) {
+            for (size_t pi = 0; pi < parts.size(); ++pi) {
+                const int gap = staffGapSys[sys][pi];
+                std::vector<UpInk> tmp;
+                auto addEv = [&](const ArcEvent& ev) {
+                    if (!ev.stop || ev.side >= 0) return;
+                    tmp.clear();
+                    arcUpInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side, tmp);
+                    const int off = (ev.staff - 1) * (gap - STAFF_GAP);
+                    for (const auto& ink : tmp)
+                        arcUpX[sys][pi].push_back(
+                            UpInk{ink.x1, ink.x2, ink.top + off});
+                };
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col)
+                    for (size_t ni = 0;
+                         ni < preArcs.notes[sys][pi][col].size(); ++ni)
+                        for (const auto& ev : preArcs.notes[sys][pi][col][ni])
+                            addEv(ev);
+                for (const auto& ev : preArcs.tail[sys][pi]) addEv(ev);
+            }
+        }
+        for (int sys = 0; sys < systems; ++sys) {
+            for (size_t pi = 1; pi < parts.size(); ++pi) {
+                const SvgPart& prev = parts[pi - 1];
+                const SvgPart& next = parts[pi];
+                const int gapPrev = staffGapSys[sys][pi - 1];
+                const int gapNext = staffGapSys[sys][pi];
+                std::vector<UpInk> up;
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                    const int mi = sys * BARS_PER_SYSTEM + col;
+                    if (mi >= (int)next.measures.size()) continue;
+                    const SvgMeasure& m = next.measures[mi];
+                    const int mleft = LEFT + LABEL + col * MEAS_W;
+                    for (int st = 1; st <= m.staves; ++st)
+                        for (const auto& ink : staffUpInk(
+                                 m, st, artPushSys[sys][pi][col]))
+                            up.push_back(
+                                UpInk{mleft + ink.x1, mleft + ink.x2,
+                                      (st - 1) * gapNext + ink.top});
+                }
+                for (const auto& ink : arcUpX[sys][pi]) up.push_back(ink);
+                if (up.empty()) continue;
+                std::vector<DownInk> down;
+                auto pushDownArc = [&](const ArcEvent& ev) {
+                    if (!ev.stop) return;
+                    const size_t base = down.size();
+                    arcDownInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side,
+                               down);
+                    const int off = (ev.staff - 1) * (gapPrev - STAFF_GAP);
+                    for (size_t k = base; k < down.size(); ++k)
+                        down[k].bot += off;
+                };
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                    const int mi = sys * BARS_PER_SYSTEM + col;
+                    if (mi < (int)prev.measures.size()) {
+                        const int mleft = LEFT + LABEL + col * MEAS_W;
+                        for (int st = 1; st <= prev.measures[mi].staves; ++st)
+                            for (const auto& ink : staffDownInk(
+                                     prev.measures[mi], st,
+                                     artPushSys[sys][pi - 1][col]))
+                                down.push_back(DownInk{
+                                    mleft + ink.x1, mleft + ink.x2,
+                                    (st - 1) * gapPrev + ink.bot});
+                    }
+                    for (const auto& ni : preArcs.notes[sys][pi - 1][col])
+                        for (const auto& ev : ni) pushDownArc(ev);
+                }
+                for (const auto& ev : preArcs.tail[sys][pi - 1])
+                    pushDownArc(ev);
+                for (const auto& din : down) {
+                    for (const auto& ink : up) {
+                        // #157：闭区间口径，端点相接也算压住。
+                        if (din.x1 > ink.x2 || din.x2 < ink.x1) continue;
+                        const int need = din.bot + LYRIC_CLEAR - ink.top;
+                        if (need > partHSys[sys][pi - 1])
+                            partHSys[sys][pi - 1] = need;
+                    }
+                }
+            }
+        }
+    }
     for (int sys = 0; sys < systems; ++sys) {
         blockHSys[sys] = SYSTEM_GAP;
         for (size_t pi = 0; pi < parts.size(); ++pi)
@@ -2970,6 +3076,10 @@ std::string render(const std::vector<SvgPart>& parts) {
                 // 离符头 GAP + 弧顶半高 ARCH/2」，记号内缘再留 3px，故外推
                 // 量 = GAP + ARCH/2 + 3 + 记号外伸 - ART_GAP；无同侧弧线时
                 // 外推量为 0，逐字节不变。
+                // #159：跨谱表弧合并进视野（同小节全部谱表，y 无需换算）。
+                const std::vector<ArcRig> mergedRigs =
+                    mergeStaffRigs(drawRigs[sys][pi][col]);
+                int artDx = 0;
                 for (size_t ni = 0; ni < m.notes.size(); ++ni) {
                     const auto& n = m.notes[ni];
                     const int nx = nxv[ni];
@@ -2981,15 +3091,11 @@ std::string render(const std::vector<SvgPart>& parts) {
                         ? (beamPlan.dir[ni] > 0) : stemDown(nyRel, syRel);
                     if (n.rest) drawRest(o, n, nx, ny, sy);
                     else {
-                        static const std::vector<ArcRig> kNoRig;
-                        const auto& rigs = drawRigs[sys][pi][col];
-                        auto rj = rigs.find(std::max(1, n.staff));
-                        int artDx = 0;
+                        // #159：跨谱表弧合并进视野（同小节全部谱表）。
                         const int artPush = artPushFor(
                             n, down, articExtent(n.articulations),
                             nx - (LEFT + LABEL + col * MEAS_W), nyRel,
-                            rj == rigs.end() ? kNoRig : rj->second, ART_GAP,
-                            &artDx);
+                            mergedRigs, ART_GAP, &artDx);
                         drawNote(o, m, n, nx, ny, sy, beamPlan.dir[ni],
                                  beamPlan.tipY[ni], artPush, artDx);
                     }
