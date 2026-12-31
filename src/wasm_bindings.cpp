@@ -74,15 +74,20 @@ static void applyRenderOptions(m2j::MidiData& data) {
     // （曲首调号要用），只是不再应用：三端渲染与诊断都经 keyChangesOf 读出
     // 这个布尔，一处赋值即全谱统一，不会出现页眉说转调、XML 却没转的分叉。
     data.applyKeyChanges = g_applyKeyChanges;
-    // 弱起换算与 CLI 共用 applyPickupOption()。网页的 0 = 「无弱起」
-    // （等价于 CLI --no-pickup）；-1 = 自动；>0 = 手动。
-    // v1.324.0（#137）：这一句必须排在 applyQuantize() **之后**，与 CLI 的
-    // 「loadMidi → transposeData → quantizeTiming → applyPickupOption」同序。
-    // 旧注释说「量化与歌词铺排都不读 pickupTicks」是错的：quantizeTiming 的
-    // 「小节线归位」一步会调 barGridOf(data) → effectivePickupTicks(data)，
-    // 手动弱起先落就会让量化用另一张小节网格，midi_lyric_grace.mid 在
-    // pickup=1/2 下 CLI 印 -%% 而 WASM 不印。四个渲染入口都经这里，不会漏。
-    // 越界时保留自动判定并记下原因，绝不把半设置的越界值写进 data。
+}
+
+// 弱起换算与 CLI 共用 applyPickupOption()。网页的 0 = 「无弱起」
+// （等价于 CLI --no-pickup）；-1 = 自动；>0 = 手动。
+// v1.347.0（#160）：**必须排在 applyQuantize() 之前**，与 CLI 的
+// 「手动弱起写回 → quantizeTiming → 标签」同序。v1.324.0（#137）曾把这一句
+// 放在量化之后、理由是与旧版 CLI 同序——但那正是残缝根因：quantizeTiming
+// 的「小节线归位」经 barGridOf → effectivePickupTicks 读小节网格，手动值
+// 后落时归位看见的还是自动判定的旧网格，弱起小节线切在音中间时那段写不出
+// 的残缝印成 -%%（CLI 的 pick347 复现件；当时网页端「先落」反而是对的，
+// 却被统一到了坏口径上）。现在两端一起先落：auto（-1）对 applyPickupOption
+// 是无操作，真正的判定仍在 quantizeTiming 内部按量化后的音长做，行为不变。
+// 越界时保留自动判定并记下原因，绝不把半设置的越界值写进 data。
+static void applyPickup(m2j::MidiData& data) {
     g_pickupError = m2j::applyPickupOption(
         data, g_pickupBeats, g_pickupBeats == 0);
 }
@@ -149,7 +154,8 @@ static void applyQuantize(m2j::MidiData& data) {
 }
 
 // 文本 / HTML / MusicXML / 歌词体检四条路径共用的开关流水线，顺序与 CLI
-// 完全一致（loadMidi → transposeData → 渲染开关 → quantizeTiming）。
+// 完全一致（loadMidi → transposeData → 手动弱起写回 → quantizeTiming →
+// 其余渲染开关）。
 //
 // 抽出来的理由就是曾经分叉过两次：v1.176.0 试听漏了量化（听到的是另一套
 // 节奏），v1.187.0 歌词体检漏了量化——量化网格是 div/24，两个差 6 tick 的
@@ -158,8 +164,9 @@ static void applyQuantize(m2j::MidiData& data) {
 // 网页上就会自己跟自己矛盾，所以统一从这里走。
 static void applyRenderPipeline(m2j::MidiData& data) {
     applyTranspose(data);
+    applyPickup(data);          // #160：手动弱起先落，量化归位要看到新弱起网格
     applyQuantize(data);
-    applyRenderOptions(data);   // #137：与 CLI 同序，弱起必须在量化之后设置
+    applyRenderOptions(data);
 }
 
 // 提示栏只借用渲染管线算歌词落位，不能顺手改写「最近一次渲染」的统计量

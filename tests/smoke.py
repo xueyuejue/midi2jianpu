@@ -6698,26 +6698,31 @@ def main():
     # v1.240.0：跨过小节线的组不再判三连音——弱起行那两颗音改按真实 tick
     # 记（`1=. #1%%` 正好 0.5 拍），带 3( 的谱行从 4 行降到 3 行；括号仍然
     # 逐个谱行配对。旧版印 `3(1 #1 )` = 2/3 拍，把 0.5 拍的弱起小节多印 1/6。
+    # v1.347.0（#160）：手动弱起先落量化，归位按真网格跑——每根完整小节线
+    # 都落在组边界上，v1.240.0 时代的「每根小节线各拆一组」只剩弱起行那一组
+    # 仍按真实 tick 记，其余 11 组整组保留；行首的 `-%%` 碎尾随之消失。
     check(len(rows) == 3 and all(r.count("3(") == r.count(")") for r in rows),
           "每行 3( 与 ) 配对（括号不跨行），实际 %r"
           % [(r.count("3("), r.count(")")) for r in rows])
-    check(all("3(1 #1 )" not in r for r in rows)
-          and any("1=. #1%%" in r for r in rows),
-          "弱起行按真实 tick 记（1=. #1%% = 0.5 拍），不再印跨线的 3(1 #1 )")
+    check(all("3(1 #1 )" not in r for r in rows) and "-%%" not in out,
+          "无跨线拆组 3(1 #1 )、行首无 -%% 碎尾（#160）")
+    check(out.count("3(2 1 #1 )") == 11,
+          "完整小节的三连音组整组保留（v1.240.0 拆 3 组 → 现整组 11，#160）")
+    check(any("1=. #1%%" in l for l in out.splitlines()),
+          "弱起行按真实 tick 记（1=. #1%% = 0.5 拍）")
     with tempfile.TemporaryDirectory() as td:
         hp = os.path.join(td, "tcp.html")
         xp = os.path.join(td, "tcp.xml")
         rc, out2, err2 = run(exe, tc, "--pickup", "0.5", "--html", hp, "--musicxml", xp)
         html = open(hp, encoding="utf-8").read()
         xml = open(xp, encoding="utf-8").read()
-    # 12 → 9：跨线组在文本 / HTML / MusicXML 三端用同一张网格判定，都不再算
-    # 三连音。三端若各自为政，同一份 MIDI 会得到不同的分组。
-    check(html.count("class='trip'") == 9,
+    # 12 组三连音里只有被弱起切进的 1 组降级走普通时值，其余 11 组（33 颗）
+    # 都标 <time-modification>（v1.240.0 时代是 9 组 / 27 颗）。分段与 note
+    # 总数不变。
+    check(html.count("class='trip'") == 11,
           "HTML 三连音标记与文本端同一判据（实际 %d）" % html.count("class='trip'"))
-    # 39 → 27：9 组（27 颗）仍是三连音，剩下 9 颗跨线组被拒后走普通时值，
-    # 不再写 <time-modification>。分段与 note 总数不变。
-    check(xml.count("<time-modification>") == 27,
-          "MusicXML 与文本端同一判据：27 颗标三连音时值比（实际 %d）"
+    check(xml.count("<time-modification>") == 33,
+          "MusicXML 与文本端同一判据：33 颗标三连音时值比（实际 %d）"
           % xml.count("<time-modification>"))
 
     group("[157] v1.180.0 CC121 清空 RPN 选择器（孤立 CC6 不再改弯音范围）")
@@ -10062,6 +10067,25 @@ def main():
         _svg230 = open(_s230, encoding="utf-8").read()
         check('viewBox="0 0 1030 2103"' in _svg230,
               "seed 50992 画布高 2103（part 边界撑开后整体下移）")
+
+    group("[231] v1.347.0 手动弱起写回先于量化（#160）")
+    # v1.324.0（#137）把「手动弱起写回」统一在 quantizeTiming 之后——与 CLI
+    # 同序，但 CLI 那份序正是残缝根因：quantizeTiming 的「小节线归位」经
+    # barGridOf → effectivePickupTicks 读小节网格，手动值后落时归位看见的
+    # 还是自动判定的旧网格。midi_lyric_grace.mid --pickup 2 下旧版末小节
+    # 印 `-%% 6`（0.125 拍碎尾凭空多印）；现在两端一起先落，归位按真网格
+    # 把音尾缩回弱起小节线，残缝消失。
+    _rc231, _o231, _ = run(exe, os.path.join(FIXTURES, "midi_lyric_grace.mid"),
+                           "--pickup", "2")
+    check(_rc231 == 0 and "弱起 2 拍" in _o231, "手动 2 拍弱起生效（#160）")
+    check("-%%" not in _o231, "归位按新弱起网格跑，末小节不再印 -%% 碎尾（#160）")
+    check("6  |" in _o231, "末小节干净印 6（旧版为 -%% 6）", _o231[-300:])
+    check("修正 6 个音符" in _o231,
+          "量化修正数 4→6：归位终于看见了手动弱起边界并动手修（#160）")
+    _rc231b, _o231b, _ = run(exe, os.path.join(FIXTURES, "midi_lyric_grace.mid"),
+                             "--pickup", "0.5")
+    check(_rc231b == 0 and "-%%" not in _o231b,
+          "0.5 拍弱起同样无碎尾（#160）")
 
     if failures:
         print(f"失败 {len(failures)} 项")

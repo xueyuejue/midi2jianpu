@@ -8396,6 +8396,37 @@ check(!t142.includes('3(7 )'),
     'WASM seed 50992 跨声部演奏法避让上挂弧线（#159，画布 2103）');
 }
 
+// ---- v1.347.0：手动弱起写回先于量化（#160，与 CLI 同序修复）----
+{
+  // v1.324.0（#137）曾把网页端弱起统一到「量化之后」（与旧 CLI 同序），
+  // 但那正是残缝根因：quantizeTiming 的「小节线归位」读小节网格，手动值
+  // 后落时看见的还是自动判定旧网格，midi_lyric_grace --pickup 2 末小节
+  // 印 -%%。现在两端一起先落：网页同款素材同款拍数也必须无碎尾。
+  const bytes160 = readFixture('midi_lyric_grace.mid');
+  const auto160 = (() => {
+    const g = makeCaller(mod);
+    g.setMidi(bytes160);
+    g.setLyrics('');
+    return g.call('midi2jianpu_parse', -1, 1) || '';
+  })();
+  const render160 = (beats) => {
+    mod._midi2jianpu_set_pickup(beats);
+    const g = makeCaller(mod);
+    g.setMidi(bytes160);
+    g.setLyrics('');
+    const t = g.call('midi2jianpu_parse', -1, 1) || '';
+    mod._midi2jianpu_set_pickup(-1);
+    return t;
+  };
+  const t160 = render160(2);
+  check(t160.includes('弱起 2 拍') && !t160.includes('-%%'),
+    'WASM 手动 2 拍弱起先落量化，末小节不再印 -%% 碎尾（#160）');
+  check(t160.includes('6  |'),
+    'WASM 末小节干净印 6（#160，旧序为 -%% 6）', t160.slice(-200));
+  check(render160(-1) === auto160,
+    '复位自动后输出回到默认版式（弱起开关无状态残留）');
+}
+
 if (failures.length) {
   console.log(`X ${failures.length} 项失败`);
   process.exit(1);

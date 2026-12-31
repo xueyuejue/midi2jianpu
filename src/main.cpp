@@ -631,6 +631,28 @@ int main(int argc, char** argv) {
                       << " 个音移调后越出 MIDI 音域（0~127），按八度折回\n";
     }
 
+    // 弱起：--pickup N 给的是「拍」，换算成 tick 写回数据；
+    // --no-pickup 则明确关掉自动判定。两者都不给时由 detectPickupTicks 判。
+    // 换算/校验集中在 notation.cpp 的 applyPickupOption()，网页弱起下拉走
+    // 同一个入口——两边对「越界要不要报错、几拍算顶满小节」必须一字不差。
+    //
+    // v1.347.0（#160）：手动值必须落在 quantizeTiming **之前**写回。弱起换算
+    // 只依赖拍号与 division（用户拍数 × 每拍 tick），不依赖音长——量化改的是
+    // 音长，挪不动弱起边界。而 quantizeTiming 的「小节线归位」要按小节网格
+    // 判断空档能不能写成休止符：手动值后落时归位看见的还是自动判定的旧网格，
+    // 新弱起小节线切在音中间时那段写不出的残缝就印成了 -%%（pick347 复现件；
+    // v1.324.0 #137 曾为此把网页端从「先落」改成与 CLI 同序——统一在了坏口径
+    // 上，现在两端一起改成先落，parity 与正确性兼得）。auto 不在此处写回：
+    // detectPickupTicks 依赖量化后的音长（见 quantizeTiming 内注释），留在
+    // 量化里按量化后的网格判，标签打印也要等量化完才与谱面一致。
+    if (pickupBeats >= 0 || noPickup) {
+        const std::string pe = m2j::applyPickupOption(
+            data, pickupBeats, noPickup);
+        if (!pe.empty()) {
+            std::cerr << "错误: " << pe << "\n"; return 1;
+        }
+    }
+
     // 时值量化：真实录音 MIDI 的 note-off 普遍提前，不量化会把八分判成附点十六
     if (quantize) {
         m2j::QuantizeReport qr = m2j::quantizeTiming(data);
@@ -643,17 +665,11 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 弱起：--pickup N 给的是「拍」，换算成 tick 写回数据；
-    // --no-pickup 则明确关掉自动判定。两者都不给时由 detectPickupTicks 判。
-    // 换算/校验集中在 notation.cpp 的 applyPickupOption()，网页弱起下拉走
-    // 同一个入口——两边对「越界要不要报错、几拍算顶满小节」必须一字不差。
-    {
-        const std::string pe = m2j::applyPickupOption(
-            data, pickupBeats, noPickup);
-        if (!pe.empty()) {
-            std::cerr << "错误: " << pe << "\n"; return 1;
-        }
-    }
+    // auto 路径的弱起写回：applyPickupOption 对 beats<0 且未给 --no-pickup
+    // 是无操作（返回空串不碰数据），真正的判定发生在 quantizeTiming 内部的
+    // barGridOf → effectivePickupTicks（量化后音长）。手动值已在上面写回，
+    // 这里不再重复调用。标签必须等量化完再打：auto 时 effectivePickupTicks
+    // 读的是量化后的网格，提前打会与谱面弱起对不上。
     {
         const long pk = m2j::effectivePickupTicks(data);
         const std::string label = pk > 0 ? m2j::pickupLabel(data) : std::string();

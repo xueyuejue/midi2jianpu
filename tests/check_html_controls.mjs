@@ -690,6 +690,9 @@ async function fullAudit() {
   // quantizeTiming 的「小节线归位」会读 barGridOf → effectivePickupTicks，
   // 顺序分叉让 midi_lyric_grace.mid 在 --pickup 1/2 下 CLI 印 -%%、网页不印。
   // A 组每 8 份取 1 份，这份素材未必选得中，故在此单独钉死三产物等价。
+  // v1.347.0（#160）：两端一起改成「手动弱起先落量化」（归位要看到真实弱起
+  // 网格），旧版 CLI 文本谱里的 -%% 碎尾消失——当时的「保留 -%% 占位」
+  // 断言钉的是坏行为，反转成「不许再有」，parity 对比原样保留。
   {
     const f137 = 'midi_lyric_grace.mid';
     const abs137 = path.join(FIX, f137);
@@ -702,11 +705,11 @@ async function fullAudit() {
       const w137 = wasmRender(mod, readFileSync(abs137), stem137, -1, 1);
       const d137 = c137.status === 0 ? compareProducts(c137.out, w137, stem137) : null;
       if (d137)
-        fail(`#137 弱起与量化同序：pickup=${beats} × ${f137}: `
+        fail(`#160 弱起先落量化：pickup=${beats} × ${f137}: `
              + `${d137.product} 第 ${d137.at} 字符起不同 `
              + `CLI=${JSON.stringify(d137.cli)} 网页=${JSON.stringify(d137.web)}`);
-      if (c137.status === 0 && !c137.out['文本谱'].includes('-%%'))
-        fail(`#137 弱起与量化同序：pickup=${beats} × ${f137} CLI 文本谱应保留 -%% 占位`);
+      if (c137.status === 0 && c137.out['文本谱'].includes('-%%'))
+        fail(`#160 弱起先落量化：pickup=${beats} × ${f137} CLI 文本谱不该再有 -%% 碎尾`);
     }
     reset(mod);
   }
