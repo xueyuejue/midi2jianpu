@@ -2537,7 +2537,14 @@ def _beam_dirs_tips(notes):
                 break
             j += 1
         e = j
-        mid = 20
+        # #156：中钱取本组自己的谱表中钱 sy+20（C++ planBeams 的 midY 同式）。
+        # notes 的 y 可能是绝对量（含 (staff-1)*gap 偏移，_art_push_by_note），
+        # 也可能是相对顶线的量（_up_ink / staffLowestInk 镜像，无 "sy" 键按 0）。
+        # 旧版一律 mid=20，staff≥2 的绝对 y 全部 >20，整组被判朝上——
+        # staff2 低音连梁组朝下的 accent 被镜像放到符头下方，漏掉与上方 tie
+        # 的真实碰撞，gap 模型少撑 9px（seed 50284 系统块墨迹越底 + 全体
+        # 纵坐标整体偏 9px，共 73 项判据错）。
+        mid = notes[grp[0]].get("sy", 0) + 20
         best, bestd = 0, abs(notes[grp[0]]["y"] - mid)
         for t in range(1, len(grp)):
             d = abs(notes[grp[t]]["y"] - mid)
@@ -7028,6 +7035,24 @@ def self_test():
         '<svg xmlns="http://www.w3.org/2000/svg"><g>'
         '<text class="lyric">一</text><path class="tie"/></g></svg>')) == [],
         "轻壳自测（无坐标）不空转歌词弧线判据")
+    # ---- v1.343.0：连梁方向中钱带谱表偏移（#156）----
+    # notes 用绝对 y（sy=64，staff 2），组内 y=59/64（全部在中钱 sy+20=84
+    # 上方）——C++ planBeams 判朝下；旧版 mid=20 把整组判朝上。两组同形
+    # 只有 sy 不同：staff 1 组 mid=20 判朝上不变，staff 2 组必须判朝下。
+    def _bm(y):
+        return {"note": None, "voice": 1, "chord": False, "staff": 2,
+                "rest": False, "x": 96, "y": y, "type": "eighth",
+                "beams": [(1, "begin" if y == 59 else "end")]}
+    _g2 = [_bm(59), _bm(64)]
+    _g2[0]["sy"], _g2[1]["sy"] = 64, 64
+    _d2, _ = _beam_dirs_tips(_g2)
+    check(_d2[0] == 1 and _d2[1] == 1,
+          "#156：绝对 y 的 staff2 连梁组按 sy+20 中钱判朝下：%s" % _d2)
+    _g1 = [dict(_bm(35)), _bm(40)]
+    _g1[0]["beams"], _g1[1]["beams"] = [(1, "begin")], [(1, "end")]
+    _d1, _ = _beam_dirs_tips(_g1)
+    check(_d1[0] == -1 and _d1[1] == -1,
+          "#156：相对 y 的 staff1 连梁组 mid=20 判朝上不变：%s" % _d1)
     print("自测 %d 项，失败 %d 项" % (total, failed))
     return 1 if failed else 0
 
