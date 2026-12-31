@@ -2978,7 +2978,11 @@ def _art_push_by_note(xml_root, gaps=None):
     关系跟着变，两个阶段必须各用各的量纲（seed 50613：预算期推 13、绘制期
     弧已下移不碰撞，落位预期若仍按预算期就假红）。"""
     cache = _ART_PUSH_CACHE if gaps is None else _ART_PUSH_DRAW_CACHE
-    key = (id(xml_root), id(gaps) if gaps is not None else 0)
+    # 键用 gaps 的内容而不是 id(gaps)：gaps 常是调用点现造的临时 dict，
+    # 表达式结束即回收，下一个调用点的 dict 可能复用同一 id，两个不同
+    # 量纲的结果就会串缓存（v1.346.0 CI 实测：乙检查先传 {..: 96} 再走
+    # _art_push_draw_by_note，绘制侧命中预算侧 gap=96 的旧值而假红）。
+    key = (id(xml_root), 0 if gaps is None else tuple(sorted(gaps.items())))
     hit = cache.get(key)
     if hit is not None and hit[0] is xml_root:
         return hit[1]
