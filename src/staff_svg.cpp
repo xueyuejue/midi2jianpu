@@ -2316,306 +2316,318 @@ std::string render(const std::vector<SvgPart>& parts) {
     std::vector<std::vector<std::vector<std::vector<int>>>> artPushSys(systems);
     using RigTable = std::vector<std::vector<std::vector<std::map<int, std::vector<ArcRig>>>>>;
     const RigTable preRigs = buildArcRigs(preArcs, parts, systems);
-    for (int sys = 0; sys < systems; ++sys) {
-        artPushSys[sys].resize(parts.size());
-        for (size_t pi = 0; pi < parts.size(); ++pi) {
-            const SvgPart& p = parts[pi];
-            artPushSys[sys][pi].resize(BARS_PER_SYSTEM);
-            for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
-                const int mi = sys * BARS_PER_SYSTEM + col;
-                if (mi >= (int)p.measures.size()) continue;
-                artPushSys[sys][pi][col] = planArtPush(
-                    p.measures[mi], preRigs[sys][pi][col], staffGapSys[sys][pi]);
-            }
-        }
-    }
-    for (int sys = 0; sys < systems; ++sys) {
-        for (size_t pi = 0; pi < parts.size(); ++pi) {
-            const SvgPart& p = parts[pi];
-            std::map<int, int> lowest, rows;
-            int staffCount = 1;
-            for (int mi = sys * BARS_PER_SYSTEM;
-                 mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
-                const SvgMeasure& m = p.measures[mi];
-                staffCount = std::max(staffCount, m.staves);
-                for (const auto& kv :
-                     staffLowestInk(m, 0, artPushSys[sys][pi][mi % BARS_PER_SYSTEM]))
-                    lowest[kv.first] = std::max(lowest[kv.first], kv.second);
-                const auto vrows = lyricVisualRows(
-                    m, LEFT + LABEL + (mi % BARS_PER_SYSTEM) * MEAS_W);
-                for (const auto& kv : vrows)
-                    rows[kv.first] = std::max(rows[kv.first], kv.second);
-            }
-            // 向下弧线计入本系统该谱表的最低墨迹（#143）。
-            for (const auto& kv : arcDown[sys][pi])
-                lowest[kv.first] = std::max(lowest[kv.first], kv.second);
-            int maxStaves = 1;
-            for (const auto& kv : rows) maxStaves = std::max(maxStaves, kv.first);
-            for (int st = 1; st <= maxStaves; ++st) {
-                if (rows[st] <= 0) { lyricDrop[sys][pi][st] = 0; continue; }
-                const int drop = std::max(0, lowest[st] + LYRIC_CLEAR +
-                                             LYRIC_INK_TOP - LYRIC_BASE);
-                lyricDrop[sys][pi][st] = drop;
-                if (st < staffCount) {
-                    const int rowsBottom = LYRIC_BASE + drop +
-                        (rows[st] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
-                    staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
-                                                    rowsBottom + 4);
+    // #161：gap 被歌词/墨迹撑大后，弧线随 (staff-1)*gap 下移，跨谱表 rig
+    // 与演奏法记号的碰撞关系跟着变（seed 51398：预算期 staff1 的弧贴着
+    // staff2 的 accent 走横移让位、纵推 0；绘制期弧已远离，同谱表 tie 让
+    // accent 纵推 12 落进上一谱表歌词带）。把「外推量 → 歌词基线 →
+    // #138/#155 gap 撑开 → #139 块底 → #151/#159 跨 part 块高」整段抽成
+    // solveBands，按 preRigs → midRigs（第一遍撑完的 gap 重规划弧线）→
+    // drawRigs 三遍求解：推落量随 gap 单调不增，后一遍只会把前一遍的
+    // 结论改小或维持，max 语义下收敛；最后一遍的 artPushSys 与绘制同源
+    // （同一份 drawRigs），#140/#152/#159 的后续块吃到与画笔一致的量。
+    auto solveBands = [&](const RigTable& rigsSrc) {
+        for (int sys = 0; sys < systems; ++sys) {
+            artPushSys[sys].resize(parts.size());
+            for (size_t pi = 0; pi < parts.size(); ++pi) {
+                const SvgPart& p = parts[pi];
+                artPushSys[sys][pi].resize(BARS_PER_SYSTEM);
+                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                    const int mi = sys * BARS_PER_SYSTEM + col;
+                    if (mi >= (int)p.measures.size()) continue;
+                    artPushSys[sys][pi][col] = planArtPush(
+                        p.measures[mi], rigsSrc[sys][pi][col], staffGapSys[sys][pi]);
                 }
             }
-            // 跨谱表避让（v1.326.0 / #138）：上一行谱表的歌词不能撞上下一行
-            // 谱表**向上**伸出的墨迹（低音谱表的朝上符干 / 符头 / 上方加线）。
-            // staffLowestInk 只管往下伸的那一侧，所以旧的 gap 公式对「歌词带
-            // 下沿 vs 第二谱表向上墨迹」没有任何约束：grand_staff.mid 加
-            // --lyrics melisma.lrc 时「五」被第二谱表 C2 的朝上符干穿过、
-            // 「七」压住 G2 符头，xml_structure.mid 同形各 2 处。
-            //
-            // 判定必须按 x 区间逐对做（不能拿整谱表最高的一个点）：
-            // grand_staff_wedge.mid / staff_switch.mid 的 gap 已由旧公式撑到
-            // 71，向上墨迹（朝上符干）横向落在第 1 小节 x≈525、歌词在
-            // x=450..527 末行且基线 221，两者根本没交叠；若只看「最高墨迹」
-            // 会把它们的 gap 再撑到 80，导致第二谱表歌词基线整体下移 9px。
-            //
-            // 注意 staffCount 取本系统所有小节的 m.staves，不能用 maxStaves：
-            // 后者只数「有歌词的谱表」，外部 LRC 全部词挂在第一谱表时它是 1，
-            // 循环一次都不跑（修复后实测仍碰撞即此因）。
-            for (int st = 1; st < staffCount; ++st) {
-                if (rows[st] <= 0) continue;
+        }
+        for (int sys = 0; sys < systems; ++sys) {
+            for (size_t pi = 0; pi < parts.size(); ++pi) {
+                const SvgPart& p = parts[pi];
+                std::map<int, int> lowest, rows;
+                int staffCount = 1;
                 for (int mi = sys * BARS_PER_SYSTEM;
                      mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
                     const SvgMeasure& m = p.measures[mi];
-                    if (m.staves <= st) continue;
-                    const int col = mi % BARS_PER_SYSTEM;
-                    const int measureLeft = LEFT + LABEL + col * MEAS_W;
-                    const std::vector<UpInk> up =
-                        staffUpInk(m, st + 1, artPushSys[sys][pi][col]);
-                    const std::vector<LyricBox> boxes = lyricBoxes(m, measureLeft);
-                    for (const auto& b : boxes) {
-                        if (b.staff != st) continue;
-                        const int lx1 = b.x1 - measureLeft;
-                        const int lx2 = b.x2 - measureLeft;
-                        // #151：按本字盒自己的视觉行算带底，不再拿本谱表末行
-                        // 深度一刀切（旧版 rows[st]-1 让 50005 的 row-0 字盒被
-                        // 末行深度多顶 14px，方向修正后凭 1px 误撑 4px）。字盒
-                        // 的 x 区间各自独立，只有该字盒所在行才与墨迹谈避让。
-                        const int boxBand = LYRIC_BASE + lyricDrop[sys][pi][st] +
-                            b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
-                        for (const auto& ink : up) {
-                            if (lx1 >= ink.x2 || lx2 <= ink.x1) continue;   // 横向不交叠
-                            // 墨迹顶 = 下谱表顶线(gap) + ink.top。歌词带底 + CLEAR
-                            // 仍低于墨迹顶才不撑（#151 修正方向：旧版写成
-                            // lyricBottom <= inkTopAbs + CLEAR，允许 3px 重叠仍跳过）。
-                            const int inkTopAbs = staffGapSys[sys][pi] + ink.top;
-                            if (boxBand + LYRIC_CLEAR <= inkTopAbs) continue;
-                            staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
-                                                            boxBand + LYRIC_CLEAR - ink.top);
+                    staffCount = std::max(staffCount, m.staves);
+                    for (const auto& kv :
+                         staffLowestInk(m, 0, artPushSys[sys][pi][mi % BARS_PER_SYSTEM]))
+                        lowest[kv.first] = std::max(lowest[kv.first], kv.second);
+                    const auto vrows = lyricVisualRows(
+                        m, LEFT + LABEL + (mi % BARS_PER_SYSTEM) * MEAS_W);
+                    for (const auto& kv : vrows)
+                        rows[kv.first] = std::max(rows[kv.first], kv.second);
+                }
+                // 向下弧线计入本系统该谱表的最低墨迹（#143）。
+                for (const auto& kv : arcDown[sys][pi])
+                    lowest[kv.first] = std::max(lowest[kv.first], kv.second);
+                int maxStaves = 1;
+                for (const auto& kv : rows) maxStaves = std::max(maxStaves, kv.first);
+                for (int st = 1; st <= maxStaves; ++st) {
+                    if (rows[st] <= 0) { lyricDrop[sys][pi][st] = 0; continue; }
+                    const int drop = std::max(0, lowest[st] + LYRIC_CLEAR +
+                                                 LYRIC_INK_TOP - LYRIC_BASE);
+                    lyricDrop[sys][pi][st] = drop;
+                    if (st < staffCount) {
+                        const int rowsBottom = LYRIC_BASE + drop +
+                            (rows[st] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                        staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
+                                                        rowsBottom + 4);
+                    }
+                }
+                // 跨谱表避让（v1.326.0 / #138）：上一行谱表的歌词不能撞上下一行
+                // 谱表**向上**伸出的墨迹（低音谱表的朝上符干 / 符头 / 上方加线）。
+                // staffLowestInk 只管往下伸的那一侧，所以旧的 gap 公式对「歌词带
+                // 下沿 vs 第二谱表向上墨迹」没有任何约束：grand_staff.mid 加
+                // --lyrics melisma.lrc 时「五」被第二谱表 C2 的朝上符干穿过、
+                // 「七」压住 G2 符头，xml_structure.mid 同形各 2 处。
+                //
+                // 判定必须按 x 区间逐对做（不能拿整谱表最高的一个点）：
+                // grand_staff_wedge.mid / staff_switch.mid 的 gap 已由旧公式撑到
+                // 71，向上墨迹（朝上符干）横向落在第 1 小节 x≈525、歌词在
+                // x=450..527 末行且基线 221，两者根本没交叠；若只看「最高墨迹」
+                // 会把它们的 gap 再撑到 80，导致第二谱表歌词基线整体下移 9px。
+                //
+                // 注意 staffCount 取本系统所有小节的 m.staves，不能用 maxStaves：
+                // 后者只数「有歌词的谱表」，外部 LRC 全部词挂在第一谱表时它是 1，
+                // 循环一次都不跑（修复后实测仍碰撞即此因）。
+                for (int st = 1; st < staffCount; ++st) {
+                    if (rows[st] <= 0) continue;
+                    for (int mi = sys * BARS_PER_SYSTEM;
+                         mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
+                        const SvgMeasure& m = p.measures[mi];
+                        if (m.staves <= st) continue;
+                        const int col = mi % BARS_PER_SYSTEM;
+                        const int measureLeft = LEFT + LABEL + col * MEAS_W;
+                        const std::vector<UpInk> up =
+                            staffUpInk(m, st + 1, artPushSys[sys][pi][col]);
+                        const std::vector<LyricBox> boxes = lyricBoxes(m, measureLeft);
+                        for (const auto& b : boxes) {
+                            if (b.staff != st) continue;
+                            const int lx1 = b.x1 - measureLeft;
+                            const int lx2 = b.x2 - measureLeft;
+                            // #151：按本字盒自己的视觉行算带底，不再拿本谱表末行
+                            // 深度一刀切（旧版 rows[st]-1 让 50005 的 row-0 字盒被
+                            // 末行深度多顶 14px，方向修正后凭 1px 误撑 4px）。字盒
+                            // 的 x 区间各自独立，只有该字盒所在行才与墨迹谈避让。
+                            const int boxBand = LYRIC_BASE + lyricDrop[sys][pi][st] +
+                                b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                            for (const auto& ink : up) {
+                                if (lx1 >= ink.x2 || lx2 <= ink.x1) continue;   // 横向不交叠
+                                // 墨迹顶 = 下谱表顶线(gap) + ink.top。歌词带底 + CLEAR
+                                // 仍低于墨迹顶才不撑（#151 修正方向：旧版写成
+                                // lyricBottom <= inkTopAbs + CLEAR，允许 3px 重叠仍跳过）。
+                                const int inkTopAbs = staffGapSys[sys][pi] + ink.top;
+                                if (boxBand + LYRIC_CLEAR <= inkTopAbs) continue;
+                                staffGapSys[sys][pi] = std::max(staffGapSys[sys][pi],
+                                                                boxBand + LYRIC_CLEAR - ink.top);
+                            }
+                        }
+                        // #155：下一谱表越过顶线的上方弧线（side<0、top<0）也可能
+                        // 钻进上一谱表的歌词带（seed 50044 / 50188）。弧面判据是
+                        // 与歌词字盒零相交（闭区间），故只需 1px 净空，不沿用
+                        // staffUpInk 的 LYRIC_CLEAR=3，避免把 1px 余量的素材多撑。
+                        if (st + 1 < (int)arcUpStaff[sys][pi].size()) {
+                            for (const auto& ink : arcUpStaff[sys][pi][st]) {
+                                if (ink.x2 < measureLeft ||
+                                    ink.x1 > measureLeft + MEAS_W) continue;
+                                for (const auto& b : boxes) {
+                                    if (b.staff != st) continue;
+                                    // #157：弧面判据（lyric_arc_errors）是字盒与
+                                    // 弧面零相交的**闭区间**——tie 终点 x 恰落在
+                                    // 字盒边缘也算压住（seed 50520/50472）。旧版
+                                    // 开区间把这种端点相接的组合跳过，SVG 里留
+                                    // 真实相交。
+                                    if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
+                                    const int boxBand = LYRIC_BASE +
+                                        lyricDrop[sys][pi][st] +
+                                        b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                                    const int need = boxBand + 1 - ink.top;
+                                    if (need > staffGapSys[sys][pi])
+                                        staffGapSys[sys][pi] = need;
+                                }
+                            }
                         }
                     }
-                    // #155：下一谱表越过顶线的上方弧线（side<0、top<0）也可能
-                    // 钻进上一谱表的歌词带（seed 50044 / 50188）。弧面判据是
-                    // 与歌词字盒零相交（闭区间），故只需 1px 净空，不沿用
-                    // staffUpInk 的 LYRIC_CLEAR=3，避免把 1px 余量的素材多撑。
-                    if (st + 1 < (int)arcUpStaff[sys][pi].size()) {
+                }
+                // #155：下一谱表越过顶线的上方弧线也不得压住上一谱表落在符头
+                // 下方的演奏法记号（seed 50104）。与 #138 歌词避让同一把尺子：
+                // 弧线按 x 区间逐对判，只对真交叠的记号盒撑 gap；记号盒用与绘制
+                // 同源的 artPushFor（外推量按本遍 rigsSrc 取，#161）。
+                for (int st = 1; st < staffCount; ++st) {
+                    if (st + 1 >= (int)arcUpStaff[sys][pi].size() ||
+                        arcUpStaff[sys][pi][st].empty()) continue;
+                    for (int mi = sys * BARS_PER_SYSTEM;
+                         mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
+                        const SvgMeasure& m = p.measures[mi];
+                        if (m.staves <= st) continue;
+                        const int col = mi % BARS_PER_SYSTEM;
+                        const int measureLeft = LEFT + LABEL + col * MEAS_W;
+                        std::vector<UpInk> local;
                         for (const auto& ink : arcUpStaff[sys][pi][st]) {
                             if (ink.x2 < measureLeft ||
                                 ink.x1 > measureLeft + MEAS_W) continue;
-                            for (const auto& b : boxes) {
-                                if (b.staff != st) continue;
-                                // #157：弧面判据（lyric_arc_errors）是字盒与
-                                // 弧面零相交的**闭区间**——tie 终点 x 恰落在
-                                // 字盒边缘也算压住（seed 50520/50472）。旧版
-                                // 开区间把这种端点相接的组合跳过，SVG 里留
-                                // 真实相交。
+                            local.push_back(UpInk{ink.x1, ink.x2, ink.top});
+                        }
+                        if (local.empty()) continue;
+                        const long total = measureTicks(m);
+                        const int usable = MEAS_W - 110;
+                        std::map<int, long> pen, lastX;
+                        std::vector<int> nxv(m.notes.size());
+                        for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                            const auto& n = m.notes[ni];
+                            int nx = 96;
+                            if (n.chord) {
+                                auto li = lastX.find(n.voice);
+                                if (li != lastX.end()) nx = li->second;
+                            } else {
+                                nx = 96 + (int)(pen[n.voice] * usable / total);
+                                pen[n.voice] += n.duration;
+                                lastX[n.voice] = nx;
+                            }
+                            nxv[ni] = nx;
+                        }
+                        const SvgBeamPlan bp = planBeams(m, nxv, 0, staffGapSys[sys][pi]);
+                        // #159：与 planArtPush / 绘制同一把合并尺子，外推量三处
+                        // 同源（此处算出的 ay 才是绘制时的真实位置）。
+                        const std::vector<ArcRig> mergedRigs =
+                            mergeStaffRigs(rigsSrc[sys][pi][col]);
+                        for (size_t ni = 0; ni < m.notes.size(); ++ni) {
+                            const auto& n = m.notes[ni];
+                            if (n.rest || n.articulations.empty() ||
+                                std::max(1, n.staff) != st) continue;
+                            const int nx = nxv[ni];
+                            const int ny = noteY(m, n, 0);
+                            const bool down = bp.dir[ni] ? (bp.dir[ni] > 0)
+                                                         : stemDown(ny, 0);
+                            if (down) continue;   // 朝下记号才落在谱表下方
+                            int artDx = 0;
+                            const int artPush = artPushFor(
+                                n, false, articExtent(n.articulations), nx, ny,
+                                mergedRigs, ART_GAP, &artDx);
+                            const int ay = ny + ART_GAP + artPush;
+                            for (const auto& b :
+                                 artBoxes(n, measureLeft + nx, artDx)) {
+                                for (const auto& ink : local) {
+                                    // #157：与 artic_arc_errors 的闭区间口径一致，
+                                    // 记号盒与弧面端点相接也算压住。
+                                    if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
+                                    const int need = ay + b.y2 + 1 - ink.top;
+                                    if (need > staffGapSys[sys][pi])
+                                        staffGapSys[sys][pi] = need;
+                                }
+                            }
+                        }
+                    }
+                }
+                // 块高必须兜住最底下一行谱表的墨迹（#139，v1.327.0）。
+                // 旧式只在「底部谱表自己有歌词且 drop>0」时才重算 part_h：
+                //   * #138 撑开 gap 后底部谱表整块随 gap 下移，外部 LRC 全部词挂
+                //     staff 1 时底谱表没词，part_h 仍是默认 150，低音 C2 的下加线
+                //     掉到块底 190 之外（实测 y=200），压进 SYSTEM_GAP；
+                //   * 极低音（pitch0 / octave_extremes / bend_octave / grand_staff_wedge）
+                //     的下加线本来就超过 150 的默认块高（最多越出 65px）。
+                // 现在一律按 staffCount 与底谱表真实下沿（最低墨迹、有歌词时取
+                // 歌词带下沿的较大者）算一次，取 max 保留默认 PART_H 的余量。
+                //
+                // staffCount 而不是 maxStaves：maxStaves 只数「有歌词的谱表」，
+                // 外部 LRC 下它是 1，底部谱表（staff 2）根本不在其中。
+                {
+                    const int bottomSt = staffCount;
+                    int bottomExtent = 0;
+                    auto li = lowest.find(bottomSt);
+                    if (li != lowest.end()) bottomExtent = li->second;
+                    if (rows[bottomSt] > 0) {
+                        const int rb = LYRIC_BASE + lyricDrop[sys][pi][bottomSt] +
+                            (rows[bottomSt] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                        bottomExtent = std::max(bottomExtent, rb);
+                    }
+                    partHSys[sys][pi] = std::max(partHSys[sys][pi],
+                        20 + (staffCount - 1) * staffGapSys[sys][pi] + bottomExtent + 4);
+                }
+            }
+        }
+        // 跨声部避让（#151，v1.339.0）：上一声部的歌词带不得压住下一声部
+        // 顶谱表向上伸出的墨迹（符头 / 加线 / 朝上符干 / 演奏法 / 上方弧线）。
+        // #138 只处理同一 part 内的相邻谱表；part 与 part 的边界此前只有
+        // part_h 的固定算式（20 + ... + 4 或 PART_H），上一 part 底部谱表的
+        // 歌词带会落进下一 part 向上伸出的墨迹里（丰富随机探针 seed 50031 /
+        // 50007 / 50029 共 22 处：歌词压住 tie 8 / 符干 5 / 符头 5 / 加线 4）。
+        // 判定与 #138 同一把尺子：只对 x 区间真交叠、且当前 part_h 下确被压住
+        // 的组合撑开；撑法是把上一 part 的块高提到 need，下一 part 及其后整体
+        // 下移——没交叠或已有 LYRIC_CLEAR 余量的素材逐字节不变。
+        if (parts.size() > 1) {
+            // 上方弧线按 part 预排一次（相对本 part 的 yTop、含最终 gap）：
+            // preArcs 用初始 STAFF_GAP 规划，弧线相对本谱表顶线的深度与 gap
+            // 无关，这里把谱表偏移从 STAFF_GAP 换算到最终 gap。
+            std::vector<std::vector<std::vector<UpInk>>> arcUp(
+                systems, std::vector<std::vector<UpInk>>(parts.size()));
+            for (int sys = 0; sys < systems; ++sys) {
+                for (size_t pi = 0; pi < parts.size(); ++pi) {
+                    const int gap = staffGapSys[sys][pi];
+                    std::vector<UpInk> tmp;
+                    auto addEv = [&](const ArcEvent& ev) {
+                        if (!ev.stop || ev.side >= 0) return;
+                        tmp.clear();
+                        arcUpInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side, tmp);
+                        const int off = (ev.staff - 1) * (gap - STAFF_GAP);
+                        for (const auto& ink : tmp)
+                            arcUp[sys][pi].push_back(
+                                UpInk{ink.x1, ink.x2, ink.top + off});
+                    };
+                    for (int col = 0; col < BARS_PER_SYSTEM; ++col)
+                        for (size_t ni = 0;
+                             ni < preArcs.notes[sys][pi][col].size(); ++ni)
+                            for (const auto& ev : preArcs.notes[sys][pi][col][ni])
+                                addEv(ev);
+                    for (const auto& ev : preArcs.tail[sys][pi]) addEv(ev);
+                }
+            }
+            for (int sys = 0; sys < systems; ++sys) {
+                for (size_t pi = 1; pi < parts.size(); ++pi) {
+                    const SvgPart& prev = parts[pi - 1];
+                    const SvgPart& next = parts[pi];
+                    const int gapPrev = staffGapSys[sys][pi - 1];
+                    const int gapNext = staffGapSys[sys][pi];
+                    std::vector<UpInk> up;
+                    for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                        const int mi = sys * BARS_PER_SYSTEM + col;
+                        if (mi >= (int)next.measures.size()) continue;
+                        const SvgMeasure& m = next.measures[mi];
+                        const int mleft = LEFT + LABEL + col * MEAS_W;
+                        for (int st = 1; st <= m.staves; ++st)
+                            for (const auto& ink : staffUpInk(
+                                     m, st, artPushSys[sys][pi][col]))
+                                up.push_back(
+                                    UpInk{mleft + ink.x1, mleft + ink.x2,
+                                          (st - 1) * gapNext + ink.top});
+                    }
+                    for (const auto& ink : arcUp[sys][pi]) up.push_back(ink);
+                    if (up.empty()) continue;
+                    for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
+                        const int mi = sys * BARS_PER_SYSTEM + col;
+                        if (mi >= (int)prev.measures.size()) continue;
+                        const SvgMeasure& m = prev.measures[mi];
+                        const int mleft = LEFT + LABEL + col * MEAS_W;
+                        for (const auto& b : lyricBoxes(m, mleft)) {
+                            auto di = lyricDrop[sys][pi - 1].find(b.staff);
+                            const int drop =
+                                di == lyricDrop[sys][pi - 1].end() ? 0 : di->second;
+                            const int band = (b.staff - 1) * gapPrev + LYRIC_BASE +
+                                drop + b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
+                            for (const auto& ink : up) {
+                                // #157：弧面也是闭区间零相交（lyric_arc_errors），
+                                // 跨声部弧线端点与字盒边缘相接同样算压住。
                                 if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
-                                const int boxBand = LYRIC_BASE +
-                                    lyricDrop[sys][pi][st] +
-                                    b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
-                                const int need = boxBand + 1 - ink.top;
-                                if (need > staffGapSys[sys][pi])
-                                    staffGapSys[sys][pi] = need;
+                                const int need = band + LYRIC_CLEAR - ink.top;
+                                if (need > partHSys[sys][pi - 1])
+                                    partHSys[sys][pi - 1] = need;
                             }
                         }
                     }
                 }
             }
-            // #155：下一谱表越过顶线的上方弧线也不得压住上一谱表落在符头
-            // 下方的演奏法记号（seed 50104）。与 #138 歌词避让同一把尺子：
-            // 弧线按 x 区间逐对判，只对真交叠的记号盒撑 gap；记号盒用与绘制
-            // 同源的 artPushFor（preRigs 与 drawRigs 相对本谱表同形）。
-            for (int st = 1; st < staffCount; ++st) {
-                if (st + 1 >= (int)arcUpStaff[sys][pi].size() ||
-                    arcUpStaff[sys][pi][st].empty()) continue;
-                for (int mi = sys * BARS_PER_SYSTEM;
-                     mi < (int)p.measures.size() && mi < (sys + 1) * BARS_PER_SYSTEM; ++mi) {
-                    const SvgMeasure& m = p.measures[mi];
-                    if (m.staves <= st) continue;
-                    const int col = mi % BARS_PER_SYSTEM;
-                    const int measureLeft = LEFT + LABEL + col * MEAS_W;
-                    std::vector<UpInk> local;
-                    for (const auto& ink : arcUpStaff[sys][pi][st]) {
-                        if (ink.x2 < measureLeft ||
-                            ink.x1 > measureLeft + MEAS_W) continue;
-                        local.push_back(UpInk{ink.x1, ink.x2, ink.top});
-                    }
-                    if (local.empty()) continue;
-                    const long total = measureTicks(m);
-                    const int usable = MEAS_W - 110;
-                    std::map<int, long> pen, lastX;
-                    std::vector<int> nxv(m.notes.size());
-                    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
-                        const auto& n = m.notes[ni];
-                        int nx = 96;
-                        if (n.chord) {
-                            auto li = lastX.find(n.voice);
-                            if (li != lastX.end()) nx = li->second;
-                        } else {
-                            nx = 96 + (int)(pen[n.voice] * usable / total);
-                            pen[n.voice] += n.duration;
-                            lastX[n.voice] = nx;
-                        }
-                        nxv[ni] = nx;
-                    }
-                    const SvgBeamPlan bp = planBeams(m, nxv, 0, staffGapSys[sys][pi]);
-                    // #159：与 planArtPush / 绘制同一把合并尺子，外推量三处
-                    // 同源（此处算出的 ay 才是绘制时的真实位置）。
-                    const std::vector<ArcRig> mergedRigs =
-                        mergeStaffRigs(preRigs[sys][pi][col]);
-                    for (size_t ni = 0; ni < m.notes.size(); ++ni) {
-                        const auto& n = m.notes[ni];
-                        if (n.rest || n.articulations.empty() ||
-                            std::max(1, n.staff) != st) continue;
-                        const int nx = nxv[ni];
-                        const int ny = noteY(m, n, 0);
-                        const bool down = bp.dir[ni] ? (bp.dir[ni] > 0)
-                                                     : stemDown(ny, 0);
-                        if (down) continue;   // 朝下记号才落在谱表下方
-                        int artDx = 0;
-                        const int artPush = artPushFor(
-                            n, false, articExtent(n.articulations), nx, ny,
-                            mergedRigs, ART_GAP, &artDx);
-                        const int ay = ny + ART_GAP + artPush;
-                        for (const auto& b :
-                             artBoxes(n, measureLeft + nx, artDx)) {
-                            for (const auto& ink : local) {
-                                // #157：与 artic_arc_errors 的闭区间口径一致，
-                                // 记号盒与弧面端点相接也算压住。
-                                if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
-                                const int need = ay + b.y2 + 1 - ink.top;
-                                if (need > staffGapSys[sys][pi])
-                                    staffGapSys[sys][pi] = need;
-                            }
-                        }
-                    }
-                }
-            }
-            // 块高必须兜住最底下一行谱表的墨迹（#139，v1.327.0）。
-            // 旧式只在「底部谱表自己有歌词且 drop>0」时才重算 part_h：
-            //   * #138 撑开 gap 后底部谱表整块随 gap 下移，外部 LRC 全部词挂
-            //     staff 1 时底谱表没词，part_h 仍是默认 150，低音 C2 的下加线
-            //     掉到块底 190 之外（实测 y=200），压进 SYSTEM_GAP；
-            //   * 极低音（pitch0 / octave_extremes / bend_octave / grand_staff_wedge）
-            //     的下加线本来就超过 150 的默认块高（最多越出 65px）。
-            // 现在一律按 staffCount 与底谱表真实下沿（最低墨迹、有歌词时取
-            // 歌词带下沿的较大者）算一次，取 max 保留默认 PART_H 的余量。
-            //
-            // staffCount 而不是 maxStaves：maxStaves 只数「有歌词的谱表」，
-            // 外部 LRC 下它是 1，底部谱表（staff 2）根本不在其中。
-            {
-                const int bottomSt = staffCount;
-                int bottomExtent = 0;
-                auto li = lowest.find(bottomSt);
-                if (li != lowest.end()) bottomExtent = li->second;
-                if (rows[bottomSt] > 0) {
-                    const int rb = LYRIC_BASE + lyricDrop[sys][pi][bottomSt] +
-                        (rows[bottomSt] - 1) * LYRIC_ROW_STEP + LYRIC_INK_BOT;
-                    bottomExtent = std::max(bottomExtent, rb);
-                }
-                partHSys[sys][pi] = std::max(partHSys[sys][pi],
-                    20 + (staffCount - 1) * staffGapSys[sys][pi] + bottomExtent + 4);
-            }
         }
-    }
-    // 跨声部避让（#151，v1.339.0）：上一声部的歌词带不得压住下一声部
-    // 顶谱表向上伸出的墨迹（符头 / 加线 / 朝上符干 / 演奏法 / 上方弧线）。
-    // #138 只处理同一 part 内的相邻谱表；part 与 part 的边界此前只有
-    // part_h 的固定算式（20 + ... + 4 或 PART_H），上一 part 底部谱表的
-    // 歌词带会落进下一 part 向上伸出的墨迹里（丰富随机探针 seed 50031 /
-    // 50007 / 50029 共 22 处：歌词压住 tie 8 / 符干 5 / 符头 5 / 加线 4）。
-    // 判定与 #138 同一把尺子：只对 x 区间真交叠、且当前 part_h 下确被压住
-    // 的组合撑开；撑法是把上一 part 的块高提到 need，下一 part 及其后整体
-    // 下移——没交叠或已有 LYRIC_CLEAR 余量的素材逐字节不变。
-    if (parts.size() > 1) {
-        // 上方弧线按 part 预排一次（相对本 part 的 yTop、含最终 gap）：
-        // preArcs 用初始 STAFF_GAP 规划，弧线相对本谱表顶线的深度与 gap
-        // 无关，这里把谱表偏移从 STAFF_GAP 换算到最终 gap。
-        std::vector<std::vector<std::vector<UpInk>>> arcUp(
-            systems, std::vector<std::vector<UpInk>>(parts.size()));
-        for (int sys = 0; sys < systems; ++sys) {
-            for (size_t pi = 0; pi < parts.size(); ++pi) {
-                const int gap = staffGapSys[sys][pi];
-                std::vector<UpInk> tmp;
-                auto addEv = [&](const ArcEvent& ev) {
-                    if (!ev.stop || ev.side >= 0) return;
-                    tmp.clear();
-                    arcUpInk(ev.tie, ev.x1, ev.y1, ev.x2, ev.y2, ev.side, tmp);
-                    const int off = (ev.staff - 1) * (gap - STAFF_GAP);
-                    for (const auto& ink : tmp)
-                        arcUp[sys][pi].push_back(
-                            UpInk{ink.x1, ink.x2, ink.top + off});
-                };
-                for (int col = 0; col < BARS_PER_SYSTEM; ++col)
-                    for (size_t ni = 0;
-                         ni < preArcs.notes[sys][pi][col].size(); ++ni)
-                        for (const auto& ev : preArcs.notes[sys][pi][col][ni])
-                            addEv(ev);
-                for (const auto& ev : preArcs.tail[sys][pi]) addEv(ev);
-            }
-        }
-        for (int sys = 0; sys < systems; ++sys) {
-            for (size_t pi = 1; pi < parts.size(); ++pi) {
-                const SvgPart& prev = parts[pi - 1];
-                const SvgPart& next = parts[pi];
-                const int gapPrev = staffGapSys[sys][pi - 1];
-                const int gapNext = staffGapSys[sys][pi];
-                std::vector<UpInk> up;
-                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
-                    const int mi = sys * BARS_PER_SYSTEM + col;
-                    if (mi >= (int)next.measures.size()) continue;
-                    const SvgMeasure& m = next.measures[mi];
-                    const int mleft = LEFT + LABEL + col * MEAS_W;
-                    for (int st = 1; st <= m.staves; ++st)
-                        for (const auto& ink : staffUpInk(
-                                 m, st, artPushSys[sys][pi][col]))
-                            up.push_back(
-                                UpInk{mleft + ink.x1, mleft + ink.x2,
-                                      (st - 1) * gapNext + ink.top});
-                }
-                for (const auto& ink : arcUp[sys][pi]) up.push_back(ink);
-                if (up.empty()) continue;
-                for (int col = 0; col < BARS_PER_SYSTEM; ++col) {
-                    const int mi = sys * BARS_PER_SYSTEM + col;
-                    if (mi >= (int)prev.measures.size()) continue;
-                    const SvgMeasure& m = prev.measures[mi];
-                    const int mleft = LEFT + LABEL + col * MEAS_W;
-                    for (const auto& b : lyricBoxes(m, mleft)) {
-                        auto di = lyricDrop[sys][pi - 1].find(b.staff);
-                        const int drop =
-                            di == lyricDrop[sys][pi - 1].end() ? 0 : di->second;
-                        const int band = (b.staff - 1) * gapPrev + LYRIC_BASE +
-                            drop + b.row * LYRIC_ROW_STEP + LYRIC_INK_BOT;
-                        for (const auto& ink : up) {
-                            // #157：弧面也是闭区间零相交（lyric_arc_errors），
-                            // 跨声部弧线端点与字盒边缘相接同样算压住。
-                            if (b.x1 > ink.x2 || b.x2 < ink.x1) continue;
-                            const int need = band + LYRIC_CLEAR - ink.top;
-                            if (need > partHSys[sys][pi - 1])
-                                partHSys[sys][pi - 1] = need;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    };
+    solveBands(preRigs);
     // 系统块顶必须兜住顶谱表向上伸出的墨迹（v1.328.0 / #140）：与 #139 的
     // 底沿对称，旧版只按「注记行数」算系统上方留白（可用 20 + 40 = 60px），
     // 完全没算高音谱表的上方加线 / 符头 / 朝上符干。beam_octave.mid /
@@ -2625,8 +2637,21 @@ std::string render(const std::vector<SvgPart>& parts) {
     // 上沿，换算到相对 yTop 的伸出量；默认没有越出顶线的素材全为 0，
     // 注记位置与整张谱逐字节不变。
     // 弧线计划（#141）：与绘制共用同一份配对/续接/几何，y 相对 yTop。
-    const ArcPlan arcs = planArcs(parts, staffGapSys);
-    const RigTable drawRigs = buildArcRigs(arcs, parts, systems);
+    ArcPlan arcs = planArcs(parts, staffGapSys);
+    RigTable drawRigs = buildArcRigs(arcs, parts, systems);
+    // 收敛循环（#161）：每遍按当前 gap 规划的弧线重解布局；跨谱表 rig 与
+    // 演奏法的碰撞关系随 gap 变（seed 51398：预算期 staff1 的弧贴着 staff2
+    // 的 accent 走横移让位、纵推 0，弧随 gap 远去后同谱表 tie 让它纵推 12
+    // 落进歌词带），max 语义下只增不减，通常一两遍收敛。收口时 drawRigs
+    // 与最终 gap 同源，artPushSys 与画笔一致，#140/#152/#159 的后续块与
+    // 绘制吃同一份外推量。
+    for (int pass = 0; pass < 4; ++pass) {
+        const std::vector<std::vector<int>> gapBefore = staffGapSys;
+        solveBands(drawRigs);
+        if (staffGapSys == gapBefore) break;
+        arcs = planArcs(parts, staffGapSys);
+        drawRigs = buildArcRigs(arcs, parts, systems);
+    }
     // 弧线 y 相对各自 part 的 yTop（#152）：按 (sys, pi) 分开存，不混进
     // 系统级容器。产品与判据两侧同口径——
     //   * 判「注记是否真被本 part 向上墨迹压住」只取本 (sys, pi) 的弧；

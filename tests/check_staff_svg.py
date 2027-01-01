@@ -3185,15 +3185,18 @@ def _art_push_by_note(xml_root, gaps=None):
                 out[(sys, pi, mi)] = pushes
                 dx_map[(sys, pi, mi)] = dxs
     cache[key] = (xml_root, out)
-    if gaps is None:
-        _ART_DX_CACHE[key] = (xml_root, dx_map)
+    # #161：dx 按 key（含 gaps 内容）无条件缓存——绘制侧 dx 也要能取。
+    _ART_DX_CACHE[key] = (xml_root, dx_map)
     return out
 
 
-def _art_dx_by_note(xml_root):
-    """#155：与 _art_push_by_note 同源的横向让位 dx（#149）。"""
-    _art_push_by_note(xml_root)
-    return _ART_DX_CACHE[(id(xml_root), 0)][1]
+def _art_dx_by_note(xml_root, gaps=None):
+    """#155：与 _art_push_by_note 同源的横向让位 dx（#149）。
+    gaps=None 取预算口径（初始 _STAFF_GAP 规划），传 {(sys, pi): gap} 取
+    该 gap 表规划弧线后的绘制口径（#161 第二遍起用）。"""
+    _art_push_by_note(xml_root, gaps)
+    key = (id(xml_root), 0 if gaps is None else tuple(sorted(gaps.items())))
+    return _ART_DX_CACHE[key][1]
 
 
 def _art_push_draw_by_note(xml_root):
@@ -3338,404 +3341,424 @@ def _lyric_layout(xml_root):
     gap = [[_STAFF_GAP] * len(parts) for _ in range(systems)]
     part_h = [[_PART_H] * len(parts) for _ in range(systems)]
     drop = {}
-    arc_down = {}
+    # #161：这个名字只给「本谱表下方弧线的最低墨迹」用（dict of dict）；
+    # 下方跨声部块会把 arc_down 重赋值成 part 级列表，第一版共用一名时
+    # 收敛循环第二遍会在这里撞 list.items()（seed 51398）。
+    arc_down_low = {}
     for (asys, api, ast), abot in _arc_down_ink(xml_root).items():
-        arc_down.setdefault((asys, api), {})[ast] = abot
+        arc_down_low.setdefault((asys, api), {})[ast] = abot
     art_push = _art_push_by_note(xml_root)
     art_dx = _art_dx_by_note(xml_root)
     arc_up_staff = _arc_up_by_staff(xml_root)
     down_arts = {}
-    for sys in range(systems):
-        for pi, part in enumerate(parts):
-            measures = part.findall("measure")
-            lowest, rows = {}, {}
-            for mi in range(sys * BARS_PER_SYSTEM,
-                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
-                meas = measures[mi]
-                staves, clef1 = state[pi][mi]
-                total = _measure_ticks(meas)
-                usable = _MEAS_W - 110
-                pen, last_x = {}, {}
-                notes = []
-                for note in meas.findall("note"):
-                    voice = _note_voice(note)
-                    is_chord = note.find("chord") is not None
-                    dur = _dur_text(note)
-                    if is_chord:
-                        nx = last_x.get(voice, 96)
-                    else:
-                        nx = 96 + int(pen.get(voice, 0) * usable / total)
-                        pen[voice] = pen.get(voice, 0) + dur
-                        last_x[voice] = nx
-                    staff = _staff_of(note)
-                    rest = note.find("rest") is not None
-                    if rest:
-                        ty = note.findtext("type", "quarter") or "quarter"
-                        ny = {"whole": 18, "half": 16}.get(ty, 20)
-                    else:
-                        pit = note.find("pitch")
-                        step = pit.findtext("step", "C") if pit is not None else "C"
-                        octv = _int_child(pit, "octave", 4) if pit is not None else 4
-                        dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
-                        bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
-                        ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
-                    beams = []
-                    for b in note.findall("beam"):
-                        try:
-                            num = int(b.get("number") or 1)
-                        except ValueError:
-                            num = 1
-                        st = (b.text or "").strip()
-                        if st:
-                            beams.append((num, st))
-                    notes.append({"note": note, "voice": voice, "chord": is_chord,
-                                  "staff": staff, "rest": rest, "x": nx, "y": ny,
-                                  "type": note.findtext("type", "") or "",
-                                  "beams": beams})
-                # 连梁方向与符干末端（与 planBeams 同口径，仅取 dir / tipY）
-                dirs, tips = {}, {}
-                ev = [i for i, r in enumerate(notes)
-                      if not r["chord"] and r["beams"]]
-                e = 0
-                while e < len(ev):
-                    a = ev[e]
-                    if _beam_state(notes[a], 1) != "begin":
-                        e += 1
-                        continue
-                    grp = [a]
-                    j = e + 1
-                    gv, gst = notes[a]["voice"], notes[a]["staff"]
-                    while j < len(ev):
-                        k = ev[j]
-                        if notes[k]["voice"] != gv or notes[k]["staff"] != gst:
-                            break
-                        grp.append(k)
-                        if _beam_state(notes[k], 1) == "end":
-                            j += 1
-                            break
-                        j += 1
-                    e = j
-                    mid = 20
-                    best, bestd = 0, abs(notes[grp[0]]["y"] - mid)
-                    for t in range(1, len(grp)):
-                        d = abs(notes[grp[t]]["y"] - mid)
-                        if d > bestd:
-                            bestd, best = d, t
-                    down = notes[grp[best]]["y"] <= mid
-
-                    def stem_x(t):
-                        return notes[grp[t]]["x"] + (6 if down else -6)
-
-                    tips0 = [notes[k]["y"] + (_BEAM_STEM if down else -_BEAM_STEM)
-                             for k in grp]
-                    x_first, x_last = stem_x(0), stem_x(len(grp) - 1)
-                    span = x_last - x_first
-
-                    def raw(x):
-                        if span <= 0:
-                            return tips0[0]
-                        return tips0[0] + _tdiv((tips0[-1] - tips0[0]) * (x - x_first), span)
-
-                    shift = 0
-                    for t in range(len(grp)):
-                        x = stem_x(t)
-                        need = ((notes[grp[t]]["y"] + _BEAM_STEM) - raw(x) if down
-                                else raw(x) - (notes[grp[t]]["y"] - _BEAM_STEM))
-                        if need > shift:
-                            shift = need
-
-                    def base(x):
-                        return raw(x) + (shift if down else -shift)
-
-                    for t, k in enumerate(grp):
-                        dirs[k] = 1 if down else -1
-                        tips[k] = base(stem_x(t))
-                ap_map = art_push.get((sys, pi, mi), ())
-                for ni, r in enumerate(notes):
-                    st = r["staff"]
-                    ny = r["y"]
-                    bot = 0
-                    if not r["rest"]:
-                        bot = max(bot, ny + 5)
-                        if ny >= 50:
-                            bot = max(bot, 50 + ((ny - 50) // _LINE_STEP) * _LINE_STEP + 1)
-                        dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
-                        if r["type"] != "whole":
-                            tip = tips[ni] if ni in tips else ny + (_BEAM_STEM if dn else -_BEAM_STEM)
-                            if dn:
-                                bot = max(bot, tip + 1)
-                        # 演奏法记号落符头下方（符干朝上）时计入向下墨迹（#142/#147）
-                        if not dn:
-                            marks = _xml_articulations(r["note"])
-                            if marks:
-                                ap = ap_map[ni][1] if ni < len(ap_map) else 0
-                                bot = max(bot, ny + _ART_GAP + ap +
-                                          _artic_extent(marks))
-                                # #155：与绘制同源的记号精确盒（含横向让位 dx），
-                                # 供「下一谱表上方弧线 vs 本谱表下方记号」避让。
-                                mleft0 = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
-                                dx = art_dx.get((sys, pi, mi), ())[ni] if ni < len(art_dx.get((sys, pi, mi), ())) else 0
-                                ay0 = ny + _ART_GAP + ap
-                                for bx1, bx2, _by1, by2 in _art_boxes(marks, mleft0 + r["x"], dx):
-                                    down_arts.setdefault((sys, pi, mi), []).append(
-                                        (bx1, bx2, ay0 + by2, st))
-                    lowest[st] = max(lowest.get(st, 0), bot)
-                # 歌词视觉行数（#150）：与 staff_svg.cpp 的 lyricVisualRows 同口径——
-                # 多段词按 number 分行之外，超宽同行避让 / 换行（placeLyric 的 shift）
-                # 产生的额外视觉行也要计入 rows，否则 gap 与块高会比产品少算行数。
-                mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
-                for _bx1, _bx2, _row, _bst in _lyric_boxes(meas, mleft):
-                    rows[_bst] = max(rows.get(_bst, 0), _row + 1)
-            for ast, abot in arc_down.get((sys, pi), {}).items():
-                lowest[ast] = max(lowest.get(ast, 0), abot)
-            # 本系统本 part 的谱表数取所有小节的 staves（#138/#150）：不能用
-            # max_staves（有歌词的谱表里最大编号），外部 LRC 或换行多段词全挂
-            # 在第一谱表时 max_staves=1，向下撑 gap 与跨谱表避让都会整段跳过。
-            staff_count = 1
-            for mi in range(sys * BARS_PER_SYSTEM,
-                            min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
-                staff_count = max(staff_count, state[pi][mi][0])
-            max_staves = max([1] + list(rows.keys()))
-            for st in range(1, max_staves + 1):
-                if rows.get(st, 0) <= 0:
-                    drop[(sys, pi, st)] = 0
-                    continue
-                d = max(0, lowest.get(st, 0) + _LYRIC_CLEAR +
-                        _LYRIC_INK_TOP - _LYRIC_BASE)
-                drop[(sys, pi, st)] = d
-                if st < staff_count:
-                    rb = _LYRIC_BASE + d + (rows[st] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT
-                    gap[sys][pi] = max(gap[sys][pi], rb + 4)
-            # 跨谱表避让（#138，v1.326.0）：上一行谱表的歌词带 vs 下一行谱表
-            # 向上越出顶线的墨迹，与 staff_svg.cpp 的 render 预排同口径——
-            # 只在 x 区间有交叠且当前 gap 下真的被压住时才撑。
-            for st in range(1, staff_count):
-                if rows.get(st, 0) <= 0:
-                    continue
+    # #161：gap 被撑大后弧线随 (staff-1)*gap 下移，跨谱表 rig 与演奏法
+    # 记号的碰撞关系跟着变（seed 51398：预算期 staff1 的弧贴着 staff2 的
+    # accent 走横移让位、纵推 0；绘制期弧已远离，同谱表 tie 让 accent 纵推
+    # 12 落进上一谱表歌词带）。与 staff_svg.cpp 的 solveBands 同构：第一遍
+    # 按预算外推量解布局，之后每遍按当前 gap 重取绘制侧外推量再解，gap
+    # 不再变化即收口（max 语义下只增不减，通常一两遍收敛）。
+    for _pass in range(4):
+        if _pass:
+            gaps_now = {(s, p): gap[s][p]
+                        for s in range(systems) for p in range(len(parts))}
+            art_push = _art_push_by_note(xml_root, gaps_now)
+            art_dx = _art_dx_by_note(xml_root, gaps_now)
+        down_arts = {}
+        gap_before = [row[:] for row in gap]
+        for sys in range(systems):
+            for pi, part in enumerate(parts):
+                measures = part.findall("measure")
+                lowest, rows = {}, {}
                 for mi in range(sys * BARS_PER_SYSTEM,
                                 min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
                     meas = measures[mi]
                     staves, clef1 = state[pi][mi]
-                    if staves <= st:
-                        continue
-                    up = _up_ink(meas, staves, clef1, st + 1,
-                                 art_push.get((sys, pi, mi), ()))
-                    mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
-                    if up:
-                        for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
-                            if bst != st:
-                                continue
-                            lx1, lx2 = bx1 - mleft, bx2 - mleft
-                            # #151：按本字盒自己的视觉行算带底（旧版拿本谱表末行
-                            # rows[st]-1 一刀切，让 50005 的 row-0 字盒被多顶 14px）。
-                            box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
-                                        _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
-                            for (ix1, ix2, itop) in up:
-                                if lx1 >= ix2 or lx2 <= ix1:
-                                    continue
-                                if box_band + _LYRIC_CLEAR <= gap[sys][pi] + itop:
-                                    continue
-                                gap[sys][pi] = max(gap[sys][pi],
-                                                   box_band + _LYRIC_CLEAR - itop)
-                    # #155：下一谱表越过顶线的上方弧线也可能钻进上一谱表歌词带，
-                    # 判据为字盒与弧面零相交（闭区间），故留 1px 净空。
-                    for ix1, ix2, itop in arc_up_staff.get((sys, pi, st + 1), ()):
-                        if ix2 < mleft or ix1 > mleft + _MEAS_W:
+                    total = _measure_ticks(meas)
+                    usable = _MEAS_W - 110
+                    pen, last_x = {}, {}
+                    notes = []
+                    for note in meas.findall("note"):
+                        voice = _note_voice(note)
+                        is_chord = note.find("chord") is not None
+                        dur = _dur_text(note)
+                        if is_chord:
+                            nx = last_x.get(voice, 96)
+                        else:
+                            nx = 96 + int(pen.get(voice, 0) * usable / total)
+                            pen[voice] = pen.get(voice, 0) + dur
+                            last_x[voice] = nx
+                        staff = _staff_of(note)
+                        rest = note.find("rest") is not None
+                        if rest:
+                            ty = note.findtext("type", "quarter") or "quarter"
+                            ny = {"whole": 18, "half": 16}.get(ty, 20)
+                        else:
+                            pit = note.find("pitch")
+                            step = pit.findtext("step", "C") if pit is not None else "C"
+                            octv = _int_child(pit, "octave", 4) if pit is not None else 4
+                            dia = octv * 7 + _STEP_INDEX.get(step or "C", 0)
+                            bottom = 18 if (clef1 == "F" or (staves > 1 and staff == 2)) else 30
+                            ny = 40 - (dia - bottom) * (_LINE_STEP // 2)
+                        beams = []
+                        for b in note.findall("beam"):
+                            try:
+                                num = int(b.get("number") or 1)
+                            except ValueError:
+                                num = 1
+                            st = (b.text or "").strip()
+                            if st:
+                                beams.append((num, st))
+                        notes.append({"note": note, "voice": voice, "chord": is_chord,
+                                      "staff": staff, "rest": rest, "x": nx, "y": ny,
+                                      "type": note.findtext("type", "") or "",
+                                      "beams": beams})
+                    # 连梁方向与符干末端（与 planBeams 同口径，仅取 dir / tipY）
+                    dirs, tips = {}, {}
+                    ev = [i for i, r in enumerate(notes)
+                          if not r["chord"] and r["beams"]]
+                    e = 0
+                    while e < len(ev):
+                        a = ev[e]
+                        if _beam_state(notes[a], 1) != "begin":
+                            e += 1
                             continue
-                        for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
-                            # #157：弧面闭区间零相交，端点相接也算压住。
-                            if bst != st or bx1 > ix2 or bx2 < ix1:
-                                continue
-                            box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
-                                        _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
-                            need = box_band + 1 - itop
-                            if need > gap[sys][pi]:
-                                gap[sys][pi] = need
-            # #155：下一谱表越过顶线的上方弧线也不得压住上一谱表符头下方的
-            # 演奏法记号（seed 50104），与 staff_svg.cpp 同口径逐对判 x 交叠。
-            for st in range(1, staff_count):
-                local = arc_up_staff.get((sys, pi, st + 1), ())
-                if not local:
-                    continue
+                        grp = [a]
+                        j = e + 1
+                        gv, gst = notes[a]["voice"], notes[a]["staff"]
+                        while j < len(ev):
+                            k = ev[j]
+                            if notes[k]["voice"] != gv or notes[k]["staff"] != gst:
+                                break
+                            grp.append(k)
+                            if _beam_state(notes[k], 1) == "end":
+                                j += 1
+                                break
+                            j += 1
+                        e = j
+                        mid = 20
+                        best, bestd = 0, abs(notes[grp[0]]["y"] - mid)
+                        for t in range(1, len(grp)):
+                            d = abs(notes[grp[t]]["y"] - mid)
+                            if d > bestd:
+                                bestd, best = d, t
+                        down = notes[grp[best]]["y"] <= mid
+
+                        def stem_x(t):
+                            return notes[grp[t]]["x"] + (6 if down else -6)
+
+                        tips0 = [notes[k]["y"] + (_BEAM_STEM if down else -_BEAM_STEM)
+                                 for k in grp]
+                        x_first, x_last = stem_x(0), stem_x(len(grp) - 1)
+                        span = x_last - x_first
+
+                        def raw(x):
+                            if span <= 0:
+                                return tips0[0]
+                            return tips0[0] + _tdiv((tips0[-1] - tips0[0]) * (x - x_first), span)
+
+                        shift = 0
+                        for t in range(len(grp)):
+                            x = stem_x(t)
+                            need = ((notes[grp[t]]["y"] + _BEAM_STEM) - raw(x) if down
+                                    else raw(x) - (notes[grp[t]]["y"] - _BEAM_STEM))
+                            if need > shift:
+                                shift = need
+
+                        def base(x):
+                            return raw(x) + (shift if down else -shift)
+
+                        for t, k in enumerate(grp):
+                            dirs[k] = 1 if down else -1
+                            tips[k] = base(stem_x(t))
+                    ap_map = art_push.get((sys, pi, mi), ())
+                    for ni, r in enumerate(notes):
+                        st = r["staff"]
+                        ny = r["y"]
+                        bot = 0
+                        if not r["rest"]:
+                            bot = max(bot, ny + 5)
+                            if ny >= 50:
+                                bot = max(bot, 50 + ((ny - 50) // _LINE_STEP) * _LINE_STEP + 1)
+                            dn = (dirs[ni] > 0) if ni in dirs else (ny <= 20)
+                            if r["type"] != "whole":
+                                tip = tips[ni] if ni in tips else ny + (_BEAM_STEM if dn else -_BEAM_STEM)
+                                if dn:
+                                    bot = max(bot, tip + 1)
+                            # 演奏法记号落符头下方（符干朝上）时计入向下墨迹（#142/#147）
+                            if not dn:
+                                marks = _xml_articulations(r["note"])
+                                if marks:
+                                    ap = ap_map[ni][1] if ni < len(ap_map) else 0
+                                    bot = max(bot, ny + _ART_GAP + ap +
+                                              _artic_extent(marks))
+                                    # #155：与绘制同源的记号精确盒（含横向让位 dx），
+                                    # 供「下一谱表上方弧线 vs 本谱表下方记号」避让。
+                                    mleft0 = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                                    dx = art_dx.get((sys, pi, mi), ())[ni] if ni < len(art_dx.get((sys, pi, mi), ())) else 0
+                                    ay0 = ny + _ART_GAP + ap
+                                    for bx1, bx2, _by1, by2 in _art_boxes(marks, mleft0 + r["x"], dx):
+                                        down_arts.setdefault((sys, pi, mi), []).append(
+                                            (bx1, bx2, ay0 + by2, st))
+                        lowest[st] = max(lowest.get(st, 0), bot)
+                    # 歌词视觉行数（#150）：与 staff_svg.cpp 的 lyricVisualRows 同口径——
+                    # 多段词按 number 分行之外，超宽同行避让 / 换行（placeLyric 的 shift）
+                    # 产生的额外视觉行也要计入 rows，否则 gap 与块高会比产品少算行数。
+                    mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                    for _bx1, _bx2, _row, _bst in _lyric_boxes(meas, mleft):
+                        rows[_bst] = max(rows.get(_bst, 0), _row + 1)
+                for ast, abot in arc_down_low.get((sys, pi), {}).items():
+                    lowest[ast] = max(lowest.get(ast, 0), abot)
+                # 本系统本 part 的谱表数取所有小节的 staves（#138/#150）：不能用
+                # max_staves（有歌词的谱表里最大编号），外部 LRC 或换行多段词全挂
+                # 在第一谱表时 max_staves=1，向下撑 gap 与跨谱表避让都会整段跳过。
+                staff_count = 1
                 for mi in range(sys * BARS_PER_SYSTEM,
                                 min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
-                    mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
-                    arcs = [a for a in local
-                            if a[1] >= mleft and a[0] <= mleft + _MEAS_W]
-                    if not arcs:
+                    staff_count = max(staff_count, state[pi][mi][0])
+                max_staves = max([1] + list(rows.keys()))
+                for st in range(1, max_staves + 1):
+                    if rows.get(st, 0) <= 0:
+                        drop[(sys, pi, st)] = 0
                         continue
-                    for bx1, bx2, bbot, bst in down_arts.get((sys, pi, mi), ()):
-                        if bst != st:
+                    d = max(0, lowest.get(st, 0) + _LYRIC_CLEAR +
+                            _LYRIC_INK_TOP - _LYRIC_BASE)
+                    drop[(sys, pi, st)] = d
+                    if st < staff_count:
+                        rb = _LYRIC_BASE + d + (rows[st] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT
+                        gap[sys][pi] = max(gap[sys][pi], rb + 4)
+                # 跨谱表避让（#138，v1.326.0）：上一行谱表的歌词带 vs 下一行谱表
+                # 向上越出顶线的墨迹，与 staff_svg.cpp 的 render 预排同口径——
+                # 只在 x 区间有交叠且当前 gap 下真的被压住时才撑。
+                for st in range(1, staff_count):
+                    if rows.get(st, 0) <= 0:
+                        continue
+                    for mi in range(sys * BARS_PER_SYSTEM,
+                                    min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                        meas = measures[mi]
+                        staves, clef1 = state[pi][mi]
+                        if staves <= st:
                             continue
-                        for ix1, ix2, itop in arcs:
-                            # #157：弧面闭区间零相交，端点相接也算压住。
-                            if bx1 > ix2 or bx2 < ix1:
+                        up = _up_ink(meas, staves, clef1, st + 1,
+                                     art_push.get((sys, pi, mi), ()))
+                        mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                        if up:
+                            for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
+                                if bst != st:
+                                    continue
+                                lx1, lx2 = bx1 - mleft, bx2 - mleft
+                                # #151：按本字盒自己的视觉行算带底（旧版拿本谱表末行
+                                # rows[st]-1 一刀切，让 50005 的 row-0 字盒被多顶 14px）。
+                                box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
+                                            _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                                for (ix1, ix2, itop) in up:
+                                    if lx1 >= ix2 or lx2 <= ix1:
+                                        continue
+                                    if box_band + _LYRIC_CLEAR <= gap[sys][pi] + itop:
+                                        continue
+                                    gap[sys][pi] = max(gap[sys][pi],
+                                                       box_band + _LYRIC_CLEAR - itop)
+                        # #155：下一谱表越过顶线的上方弧线也可能钻进上一谱表歌词带，
+                        # 判据为字盒与弧面零相交（闭区间），故留 1px 净空。
+                        for ix1, ix2, itop in arc_up_staff.get((sys, pi, st + 1), ()):
+                            if ix2 < mleft or ix1 > mleft + _MEAS_W:
                                 continue
-                            need = bbot + 1 - itop
-                            if need > gap[sys][pi]:
-                                gap[sys][pi] = need
-            # 块高必须兜住最底下一行谱表的墨迹（#139，v1.327.0）：与
-            # staff_svg.cpp 同口径——按 staff_count 与底部谱表真实下沿
-            # （最低墨迹、有歌词时取歌词带下沿的较大者）算一次，取 max
-            # 保留默认 _PART_H 的余量。
-            bottom_ext = lowest.get(staff_count, 0)
-            if rows.get(staff_count, 0) > 0:
-                rb = (_LYRIC_BASE + drop.get((sys, pi, staff_count), 0) +
-                      (rows[staff_count] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
-                bottom_ext = max(bottom_ext, rb)
-            part_h[sys][pi] = max(
-                part_h[sys][pi],
-                20 + (staff_count - 1) * gap[sys][pi] + bottom_ext + 4)
-    # 跨声部避让（#151，v1.339.0）：与 staff_svg.cpp 的跨声部预排同口径——
-    # 上一 part 的歌词带不得压住下一 part 顶谱表向上伸出的墨迹（符头 / 加线 /
-    # 朝上符干 / 演奏法 / 上方弧线）。#138 只管同一 part 内的相邻谱表；
-    # part 与 part 之间此前只有 part_h 的固定算式。逐对 x 交叠才撑，撑法是把
-    # 上一 part 的块高提到 need，下一 part 及其后整体下移。
-    if len(parts) > 1:
-        arc_up = _arc_up_by_part(xml_root, gap)
-        for sys in range(systems):
-            for pi in range(1, len(parts)):
-                nmeas = parts[pi].findall("measure")
-                pmeas = parts[pi - 1].findall("measure")
-                gap_prev = gap[sys][pi - 1]
-                gap_next = gap[sys][pi]
-                up = []
-                for col in range(BARS_PER_SYSTEM):
-                    mi = sys * BARS_PER_SYSTEM + col
-                    if mi >= len(nmeas):
+                            for (bx1, bx2, _row, bst) in _lyric_boxes(meas, mleft):
+                                # #157：弧面闭区间零相交，端点相接也算压住。
+                                if bst != st or bx1 > ix2 or bx2 < ix1:
+                                    continue
+                                box_band = (_LYRIC_BASE + drop.get((sys, pi, st), 0) +
+                                            _row * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                                need = box_band + 1 - itop
+                                if need > gap[sys][pi]:
+                                    gap[sys][pi] = need
+                # #155：下一谱表越过顶线的上方弧线也不得压住上一谱表符头下方的
+                # 演奏法记号（seed 50104），与 staff_svg.cpp 同口径逐对判 x 交叠。
+                for st in range(1, staff_count):
+                    local = arc_up_staff.get((sys, pi, st + 1), ())
+                    if not local:
                         continue
-                    meas = nmeas[mi]
-                    staves, clef1 = state[pi][mi]
-                    mleft = _LEFT + _LABEL + col * _MEAS_W
-                    for st in range(1, staves + 1):
-                        for ux1, ux2, utop in _up_ink(
-                                meas, staves, clef1, st,
-                                art_push.get((sys, pi, mi), ())):
-                            up.append((mleft + ux1, mleft + ux2,
-                                       (st - 1) * gap_next + utop))
-                up.extend(arc_up.get((sys, pi), ()))
-                if not up:
-                    continue
-                for col in range(BARS_PER_SYSTEM):
-                    mi = sys * BARS_PER_SYSTEM + col
-                    if mi >= len(pmeas):
-                        continue
-                    meas = pmeas[mi]
-                    mleft = _LEFT + _LABEL + col * _MEAS_W
-                    for bx1, bx2, brow, bst in _lyric_boxes(meas, mleft):
-                        band = ((bst - 1) * gap_prev + _LYRIC_BASE +
-                                drop.get((sys, pi - 1, bst), 0) +
-                                brow * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
-                        for ix1, ix2, itop in up:
-                            # #157：弧面闭区间零相交，端点相接也算压住。
-                            if bx1 > ix2 or bx2 < ix1:
+                    for mi in range(sys * BARS_PER_SYSTEM,
+                                    min(len(measures), (sys + 1) * BARS_PER_SYSTEM)):
+                        mleft = _LEFT + _LABEL + (mi % BARS_PER_SYSTEM) * _MEAS_W
+                        arcs = [a for a in local
+                                if a[1] >= mleft and a[0] <= mleft + _MEAS_W]
+                        if not arcs:
+                            continue
+                        for bx1, bx2, bbot, bst in down_arts.get((sys, pi, mi), ()):
+                            if bst != st:
                                 continue
-                            need = band + _LYRIC_CLEAR - itop
+                            for ix1, ix2, itop in arcs:
+                                # #157：弧面闭区间零相交，端点相接也算压住。
+                                if bx1 > ix2 or bx2 < ix1:
+                                    continue
+                                need = bbot + 1 - itop
+                                if need > gap[sys][pi]:
+                                    gap[sys][pi] = need
+                # 块高必须兜住最底下一行谱表的墨迹（#139，v1.327.0）：与
+                # staff_svg.cpp 同口径——按 staff_count 与底部谱表真实下沿
+                # （最低墨迹、有歌词时取歌词带下沿的较大者）算一次，取 max
+                # 保留默认 _PART_H 的余量。
+                bottom_ext = lowest.get(staff_count, 0)
+                if rows.get(staff_count, 0) > 0:
+                    rb = (_LYRIC_BASE + drop.get((sys, pi, staff_count), 0) +
+                          (rows[staff_count] - 1) * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                    bottom_ext = max(bottom_ext, rb)
+                part_h[sys][pi] = max(
+                    part_h[sys][pi],
+                    20 + (staff_count - 1) * gap[sys][pi] + bottom_ext + 4)
+        # 跨声部避让（#151，v1.339.0）：与 staff_svg.cpp 的跨声部预排同口径——
+        # 上一 part 的歌词带不得压住下一 part 顶谱表向上伸出的墨迹（符头 / 加线 /
+        # 朝上符干 / 演奏法 / 上方弧线）。#138 只管同一 part 内的相邻谱表；
+        # part 与 part 之间此前只有 part_h 的固定算式。逐对 x 交叠才撑，撑法是把
+        # 上一 part 的块高提到 need，下一 part 及其后整体下移。
+        if len(parts) > 1:
+            arc_up = _arc_up_by_part(xml_root, gap)
+            for sys in range(systems):
+                for pi in range(1, len(parts)):
+                    nmeas = parts[pi].findall("measure")
+                    pmeas = parts[pi - 1].findall("measure")
+                    gap_prev = gap[sys][pi - 1]
+                    gap_next = gap[sys][pi]
+                    up = []
+                    for col in range(BARS_PER_SYSTEM):
+                        mi = sys * BARS_PER_SYSTEM + col
+                        if mi >= len(nmeas):
+                            continue
+                        meas = nmeas[mi]
+                        staves, clef1 = state[pi][mi]
+                        mleft = _LEFT + _LABEL + col * _MEAS_W
+                        for st in range(1, staves + 1):
+                            for ux1, ux2, utop in _up_ink(
+                                    meas, staves, clef1, st,
+                                    art_push.get((sys, pi, mi), ())):
+                                up.append((mleft + ux1, mleft + ux2,
+                                           (st - 1) * gap_next + utop))
+                    up.extend(arc_up.get((sys, pi), ()))
+                    if not up:
+                        continue
+                    for col in range(BARS_PER_SYSTEM):
+                        mi = sys * BARS_PER_SYSTEM + col
+                        if mi >= len(pmeas):
+                            continue
+                        meas = pmeas[mi]
+                        mleft = _LEFT + _LABEL + col * _MEAS_W
+                        for bx1, bx2, brow, bst in _lyric_boxes(meas, mleft):
+                            band = ((bst - 1) * gap_prev + _LYRIC_BASE +
+                                    drop.get((sys, pi - 1, bst), 0) +
+                                    brow * _LYRIC_ROW_STEP + _LYRIC_INK_BOT)
+                            for ix1, ix2, itop in up:
+                                # #157：弧面闭区间零相交，端点相接也算压住。
+                                if bx1 > ix2 or bx2 < ix1:
+                                    continue
+                                need = band + _LYRIC_CLEAR - itop
+                                if need > part_h[sys][pi - 1]:
+                                    part_h[sys][pi - 1] = need
+        # 跨声部注记避让（#154，v1.341.0）：与 staff_svg.cpp 同口径——下一 part
+        # 的注记带不得压住上一 part 底部谱表向下伸出的墨迹（符头 / 下加线 /
+        # 朝下符干 / 演奏法）。#151 管的是反向（上一 part 歌词 vs 下一 part 向上
+        # 墨迹），逐对 x 交叠才撑，撑法是把上一 part 块高提到 need。
+        if len(parts) > 1:
+            _sys_top_ink_impl(xml_root, gap, systems)
+            _lh = _LIFT_BY_PART_CACHE.get(id(xml_root))
+            lift_by_part = _lh[1] if _lh is not None and _lh[0] is xml_root else {}
+            arc_down = _arc_up_by_part(xml_root, gap, downward=True)
+            ann_clear = _LYRIC_CLEAR
+            for sys in range(systems):
+                for pi in range(1, len(parts)):
+                    pmeas = parts[pi - 1].findall("measure")
+                    nmeas = parts[pi].findall("measure")
+                    gap_prev = gap[sys][pi - 1]
+                    lift = lift_by_part.get((sys, pi), 0)
+                    # 按系统聚合上一 part 的向下墨迹与弧线：跨小节的延音线 stop
+                    # 落在后一小节，按列配对会漏掉前一小节的注记（seed 50116）。
+                    down = []
+                    for col in range(BARS_PER_SYSTEM):
+                        mi = sys * BARS_PER_SYSTEM + col
+                        if mi < len(pmeas):
+                            pst, pclef = state[pi - 1][mi]
+                            mleft = _LEFT + _LABEL + col * _MEAS_W
+                            for st in range(1, pst + 1):
+                                for x1, x2, bot in _down_ink(
+                                        pmeas[mi], pst, pclef, st,
+                                        art_push.get((sys, pi - 1, mi), ())):
+                                    down.append((mleft + x1, mleft + x2,
+                                                 (st - 1) * gap_prev + bot))
+                    down.extend(arc_down.get((sys, pi - 1), ()))
+                    if not down:
+                        continue
+                    for col in range(BARS_PER_SYSTEM):
+                        mi = sys * BARS_PER_SYSTEM + col
+                        if mi >= len(nmeas):
+                            continue
+                        mleft = _LEFT + _LABEL + col * _MEAS_W
+                        places, _ = _layout_measure(nmeas[mi])
+                        for pl in places:
+                            if pl["row"] < 0:
+                                continue
+                            ax1 = mleft + pl["xrel"]
+                            ax2 = ax1 + pl["width"]
+                            ann_top = -_ANN_BASE - pl["row"] * _ANN_ROW_STEP - 9 - lift
+                            for ix1, ix2, bot in down:
+                                if ax1 > ix2 or ax2 < ix1:
+                                    continue
+                                need = bot + ann_clear - ann_top
+                                if need > part_h[sys][pi - 1]:
+                                    part_h[sys][pi - 1] = need
+        # 跨声部避让（#159，v1.346.0）：与 staff_svg.cpp 同口径——上一 part 底部
+        # 伸出的墨迹（符头 / 加线 / 符干 / 演奏法 / 向下弧线）不得压住下一 part
+        # 顶谱表向上伸出的墨迹（符头 / 加线 / 朝上符干 / 演奏法 / 上方弧线）。
+        # #151 只管上一 part 的歌词带、#154 只管下一 part 的注记带——seed 50992
+        # 的 part0 staff2 accent 压住 part1 staff1 和弦上挂延音线，两侧都没人管
+        # （演奏法上方是本 part 自己的符头、纵向推不动，只有撑开 part 边界）。
+        # 逐对 x 交叠才撑，撑法是把上一 part 块高提到 need。
+        if len(parts) > 1:
+            for sys in range(systems):
+                for pi in range(1, len(parts)):
+                    nmeas = parts[pi].findall("measure")
+                    pmeas = parts[pi - 1].findall("measure")
+                    gap_prev = gap[sys][pi - 1]
+                    gap_next = gap[sys][pi]
+                    up = []
+                    for col in range(BARS_PER_SYSTEM):
+                        mi = sys * BARS_PER_SYSTEM + col
+                        if mi >= len(nmeas):
+                            continue
+                        meas = nmeas[mi]
+                        staves, clef1 = state[pi][mi]
+                        mleft = _LEFT + _LABEL + col * _MEAS_W
+                        for st in range(1, staves + 1):
+                            for ux1, ux2, utop in _up_ink(
+                                    meas, staves, clef1, st,
+                                    art_push.get((sys, pi, mi), ())):
+                                up.append((mleft + ux1, mleft + ux2,
+                                           (st - 1) * gap_next + utop))
+                    up.extend(arc_up.get((sys, pi), ()))
+                    if not up:
+                        continue
+                    down = []
+                    for col in range(BARS_PER_SYSTEM):
+                        mi = sys * BARS_PER_SYSTEM + col
+                        if mi < len(pmeas):
+                            pst, pclef = state[pi - 1][mi]
+                            mleft = _LEFT + _LABEL + col * _MEAS_W
+                            for st in range(1, pst + 1):
+                                for x1, x2, bot in _down_ink(
+                                        pmeas[mi], pst, pclef, st,
+                                        art_push.get((sys, pi - 1, mi), ())):
+                                    down.append((mleft + x1, mleft + x2,
+                                                 (st - 1) * gap_prev + bot))
+                    down.extend(arc_down.get((sys, pi - 1), ()))
+                    for ix1, ix2, itop in up:
+                        for dx1, dx2, dbot in down:
+                            # #157：闭区间口径，端点相接也算压住。
+                            if dx1 > ix2 or dx2 < ix1:
+                                continue
+                            need = dbot + _LYRIC_CLEAR - itop
                             if need > part_h[sys][pi - 1]:
                                 part_h[sys][pi - 1] = need
-    # 跨声部注记避让（#154，v1.341.0）：与 staff_svg.cpp 同口径——下一 part
-    # 的注记带不得压住上一 part 底部谱表向下伸出的墨迹（符头 / 下加线 /
-    # 朝下符干 / 演奏法）。#151 管的是反向（上一 part 歌词 vs 下一 part 向上
-    # 墨迹），逐对 x 交叠才撑，撑法是把上一 part 块高提到 need。
-    if len(parts) > 1:
-        _sys_top_ink_impl(xml_root, gap, systems)
-        _lh = _LIFT_BY_PART_CACHE.get(id(xml_root))
-        lift_by_part = _lh[1] if _lh is not None and _lh[0] is xml_root else {}
-        arc_down = _arc_up_by_part(xml_root, gap, downward=True)
-        ann_clear = _LYRIC_CLEAR
-        for sys in range(systems):
-            for pi in range(1, len(parts)):
-                pmeas = parts[pi - 1].findall("measure")
-                nmeas = parts[pi].findall("measure")
-                gap_prev = gap[sys][pi - 1]
-                lift = lift_by_part.get((sys, pi), 0)
-                # 按系统聚合上一 part 的向下墨迹与弧线：跨小节的延音线 stop
-                # 落在后一小节，按列配对会漏掉前一小节的注记（seed 50116）。
-                down = []
-                for col in range(BARS_PER_SYSTEM):
-                    mi = sys * BARS_PER_SYSTEM + col
-                    if mi < len(pmeas):
-                        pst, pclef = state[pi - 1][mi]
-                        mleft = _LEFT + _LABEL + col * _MEAS_W
-                        for st in range(1, pst + 1):
-                            for x1, x2, bot in _down_ink(
-                                    pmeas[mi], pst, pclef, st,
-                                    art_push.get((sys, pi - 1, mi), ())):
-                                down.append((mleft + x1, mleft + x2,
-                                             (st - 1) * gap_prev + bot))
-                down.extend(arc_down.get((sys, pi - 1), ()))
-                if not down:
-                    continue
-                for col in range(BARS_PER_SYSTEM):
-                    mi = sys * BARS_PER_SYSTEM + col
-                    if mi >= len(nmeas):
-                        continue
-                    mleft = _LEFT + _LABEL + col * _MEAS_W
-                    places, _ = _layout_measure(nmeas[mi])
-                    for pl in places:
-                        if pl["row"] < 0:
-                            continue
-                        ax1 = mleft + pl["xrel"]
-                        ax2 = ax1 + pl["width"]
-                        ann_top = -_ANN_BASE - pl["row"] * _ANN_ROW_STEP - 9 - lift
-                        for ix1, ix2, bot in down:
-                            if ax1 > ix2 or ax2 < ix1:
-                                continue
-                            need = bot + ann_clear - ann_top
-                            if need > part_h[sys][pi - 1]:
-                                part_h[sys][pi - 1] = need
-    # 跨声部避让（#159，v1.346.0）：与 staff_svg.cpp 同口径——上一 part 底部
-    # 伸出的墨迹（符头 / 加线 / 符干 / 演奏法 / 向下弧线）不得压住下一 part
-    # 顶谱表向上伸出的墨迹（符头 / 加线 / 朝上符干 / 演奏法 / 上方弧线）。
-    # #151 只管上一 part 的歌词带、#154 只管下一 part 的注记带——seed 50992
-    # 的 part0 staff2 accent 压住 part1 staff1 和弦上挂延音线，两侧都没人管
-    # （演奏法上方是本 part 自己的符头、纵向推不动，只有撑开 part 边界）。
-    # 逐对 x 交叠才撑，撑法是把上一 part 块高提到 need。
-    if len(parts) > 1:
-        for sys in range(systems):
-            for pi in range(1, len(parts)):
-                nmeas = parts[pi].findall("measure")
-                pmeas = parts[pi - 1].findall("measure")
-                gap_prev = gap[sys][pi - 1]
-                gap_next = gap[sys][pi]
-                up = []
-                for col in range(BARS_PER_SYSTEM):
-                    mi = sys * BARS_PER_SYSTEM + col
-                    if mi >= len(nmeas):
-                        continue
-                    meas = nmeas[mi]
-                    staves, clef1 = state[pi][mi]
-                    mleft = _LEFT + _LABEL + col * _MEAS_W
-                    for st in range(1, staves + 1):
-                        for ux1, ux2, utop in _up_ink(
-                                meas, staves, clef1, st,
-                                art_push.get((sys, pi, mi), ())):
-                            up.append((mleft + ux1, mleft + ux2,
-                                       (st - 1) * gap_next + utop))
-                up.extend(arc_up.get((sys, pi), ()))
-                if not up:
-                    continue
-                down = []
-                for col in range(BARS_PER_SYSTEM):
-                    mi = sys * BARS_PER_SYSTEM + col
-                    if mi < len(pmeas):
-                        pst, pclef = state[pi - 1][mi]
-                        mleft = _LEFT + _LABEL + col * _MEAS_W
-                        for st in range(1, pst + 1):
-                            for x1, x2, bot in _down_ink(
-                                    pmeas[mi], pst, pclef, st,
-                                    art_push.get((sys, pi - 1, mi), ())):
-                                down.append((mleft + x1, mleft + x2,
-                                             (st - 1) * gap_prev + bot))
-                down.extend(arc_down.get((sys, pi - 1), ()))
-                for ix1, ix2, itop in up:
-                    for dx1, dx2, dbot in down:
-                        # #157：闭区间口径，端点相接也算压住。
-                        if dx1 > ix2 or dx2 < ix1:
-                            continue
-                        need = dbot + _LYRIC_CLEAR - itop
-                        if need > part_h[sys][pi - 1]:
-                            part_h[sys][pi - 1] = need
+        # gap 不再变化即收口：此时外推量与最终 gap 同源，布局与画笔一致。
+        if gap == gap_before:
+            break
     block_h = [sum(part_h[sys]) + _SYS_GAP for sys in range(systems)]
     block_start = [0] * systems
     for sys in range(1, systems):

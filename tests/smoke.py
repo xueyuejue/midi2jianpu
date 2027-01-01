@@ -10087,8 +10087,40 @@ def main():
     check(_rc231b == 0 and "-%%" not in _o231b,
           "0.5 拍弱起同样无碎尾（#160）")
 
+    group("[232] v1.348.0 跨谱表弧随 gap 下移后 accent 纵推与歌词带的收敛（#161）")
+    # 丰富随机探针 seed 51398：预算期 staff1 的弧贴着 staff2 的 accent 走
+    # 横移让位（纵推 0）；gap 被歌词撑大后弧随 (staff-1)*gap 下移远离，
+    # staff2 自己的 tie 让 accent 纵推 12，落进 staff1 的歌词带。solveBands
+    # 三遍求解（preRigs → 撑完的 gap 重规划弧线 → drawRigs）+ 判据镜像
+    # _lyric_layout 同构收敛循环后，布局与画笔同源，碰撞消失。
+    _b64_232 = 'TVRoZAAAAAYAAQADAeBNVHJrAAAAXwD/AwlDb25kdWN0b3IA/1EDBRYVAP9YBAcDGAgA/1kCAQAA/wYIQ2hvcnVzIDKnMP9YBAQCGAitAP9YBAICGAiWQP9YBAwDGAitAP9YBAcDGAiaIP9YBAMCGAgA/y8ATVRyawAACMAA/wMFUGlhbm8AwBMAkERgAP8FD+S4gOinhuinieihjOWOuwCQSGB4gERAAIBIQACQRi0A/wUD5pyIgXCARkAAkEV4AP8FA+mjjjyARUAAkEdgAP8FDOi2hemVv+eahOatjDyAR0AAkENuAP8FA+aciDyAQ0AAkERQAP8FA+S5oYFwgERAAJBDbgD/BQPlsI94gENAAJBFLQD/BQPmmKg8gEVAAJBGHgD/BQ/nnIvnnIvmnInmsqHmnIl4gEZAAJBEeAD/BQPljZeBcIBEQACQQGAA/wUD5piOAJBDYDyAQEAAgENAAJA8HgD/BQbooYzljrsAkD8egXCAPEAAgD9APJA9UAD/BQbotoXplb8AkEBQAJEkRniAPUAAgEBAAJA9LQD/BQPkuaGBcIA9QACQP1gA/wUD6aOOPIA/QACQQW4A/wUD5bCPPIBBQACQQlgA/wUD5pe2eIBCQACQRFAA/wUD5bK4AJBQUHiAREAAgFBAPJBEUAD/BQPpppY8gERAAJBEHgD/BQPlj4g8gERAAJBGUAD/BQPmmI6BcIBGQACQSGAA/wUD54WneIBIQACQTEAA/wUD6L+YgXCATEA8kE1IAP8FA+WyuHiATUAAkD9QAP8FA+S5oQCRLkaBcIA/QACQO3gA/wUD5piOgXCAO0AAkD1IAP8FA+WNl4FwgD1AAJBBbgD/BQPlpJx4gSRAeIBBQIFwkENIAP8FD+eUqOadpeaKiuatjOivjTyAQ0AAkEFgAP8FA+mjjniAQUAAkEMeAP8FFeaNouihjOWIsOS4i+S4gOinhuiniQCQSh54gENAAIBKQACQQS0A/wUP55So5p2l5oqK5q2M6K+NPIBBQACQQkAA/wUG5pat5oiWAJBJQDyAQkAAgElAAJBELQD/BQPlm548gERAAIEuQACQPGAA/wUS5LiL5LiA6KeG6KeJ6KGM5Y67AJEnRoJZsEB/gQeAPEAAkD1AAP8FBuihjOWOuzyAPUAAkEEtAP8FA+i/mII2sEAAhQqAQUCBcJA9YAD/BRLmnInmsqHmnInooqvmiKrmlq0AkElgeIA9QACASUAAkEFIAP8FBuS4i+S4gACQRUg8gEFAAIBFQACQO3gA/wUD5LicAJEsRoFwgDtAAJA9YAD/BQPmlYWDYIA9QACQPy0A/wUS5Yiw54m55Yir5a6955yL55yLeIA/QACQQ3gA/wUS6ZW/55qE5q2M6K+N5Y+l5a2QAJBGeHiBJ0B4gENAAIBGQACQP2AA/wUP6K+N5Y+l5a2Q55So5p2lAJBDYDyAP0AAgENAAJA7eAD/BQPkvZWBcIA7QACQPUgA/wUD5LiNgXCAPUAAkDt4AP8FA+aciACQP3iBEbBAf1+AO0AAgD9AAJA8eAD/BQPlsI88gDxAAIEsQACQQx4A/wUG6KGM5Yiwg2KwQACLHoBDQACQPm4A/wUD5piOPIA+QACQPy0A/wUM5pyJ5rKh5pyJ6KKreIA/QACQQx4A/wUP5Yiw54m55Yir5a6955yLeIBDQACQQkAA/wUD5LiNgXCAQkAAkEFQAP8FBuWwj+iKgjyAQUAAkD9gAP8FA+WwjzyAP0CCLJA8HgD/BQPpppYAkEMeg2CAPEAAgENAAJA6HgD/BQPljZcAkD0eeIA6QACAPUAAkD4tAP8FA+WPiDyAPkAAkD5AAP8FEueUmuiHs+aNouihjOWIsOS4ixOwQH8pgD5AAJBAYAD/BQPmpbwAkDRgPIBAQACANEA8kEJIAP8FBuivjeWPpTyAQkAAkEF4AP8FA+WbnjyAQUAAkEFuAP8FCeeUmuiHs+aNogCQRG6HLLBAABSAQUAAgERAAJBHHgD/BQPlm56HQIBHQACQRngA/wUY6K+N5bim5pKR5Yiw54m55Yir5a6955yLAJBJeHiARkAAgElAgmiQREgA/wUD5LiNPIBEQACQQlAA/wUD6aaWhVCAQkAAkEB4AP8FA+aYpYNggEBAAJBBHgD/BQPmiJE8gEFAAJBBUAD/BQPmlYUAkDVQeIBBQACANUAAkERgAP8FBuacieayoQCRJUaLIIBEQACQQFgA/wUD5ZuegXCAQEAAkEEeAP8FD+i+ueeVjOeUmuiHs+aNojyAQUAAkD9uAP8FD+mVv+eahOatjOivjeWPpYdAgD9AAJA9HgD/BQPkvZV4gD1AAJA8eAD/BQPml7Y8gDxAAIElQACQTXgA/wUD5piOAJBZeIFwgE1AAIBZQACQTR4A/wUG6KGM5Y67PIBNQACQTy0A/wUD5pyIgXCAT0AAkFNYAP8FA+mjjjyAU0AAkFFuAP8FA+aIkTyAUUAAkFJ4AP8FFeatjOivjeW4puaSkeWIsOeJueWIq4FwgFJAAJBQUAD/BRLmiormrYzor43luKbmkpHliLAAkFdQeIBQQACAV0AAkEwtAP8FEuihjOWIsOS4i+S4gOinhuiniQCQWC08gExAAIBYQACQSFAA/wUP5LiA6KeG6KeJ6KGM5Y67AJBLUHiASEAAgEtAAJBHHgD/BQPkuK2BcIBHQACQRR4A/wUD5aSceIBFQACQRkAA/wUD5LiteIBGQHiQSlAA/wUP5o2i6KGM5Yiw5LiL5LiAPIBKQDyQRi0A/wUD5bCPAJBSLTyARkAAgFJAeJBEWAD/BRjmsqHmnInooqvmiKrmlq3miJbogIXpobZ4gERAAJBDLQD/BQPloKp4gENAAJBFYAD/BQPnu794gEVAAJBGeAD/BQPmmKgAkFJ4gXCARkAAgFJAPJBKHgD/BQPmmI54gEpAAJBGHgD/BQPkuI0AkE0ePIBGQACATUAAkEZgAP8FCeS4i+S4gOinhniARkAAkEhYAP8FCeWtkOeUqOadpXiASEAAkERIAP8FA+eFpwCQOEh4gERAAIA4QACQREgA/wUG6KGM5Y67PIBEQACRMkaFUJBHSAD/BQPlsriDYIBHQACQSGAA/wUD5LiNgXCASEAAgTJAAP8vAE1UcmsAAAE1AP8DBVBpYW5vAMEwAJEtVQCRMUoAkTRaALELFIMkgS1AAIExQACBNECWfJEpXACRLGQAkTBAjRCBKUAAgSxAAIEwQI8AkTZdAJE6MwCRPUqDYIE2QACBOkAAgT1AiyCRO0YAkT5YAJFCZIdAgTtAAIE+QACBQkCPAJEkWwCRKFEAkStZgXCBJEAAgShAAIErQHixC26EWJE5SgCRPVcAkUBggXCBOUAAgT1AAIFAQIVQkSU1AJEpXACRLDOLIIElQACBKUAAgSxAiyCRKWAAkSxGAJEwY4VQgSlAAIEsQACBMECQcJEzTACRNjkAkTpbgySBM0AAgTZAAIE6QIlskSVFAJEpTgCRLD2DJIElQACBKUAAgSxAiWyROEEAkTxdAJE/R4sggThAAIE8QACBP0AA/y8A'
+    _m232 = os.path.join(tmp, "rich51398.mid")
+    _x232 = os.path.join(tmp, "rich51398.xml")
+    _s232 = os.path.join(tmp, "rich51398.svg")
+    open(_m232, "wb").write(base64.b64decode(_b64_232))
+    _rc232, _, _ = run(exe, _m232, "--musicxml", _x232, "--svg", _s232)
+    check(_rc232 == 0, "seed 51398 导出 XML/SVG 成功（#161）")
+    if _rc232 == 0:
+        # 只局部导模块级没有的名字；artic_position_errors 等在更早的组里
+        # 已被局部 import 过（再导一遍会把名字提前变成局部、前面的用点爆）。
+        from check_staff_svg import compare_counts, system_top_errors
+        _xr232 = ET.parse(_x232).getroot()
+        _sr232 = ET.parse(_s232).getroot()
+        check(compare_counts(_xr232, _sr232) == [],
+              "seed 51398 符头/休止/歌词等计数与位置一致（#161）")
+        check(system_top_errors(_xr232, _sr232) == [],
+              "seed 51398 系统顶与注记避让一致（#161）")
+        check(lyric_collision_errors(_sr232) == [],
+              "seed 51398 歌词不再压住符头/加线/符干/演奏法（#161，旧判据 1 项）")
+        check(lyric_arc_errors(_sr232) == [],
+              "seed 51398 歌词与弧面零相交（#161）")
+        check(artic_position_errors(_xr232, _sr232) == [],
+              "seed 51398 accent 纵向距离按收敛后的模型外推（#161）")
+        _svg232 = open(_s232, encoding="utf-8").read()
+        check('viewBox="0 0 1030 1748"' in _svg232,
+              "seed 51398 画布高 1748（跨谱表弧随 gap 下移后 gap 再撑开）")
+
     if failures:
-        print(f"失败 {len(failures)} 项")
         ci_report.report_failures(failures, context={
             "ref": os.environ.get("GITHUB_REF", ""),
             "sha": os.environ.get("GITHUB_SHA", ""),
