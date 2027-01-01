@@ -1002,7 +1002,7 @@ int main(int argc, char** argv) {
         // 里这一小节的拍号。--no-quantize 保留原始时值，记谱只能吸附到最近
         // 档，拍数不满是这种模式的必然结果，归到「提示」不影响退出码。
         const m2j::TextVerifyReport tv =
-            m2j::verifyTextScore(textOut, data, !quantize);
+            m2j::verifyTextScore(textOut, data, !quantize, lyricPtr);
         const std::string label = baseNameOf(input);
         const std::string report = m2j::formatVerifyReport(vr, label);
         const std::string treport = m2j::formatTextVerifyReport(tv, label);

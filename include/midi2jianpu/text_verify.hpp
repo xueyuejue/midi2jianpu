@@ -26,6 +26,8 @@
 
 namespace m2j {
 
+struct LyricLine;
+
 // 一小节的核对结果。track/bar 都从 1 起给人看。
 struct TextBarIssue {
     int line = 1;        // 第几条谱行（输出顺序，从 1 起）
@@ -107,8 +109,12 @@ struct TextVerifyReport {
 // --no-quantize（是则 approx、否则 issues）。归因是事实，不该随开关变：
 // v1.244 两条路径顺序相反，同一个小节、同一份 dev 在两条路径下拿到了
 // 两个不同的成因名字（rest_hole_nextbar.mid 第 6 小节，.probe/v1245）。
+// lyrics 与 formatJianpu 第 4 参同源：文本谱「同音不同字不合并」的闸门
+// 要靠它算出哪些音头各带自己的字，列级模型必须照同一个口径合并，否则
+// 带内置/LRC 歌词的同音相邻音会被模型误并成一颗、凭空报拍数不守恒（#163）。
 TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
-                                 bool allowApprox);
+                                 bool allowApprox,
+                                 const std::vector<LyricLine>* lyrics = nullptr);
 
 // 一屏能读懂的结论。label 是素材名（如 sample.mid）。
 std::string formatTextVerifyReport(const TextVerifyReport& r,

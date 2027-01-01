@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -298,7 +299,8 @@ struct PrintedTrack {
 }  // namespace
 
 TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
-                                 bool allowApprox) {
+                                 bool allowApprox,
+                                 const std::vector<LyricLine>* lyrics) {
     TextVerifyReport r;
     const BarGrid grid = barGridOf(data);
     const long division = data.division > 0 ? data.division : 480;
@@ -402,6 +404,7 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
         long count = 0;
         long end = 0;
         int track = -1;
+        int voice = -1;          // 该行在 splitVoices 里的声部号（单声部轨为 0）
         bool isVoice = false;    // 对应「· 声部k」谱行
         std::vector<const NoteEvent*> notes;  // 该行实际印出的音（截短后）
     };
@@ -418,10 +421,12 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             ns, 3, [&](const NoteEvent& n) { return expr.isGraceNote(n.startTicks, n.channel); });
         int voiceCount = 0;
         for (int v : vo) voiceCount = std::max(voiceCount, v + 1);
-        auto pushRow = [&](bool isVoice, std::vector<const NoteEvent*>&& sel) {
+        auto pushRow = [&](int voice, bool isVoice,
+                           std::vector<const NoteEvent*>&& sel) {
             if (sel.empty()) return;          // writer 丢掉空声部
             RowSpan s;
             s.track = kv.first;
+            s.voice = voice;
             s.isVoice = isVoice;
             for (const NoteEvent* n : sel) {
                 s.count++;
@@ -434,14 +439,37 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
         if (voiceCount <= 1) {
             std::vector<const NoteEvent*> sel;
             for (const auto& n : ns) sel.push_back(&n);
-            pushRow(false, std::move(sel));
+            pushRow(0, false, std::move(sel));
             continue;
         }
         for (int v = 0; v < voiceCount; v++) {
             std::vector<const NoteEvent*> sel;
             for (size_t i = 0; i < ns.size(); i++)
                 if (vo[i] == v) sel.push_back(&ns[i]);
-            pushRow(true, std::move(sel));
+            pushRow(v, true, std::move(sel));
+        }
+    }
+    // #163：writer（formatJianpu）的「同音不同字不合并」闸门要读同一份歌词
+    // 归属。这里照它的顺序先定主旋律轨、再解歌词归属与每个音头的 wordVoice，
+    // 否则列级模型会把两颗各带一个字的同音相邻音并成一颗长音，算出与实际
+    // 谱面相反/不符的期望偏差，误报拍数不守恒（seed 55620 / min163.mid）。
+    const int mainTrack = pickMelodyTrack(data, lyrics);
+    LyricAssignment lyricAssign;
+    if (mainTrack >= 0) lyricAssign = resolveLyrics(data, lyrics, mainTrack);
+    std::map<long, int> wordVoice;
+    if (mainTrack >= 0) {
+        for (auto& kv : byTrack) {
+            if (kv.first != mainTrack) continue;
+            auto& ns = kv.second;
+            const std::vector<int> vo = splitVoices(
+                ns, 3, [&](const NoteEvent& n) {
+                    return expr.isGraceNote(n.startTicks, n.channel);
+                });
+            for (size_t i = 0; i < ns.size(); i++) {
+                auto wit = wordVoice.find(ns[i].startTicks);
+                if (wit == wordVoice.end() || vo[i] < wit->second)
+                    wordVoice[ns[i].startTicks] = vo[i];
+            }
         }
     }
 
@@ -502,6 +530,20 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
             r.skipUnpaired += (int)bars.size();
             continue;
         }
+
+        // 这一行（主旋律轨上歌词归属到本声部的音头）各自带一个字的 tick。
+        // 与 formatTrack 的 ownedSyllables 同口径：只有这些音头参与「同音
+        // 不同字不合并」，一字多音没有自己的 at 条目，照常合并。
+        std::set<long> ownedSyllables;
+        if (rowSpan->track == mainTrack)
+            for (const NoteEvent* n : rowSpan->notes) {
+                auto wit = wordVoice.find(n->startTicks);
+                if (wit != wordVoice.end() && wit->second == rowSpan->voice &&
+                    lyricAssign.at.find(n->startTicks) != lyricAssign.at.end())
+                    ownedSyllables.insert(n->startTicks);
+            }
+        const std::set<long>* syllableTicks =
+            ownedSyllables.empty() ? nullptr : &ownedSyllables;
 
         // ---- 列级模拟：逐列算「writer 印出的拍数 - 实际拍数」的期望偏差 ----
         //
@@ -569,6 +611,10 @@ TextVerifyReport verifyTextScore(const std::string& text, const MidiData& data,
                     seq[i].startTicks ==
                         merged.back().startTicks + merged.back().durationTicks &&
                     isSingle(seq[i].startTicks) && isSingle(merged.back().startTicks) &&
+                    // 与 formatTrack 同一道「同音不同字不合并」闸门（#163）。
+                    !(syllableTicks &&
+                      (syllableTicks->count(seq[i].startTicks) ||
+                       syllableTicks->count(merged.back().startTicks))) &&
                     grid.barIndex(seq[i].startTicks) == grid.barIndex(merged.back().startTicks)) {
                     merged.back().durationTicks += seq[i].durationTicks;
                     continue;

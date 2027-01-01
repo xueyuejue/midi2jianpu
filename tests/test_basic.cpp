@@ -18841,6 +18841,46 @@ int main() {
               "未闭合的 XML 不交出半张谱");
     }
 
+    {
+        // #163：文本谱 writer 的「同音不同字不合并」闸门（v1.185.0）必须
+        // 在 verifyTextScore 的列级模型里同口径复刻。两颗各带一个字的同音
+        // 相邻音 600+80=680 tick 不能并成 720（1.5 拍）；旧模型误并后算出
+        // 期望偏差 -40 tick，与谱面实际缺口 +60 tick 对不上账而误报 rc=5。
+        MidiData d;
+        d.division = 480;
+        d.timeSig = TimeSignature{2, 2, true};
+        auto addNote = [&](long on, long dur, int pitch) {
+            NoteEvent n;
+            n.track = 1; n.channel = 0; n.startTicks = on;
+            n.durationTicks = dur; n.pitch = pitch; n.velocity = 90;
+            d.notes.push_back(n);
+        };
+        addNote(0, 600, 69);
+        addNote(600, 80, 69);
+        addNote(960, 480, 72);
+        addNote(1440, 480, 74);
+        d.midiLyrics = {{0, "甲", 1}, {600, "乙", 1}};
+        const KeyEstimate k = estimateKey(d);
+        const std::string txt = formatJianpu(d, k);
+        const TextVerifyReport rep = verifyTextScore(txt, d, false);
+        check(rep.ok() && rep.issues.empty() && rep.approxHole.size() == 1,
+              "#163 A：内置歌词同音不同字不合并，列级模型逐 tick 对上账");
+
+        // 外部歌词同样走第 4 参（CLI --lyrics 的口径）。
+        const std::vector<LyricLine> ext = {{0, "甲"}, {600, "乙"}};
+        MidiData de = d; de.midiLyrics.clear();
+        const std::string etxt = formatJianpu(de, estimateKey(de), false, &ext);
+        const TextVerifyReport erep = verifyTextScore(etxt, de, false, &ext);
+        check(erep.ok() && erep.issues.empty() && erep.approxHole.size() == 1,
+              "#163 B：外部歌词同音不同字不合并，列级模型逐 tick 对上账");
+
+        // 反向：没有各自的字时照旧合并，不能把判据放宽成一律放行。
+        const std::string ntxt = formatJianpu(de, estimateKey(de));
+        const TextVerifyReport nrep = verifyTextScore(ntxt, de, false);
+        check(nrep.ok() && nrep.issues.empty(),
+              "#163 C：无各自歌词的同音相邻照常合并且守恒");
+    }
+
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "
               << (failures == 0 ? "全部通过" : "有失败") << "\n";
     return failures == 0 ? 0 : 1;

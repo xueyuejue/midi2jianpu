@@ -10120,6 +10120,47 @@ def main():
         check('viewBox="0 0 1030 1748"' in _svg232,
               "seed 51398 画布高 1748（跨谱表弧随 gap 下移后 gap 再撑开）")
 
+    group("[233] v1.350.0 自检列级模型同步「同音不同字不合并」闸门（#163）")
+    # 丰富随机探针 --verify 轴 seed 55620 抓出的假缺陷：两颗各带一个 MIDI
+    # 歌词的同音相邻音（600+80=680 tick）不能被文本谱 writer 合并成 720，
+    # 但自检的列级模型少了 v1.185.0 那道「同音不同字不合并」闸门，把它
+    # 误并成一颗、算出期望偏差 -40 tick；谱面实际缺口 +60 tick 对不上账，
+    # 于是好谱被判「文本谱拍数不守恒」、--verify 返回 5。
+    def _vlq233(v):
+        out = bytearray([v & 0x7F])
+        v >>= 7
+        while v:
+            out.insert(0, (v & 0x7F) | 0x80)
+            v >>= 7
+        return bytes(out)
+
+    _ev233 = [
+        (0, b"\xff\x58\x04\x02\x02\x18\x08"),
+        (0, b"\xff\x59\x02\x00\x00"),
+        (0, b"\x90\x45\x5a"), (0, b"\xff\x05\x03" + "甲".encode("utf-8")),
+        (600, b"\x80\x45\x40"), (600, b"\x90\x45\x5a"),
+        (600, b"\xff\x05\x03" + "乙".encode("utf-8")),
+        (680, b"\x80\x45\x40"),
+        (960, b"\x90\x48\x5a"), (1440, b"\x80\x48\x40"),
+        (1440, b"\x90\x4a\x5a"), (1920, b"\x80\x4a\x40"),
+    ]
+    _body233 = b""
+    _prev233 = 0
+    for _at233, _msg233 in _ev233:
+        _body233 += _vlq233(_at233 - _prev233) + _msg233
+        _prev233 = _at233
+    _m233 = os.path.join(tmp, "syllable_gate.mid")
+    open(_m233, "wb").write(b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480)
+                            + b"MTrk" + struct.pack(">I", len(_body233)) + _body233)
+    _rc233, _o233, _ = run(exe, _m233, "--verify")
+    check(_rc233 == 0 and "输出自检通过" in _o233,
+          "同音不同字的同音相邻音不再误报拍数不守恒（#163）")
+    check("文本谱拍数不守恒" not in _o233 and "[FAIL]" not in _o233,
+          "自检报告无 FAIL，缺口逐 tick 进 approxHole（#163）")
+    _rc233b, _o233b, _ = run(exe, _m233)
+    check(_rc233b == 0 and "6 -= 6%%" in _o233b,
+          "文本谱仍保留两次起音，未把两个字的同音并成一颗（#163）")
+
     if failures:
         ci_report.report_failures(failures, context={
             "ref": os.environ.get("GITHUB_REF", ""),
