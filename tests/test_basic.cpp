@@ -18837,6 +18837,28 @@ int main() {
                   dd.find("viewBox=\"0 0 1030 270\"") != std::string::npos,
                   "#157 D：tie 终点 x 恰在歌词字盒边缘也撑开（旧开区间 132 相交）");
         }
+        // v1.351.0: #164 弧极值解析（arcYExtent）+ 预算侧符干方向与连梁同源。
+        {
+            // A：短弧的峰顶常落在 8 等分外推采样点之间。这里是一根 8px 的 tie，
+            // 与 accent 盒交叠区间 [335,340]，真实峰顶在 x=339（y=106.0），
+            // 采样最大只读到 105.97 → ceil 后外推少 3px（accent 106 vs 109）。
+            const char* kA = R"XML(<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list><part id="P1"><measure number="5"><note><pitch><step>A</step><octave>4</octave></pitch><duration>360</duration><voice>1</voice><type>eighth</type><dot /></note><note><pitch><step>G</step><octave>4</octave></pitch><duration>480</duration><voice>1</voice><type>quarter</type></note><note><pitch><step>F</step><octave>4</octave></pitch><duration>480</duration><voice>1</voice><type>quarter</type><notations><articulations><accent /></articulations></notations></note><note><rest /><duration>60</duration><voice>1</voice><type>32nd</type></note><note><pitch><step>A</step><octave>4</octave></pitch><duration>240</duration><voice>1</voice><type>eighth</type></note><note><pitch><step>A</step><octave>3</octave></pitch><duration>960</duration><tie type="start" /><voice>1</voice><type>half</type><notations><tied type="start" /></notations></note><note><chord /><pitch><step>A</step><octave>4</octave></pitch><duration>960</duration><tie type="start" /><voice>1</voice><type>half</type><notations><tied type="start" /></notations></note><note><pitch><step>A</step><octave>3</octave></pitch><duration>240</duration><tie type="stop" /><voice>1</voice><type>eighth</type><notations><tied type="stop" /></notations></note><note><chord /><pitch><step>A</step><octave>4</octave></pitch><duration>240</duration><tie type="stop" /><voice>1</voice><type>eighth</type><notations><tied type="stop" /></notations></note><note><rest /><duration>1920</duration><voice>2</voice><type>whole</type></note><note><rest /><duration>480</duration><voice>2</voice><type>quarter</type></note><note><rest /><duration>180</duration><voice>2</voice><type>16th</type><dot /></note><note><pitch><step>A</step><alter>-1</alter><octave>4</octave></pitch><duration>240</duration><tie type="start" /><voice>2</voice><type>eighth</type><beam number="1">begin</beam><notations><tied type="start" /><articulations><accent /></articulations></notations></note><note><pitch><step>A</step><alter>-1</alter><octave>4</octave></pitch><duration>60</duration><tie type="stop" /><tie type="start" /><voice>2</voice><type>32nd</type><beam number="1">end</beam><beam number="2">backward hook</beam><beam number="3">backward hook</beam><notations><tied type="stop" /><tied type="start" /></notations></note></measure></part></score-partwise>)XML";
+            const std::string sa = renderStaffSvg(kA);
+            check(sa.find("class=\"artic\" data-mark=\"accent\" fill=\"none\" "
+                          "points=\"330,109 340,113 330,117\"") != std::string::npos &&
+                  sa.find("points=\"330,106 340,110 330,114\"") == std::string::npos,
+                  "#164 A：短弧极值走解析解（accent y=109，旧采样 106）");
+            // B：连梁把整组符干统一翻向（B4 八分单音朝下、连梁后朝上），预算侧
+            // 若仍按单音方向算，把 accent 的外推量取到另一侧的弧线上，块底多撑
+            // 2px，整条歌词带被推下去（y=125 vs 旧 127）。
+            const char* kB = R"XML(<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Vocal</part-name><score-instrument id="P1-I1"><instrument-name>钢琴</instrument-name></score-instrument></score-part><score-part id="P2"><part-name>Piano</part-name><score-instrument id="P2-I2"><instrument-name>钢琴</instrument-name></score-instrument></score-part><score-part id="P3"><part-name>Bass</part-name><score-instrument id="P3-I3"><instrument-name>原声贝斯</instrument-name></score-instrument></score-part><score-part id="P4"><part-name>Trio</part-name><score-instrument id="P4-I4"><instrument-name>钢琴</instrument-name></score-instrument></score-part></part-list><part id="P1"><measure number="3"><attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes><direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>133</per-minute></metronome></direction-type><offset>1440</offset><sound tempo="133"/></direction><direction placement="above"><direction-type><words>Verse</words></direction-type></direction><harmony><root><root-step>C</root-step><root-alter>1</root-alter></root><kind text="7">dominant</kind></harmony><note><pitch><step>A</step><octave>4</octave></pitch><duration>2880</duration><voice>1</voice><type>half</type><dot/><staff>1</staff><notations><slur type="start" number="1"/><articulations><accent/></articulations></notations><lyric number="1"><syllabic>begin</syllabic><text>南</text></lyric></note></measure><measure number="4"><attributes><time><beats>2</beats><beat-type>4</beat-type></time></attributes><harmony><root><root-step>C</root-step></root><kind>major</kind><bass><bass-step>E</bass-step></bass></harmony><note><pitch><step>B</step><octave>4</octave></pitch><duration>480</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number="1">begin</beam><notations><slur type="stop" number="1"/><articulations><accent/></articulations></notations><lyric number="1"><extend type="stop"/></lyric></note><note><pitch><step>E</step><octave>4</octave></pitch><duration>480</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number="1">end</beam><lyric number="1"><syllabic>single</syllabic><text>乡</text></lyric></note><note><rest/><duration>480</duration><voice>1</voice><type>eighth</type><staff>1</staff></note><note><pitch><step>C</step><alter>1</alter><octave>5</octave></pitch><duration>480</duration><voice>1</voice><type>eighth</type><staff>1</staff><notations><articulations><accent/></articulations></notations><lyric number="1"><extend/></lyric></note><backup><duration>1920</duration></backup><note><rest/><duration>960</duration><voice>3</voice><type>quarter</type><staff>2</staff></note><note><pitch><step>B</step><octave>0</octave></pitch><duration>480</duration><voice>3</voice><type>eighth</type><staff>2</staff><notations><slur type="start" number="1"/></notations><lyric number="1"><syllabic>begin</syllabic><text>风</text></lyric></note><note><rest/><duration>480</duration><voice>3</voice><type>eighth</type><staff>2</staff></note></measure></part></score-partwise>)XML";
+            const std::string sb = renderStaffSvg(kB);
+            check(sb.find("<text class=\"lyric\" x=\"240\" y=\"125\"") !=
+                      std::string::npos &&
+                  sb.find("<text class=\"lyric\" x=\"240\" y=\"127\"") ==
+                      std::string::npos,
+                  "#164 B：预算侧符干方向与连梁同源（歌词带 y=125，旧 127）");
+        }
         check(renderStaffSvg("<score-partwise>broken").empty(),
               "未闭合的 XML 不交出半张谱");
     }
@@ -18879,6 +18901,43 @@ int main() {
         const TextVerifyReport nrep = verifyTextScore(ntxt, de, false);
         check(nrep.ok() && nrep.issues.empty(),
               "#163 C：无各自歌词的同音相邻照常合并且守恒");
+    }
+
+    // ---- v1.351.0: #164 跨小节楔形 stop 不得留在本小节没有音符的谱表 ----
+    {
+        // 大谱表下同一声部可以在小节之间换谱表：第 1 小节高低音交替（低音
+        // 落在低音谱表），第 2 小节全在高音谱表。渐强从第 1 小节的低音起、
+        // 跨到第 2 小节收；stop 若照旧复用上一小节的锚定 <staff>2</staff>，
+        // 那个 (voice 3, staff 2) 在第 2 小节是空时间线，自检当场判红。
+        const KeyEstimate kx{0, true};
+        MidiData d;
+        d.division = 480;
+        d.timeSig.valid = true;
+        d.tempoChanges.push_back({0, 120.0});
+        d.trackNames[0] = "Piano";
+        d.channelProgram[0] = 0;
+        NoteEvent n;
+        n.track = 0; n.velocity = 90;
+        n.channel = 0; n.durationTicks = 480;
+        const int seq0[8] = {84, 36, 84, 36, 84, 84, 84, 84};
+        for (int i = 0; i < 8; i++) {
+            n.pitch = seq0[i]; n.startTicks = (long)i * 480;
+            d.notes.push_back(n);
+        }
+        n.channel = 1; n.pitch = 60; n.startTicks = 0; n.durationTicks = 3840;
+        d.notes.push_back(n);
+        // 连续 3 个同向点、跨度 60 → 一条渐强（tick 480 起、2400 收）。
+        d.dynamics.push_back({480, 40, 0});
+        d.dynamics.push_back({1440, 70, 0});
+        d.dynamics.push_back({2400, 100, 0});
+        const std::string wx = renderMusicXml(d, kx);
+        check(wx.find("<wedge type=\"crescendo\" number=\"1\"") != std::string::npos &&
+                  wx.find("<wedge type=\"stop\" number=\"1\"") != std::string::npos,
+              "#164 C：这条渐强确实跨小节（第 1 小节起、第 2 小节收）");
+        const VerifyReport wr = verifyOutputs("", "", wx);
+        check(wr.ok(),
+              "#164 C：跨小节楔形 stop 退回本小节音头谱表，不落在空时间线上："
+              + (wr.ok() ? std::string("通过") : wr.issues.front().what));
     }
 
     std::cout << "共 " << total << " 项，失败 " << failures << " 项 -> "

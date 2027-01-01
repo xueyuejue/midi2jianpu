@@ -10161,6 +10161,45 @@ def main():
     check(_rc233b == 0 and "6 -= 6%%" in _o233b,
           "文本谱仍保留两次起音，未把两个字的同音并成一颗（#163）")
 
+
+    group("[234] v1.351.0 弧极值解析与记号外推预算同源（#164）")
+    # 极端形状探针 seed 59351 抓出的两处：①短弧（8px tie）峰顶落在 8 等分外推
+    # 采样点之间，外推量取低了 3px → accent 位置偏、块高跟着偏 2px（整系统 442
+    # 项坐标错）；②预算侧按单音符干方向算记号外推，连梁把整组符干翻向后取到了
+    # 另一侧的弧线。判据侧同步改为解析极值，两边才同尺子。
+    _b64_234 = 'TVRoZAAAAAYAAQAFA8BNVHJrAAAASQD/AwlDb25kdWN0b3IA/1EDB6EgAP9YBAICGAgA/1kCBgGeAP9YBAMCGAgA/wYFVmVyc2WLIP9RAwbd0Isg/1gEAgIYCAD/LwBNVHJrAAAAgAD/AwVWb2NhbADAAACwCx4AkD5YAP8FA+WyuI8AkEVQAP8FA+aciINggD5AiyCARUAAkEV2AP8FA+WNl5ZAgEVAAJBHdoNggEdAAJBAKAD/BQPkuaGDYIBAQACQC2QA/wUD6aOOg2CAC0AAkEl2g2CASUAAkEtYlkCAS0AA/y8ATVRyawAAAMUA/wMFUGlhbm8AwQAAkT9IAJFCSACRRkgAkQlQALELFINggT9AAIFCQIsggUZAAJFgSACRY0gAkWdIAJEbUINggQlAAIFgQACBY0AAgWdAiyCBG0AAkWtIAJFvSACRckgAkR1QhVCBa0CFUIFvQACBckAAsQtuiyCRbEgAkXBIAJFzSACRHFCDYIEdQACBbECDYIFwQIdAgXNAAJE8SACRQEgAkUNIAJEnUINggRxAAIFDQINggTxAAIFAQIsggSdAAP8vAE1UcmsAAAA/AP8DBEJhc3MAwiAAkhNOh0CCE0CHQJJuQodAgm5Ah0CSGEWWQIIYQACSZVKHQIJlQIdAkiBDjwCCIEAA/y8ATVRyawAAAJcA/wMEVHJpbwDDAADEAADFAACTSEYAlD5Gh0CDSEAAlSVGh0CEPkAAhSVAAJNKRgCUPUaHQINKQACVLUaHQIQ9QACFLUAAk0lGAJQ4Rosgg0lAAJUtRosghDhAAIUtQACTTEYAlEJGh0CDTEAAlTFGh0CEQkAAhTFAAJNQRgCUOUaHQINQQACVMkaHQIQ5QACFMkAA/y8A'
+    _m234 = os.path.join(tmp, "seed59351.mid")
+    open(_m234, "wb").write(base64.b64decode(_b64_234))
+    _rc234, _o234, _ = run(exe, _m234, "--verify")
+    check(_rc234 == 0 and "输出自检通过" in _o234,
+          "seed 59351 自检通过（#164）")
+    _x234 = os.path.join(tmp, "seed59351.xml")
+    _s234 = os.path.join(tmp, "seed59351.svg")
+    _rc234b, _, _ = run(exe, _m234, "--musicxml", _x234, "--svg", _s234)
+    check(_rc234b == 0, "seed 59351 导出 XML/SVG 成功（#164）")
+    if _rc234b == 0:
+        from check_staff_svg import (compare_counts, system_top_errors,
+                                     lyric_collision_errors, lyric_arc_errors)
+        _xr234 = ET.parse(_x234).getroot()
+        _sr234 = ET.parse(_s234).getroot()
+        check(compare_counts(_xr234, _sr234) == [],
+              "seed 59351 符头/休止/歌词等计数与位置一致（#164）")
+        check(tie_position_errors(_xr234, _sr234) == [],
+              "seed 59351 延音线位置一致（#164）")
+        check(system_top_errors(_xr234, _sr234) == [],
+              "seed 59351 系统顶墨迹与注记避让一致（#164）")
+        check(artic_position_errors(_xr234, _sr234) == [],
+              "seed 59351 accent 纵向距离按解析弧极值外推（#164）")
+        check(artic_arc_errors(_sr234) == [],
+              "seed 59351 演奏法记号与弧面零相交（#164）")
+        check(lyric_collision_errors(_sr234) == [],
+              "seed 59351 歌词不压符头/加线/符干/演奏法（#164）")
+        check(lyric_arc_errors(_sr234) == [],
+              "seed 59351 歌词与弧面零相交（#164）")
+        _svg234 = open(_s234, encoding="utf-8").read()
+        check('viewBox="0 0 1030 1733"' in _svg234,
+              "seed 59351 画布高 1733（连梁翻向后预算不再多撑 2px，旧 1735）")
+
     if failures:
         ci_report.report_failures(failures, context={
             "ref": os.environ.get("GITHUB_REF", ""),

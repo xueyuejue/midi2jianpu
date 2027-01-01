@@ -863,6 +863,16 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
         auto voiceHasNoteInBar = [&](int bar, int voice) -> bool {
             return barVoiceNotes.count({bar, voice}) > 0;
         };
+        // #164：本小节该声部在该谱表上是否有真音符。大谱表下同一声部可以在
+        // 小节之间换谱表（上一小节全在低音谱表、本小节全在高音谱表），楔形
+        // stop 若仍复用上一小节的锚定 <staff>，那个 (voice, staff) 在本小节
+        // 没有对应音符，变成一条空时间线（极端形状探针 8 个种子各 1 处自检红）。
+        auto voiceHasNoteOnStaff = [&](int bar, int voice, int staff) -> bool {
+            for (const auto& s : segs)
+                if (s.bar == bar && s.voice == voice && s.staff == staff)
+                    return true;
+            return false;
+        };
 
         // 速度记号（♩=N / rit. / accel.）与段落名原来整块长在
         // emitDirections 里，而 emitDirections 的第一句就是
@@ -1059,8 +1069,15 @@ std::string renderMusicXml(const MidiData& data, const KeyEstimate& key,
                             << "      </direction>\n";
                     }
                     if (m.wedgeStop) {
-                        const int anchor = (wedgeAnchorStaff[v] > 0)
+                        int anchor = (wedgeAnchorStaff[v] > 0)
                             ? wedgeAnchorStaff[v] : (grand ? staffAt(bar, v, m.tick) : 1);
+                        // #164：只有真写出 <voice> 标签（vmax>1，多声部）时，
+                        // 锚定谱表在本小节没有本声部音符才构成空时间线；那时
+                        // 退回本小节最近的音头谱表（见 voiceHasNoteOnStaff）。
+                        // 单声部不写 voice，仍守「一条楔形落同一谱表」的旧约定。
+                        if (grand && anchored && vmax > 1 &&
+                            !voiceHasNoteOnStaff(bar, v, anchor))
+                            anchor = staffAt(bar, v, m.tick);
                         xml << "      <direction placement=\"above\">\n"
                             << "        <direction-type><wedge type=\"stop\" "
                             << "number=\"" << wedgeNum << "\"/></direction-type>\n"

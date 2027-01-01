@@ -2883,6 +2883,29 @@ def _arc_y_at(tie, x1, y1, x2, y2, side, x0, gap, arch):
            t * t * (y2 + side * gap)
 
 
+def _arc_y_extent(tie, x1, y1, x2, y2, side, xl, xr, gap, arch):
+    """staff_svg.cpp 的 arcYExtent 镜像（#164）：弧在 [xl,xr] 上的精确上下沿。
+    端点 + 二次贝塞尔顶点 t*=-b/2a，不再按 8 等分采样——短弧的峰顶会落在
+    采样点之间（seed 56139 的 8px 短 tie 峰顶 46.0 被采成 45.97，外推少 1px）。"""
+    e1 = y1 + side * gap
+    e2 = y2 + side * gap
+    c = int(min(y1, y2) + side * gap - arch) if side < 0 else \
+        int(max(y1, y2) + side * gap + arch)
+    ys = [_arc_y_at(tie, x1, y1, x2, y2, side, xl, gap, arch),
+          _arc_y_at(tie, x1, y1, x2, y2, side, xr, gap, arch)]
+    span = x2 - x1
+    if span != 0:
+        qa = e1 - 2.0 * c + e2
+        qb = 2.0 * (c - e1)
+        if qa != 0.0:
+            t = -qb / (2.0 * qa)
+            if 0.0 < t < 1.0:
+                xv = x1 + t * span
+                if xl < xv < xr:
+                    ys.append(_arc_y_at(tie, x1, y1, x2, y2, side, xv, gap, arch))
+    return min(ys), max(ys)
+
+
 def _art_boxes(marks, nx, dx=0):
     """staff_svg.cpp 的 artBoxes 镜像（#149）：按实际 SVG 几何画盒。
     圆点 ±2、tenuto 线 ±1（线宽 1）、staccatissimo ±3、楔形 ±5、
@@ -2924,15 +2947,8 @@ def _art_box_need(rigs, side, ny, boxes):
                 xr = min(ax2, bx2)
                 if xl > xr:
                     continue
-                ylo = _arc_y_at(tie, x1, y1, x2, y2, rside, xl, agap, arch)
-                yhi = ylo
-                for k in range(1, 9):
-                    yy = _arc_y_at(tie, x1, y1, x2, y2, rside,
-                                   xl + (xr - xl) * k / 8.0, agap, arch)
-                    if yy < ylo:
-                        ylo = yy
-                    if yy > yhi:
-                        yhi = yy
+                ylo, yhi = _arc_y_extent(tie, x1, y1, x2, y2, rside,
+                                         xl, xr, agap, arch)
                 ay = ny + side * (_ART_GAP + push)
                 if ay + by2 < ylo or ay + by1 > yhi:
                     continue

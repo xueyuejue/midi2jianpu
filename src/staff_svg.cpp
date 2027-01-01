@@ -1474,6 +1474,44 @@ static double arcYAt(const ArcRig& a, double x0, int gap, int arch) {
            t * t * (a.y2 + a.side * gap);
 }
 
+// #164：弧在 [xl,xr] 上的精确上下沿（y 向下为正）。旧版按 8 等分采样取极值，
+// 短弧的峰顶常落在采样点之间：seed 56139 的 tie `M335 439 Q339 453 343 439`
+// 只有 8px 长、峰顶在交叠区间的 4/5 处，采样最多读到 45.97，真实峰顶是 46.0
+// → 外推量少 1px，accent 盒上沿恰好与弧顶相接（artic_arc_errors 闭区间当场
+// 报「演奏法压住tie」）。二次贝塞尔的极值有解析解：端点 + 顶点 t*=-b/2a，
+// 不再依赖采样密度。
+static void arcYExtent(const ArcRig& a, double xl, double xr, int gap, int arch,
+                       double* yLo, double* yHi) {
+    double lo = 0.0, hi = 0.0;
+    bool any = false;
+    auto take = [&](double x) {
+        const double y = arcYAt(a, x, gap, arch);
+        if (!any) { lo = hi = y; any = true; return; }
+        if (y < lo) lo = y;
+        if (y > hi) hi = y;
+    };
+    take(xl);
+    take(xr);
+    const double span = (double)(a.x2 - a.x1);
+    if (span != 0.0) {
+        const double e1 = a.y1 + a.side * gap;
+        const double e2 = a.y2 + a.side * gap;
+        const double c = (a.side < 0) ? (std::min(a.y1, a.y2) + a.side * gap - arch)
+                                      : (std::max(a.y1, a.y2) + a.side * gap + arch);
+        const double qa = e1 - 2.0 * c + e2;   // t^2 系数
+        const double qb = 2.0 * (c - e1);      // t 系数
+        if (qa != 0.0) {
+            const double t = -qb / (2.0 * qa);
+            if (t > 0.0 && t < 1.0) {
+                const double xv = a.x1 + t * span;
+                if (xv > xl && xv < xr) take(xv);
+            }
+        }
+    }
+    *yLo = lo;
+    *yHi = hi;
+}
+
 // #148：把弧线计划摊平成「每小节每谱表所有 stop 段」的几何表（x 相对小节
 // 左缘、y 相对 yTop），供 artPushFor 按同谱表全部弧算外推——相邻音的弧、
 // 跨小节续接段、行尾 tail 都在里面。→ [sys][pi][col][staff]。
@@ -1580,12 +1618,8 @@ int artPushNeed(const std::vector<ArcRig>& rigs, bool down, int ny,
           const double xl = std::max((double)ax1, (double)b.x1);
           const double xr = std::min((double)ax2, (double)b.x2);
           if (xl > xr) continue;
-          double yLo = arcYAt(a, xl, agap, arch), yHi = yLo;
-          for (int k = 1; k <= 8; ++k) {
-              const double yy = arcYAt(a, xl + (xr - xl) * k / 8.0, agap, arch);
-              if (yy < yLo) yLo = yy;
-              if (yy > yHi) yHi = yy;
-          }
+          double yLo = 0.0, yHi = 0.0;
+          arcYExtent(a, xl, xr, agap, arch, &yLo, &yHi);
           const double ay = ny + side * (gapAmt + push);
           if (ay + b.y2 < yLo || ay + b.y1 > yHi) continue;
           const double need = (side > 0)
@@ -1663,6 +1697,15 @@ std::vector<int> planArtPush(
     }
     // #159：跨谱表弧合并进视野（同小节全部谱表，y 无需换算）。
     const std::vector<ArcRig> mergedRigs = mergeStaffRigs(rigsByStaff);
+    // #164：符干方向必须与绘制侧（beamPlan.dir）同源。旧版只看单音
+    // stemDown(ny, staffOff)，连梁把整组符干统一翻向时（如 B4/E4 组被
+    // 拉到朝上），预算侧仍按单音方向把记号算到反侧：外推量取自另一侧的
+    // 弧线，再被 staffLowestInk / staffUpInk 当作本侧记号墨迹，把谱表间
+    // 距/块高多撑 2px（极端形状探针 seed 59351：B4 八分音符带 accent，
+    // 单音向下（朝下）、连梁后朝上，预算推 12 → lowest 52 vs 判据 50，
+    // gap 73 vs 71，整系统 442 项坐标偏 2px）。绘制侧一直按 beam 方向
+    // 重算，故只是预算与画笔不同源，不是画错。
+    const SvgBeamPlan bp = planBeams(m, nxv, 0, gap);
     for (size_t ni = 0; ni < m.notes.size(); ++ni) {
         const SvgNote& n = m.notes[ni];
         const int staffOff = (std::max(1, n.staff) - 1) * gap;
@@ -1670,7 +1713,7 @@ std::vector<int> planArtPush(
         // 与绘制侧的 nyRel 同量纲（否则第二谱表整体差一个 gap）。
         // #159：跨谱表弧合并进视野（同小节全部谱表，y 无需换算）。
         const int ny = noteY(m, n, staffOff);
-        const bool down = stemDown(ny, staffOff);
+        const bool down = bp.dir[ni] ? (bp.dir[ni] > 0) : stemDown(ny, staffOff);
         out[ni] = artPushFor(n, down, articExtent(n.articulations),
                              nxv[ni], ny, mergedRigs);
     }
