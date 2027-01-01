@@ -7038,6 +7038,16 @@ def self_test():
     check(any("演奏法压住tie" in e[0] for e in artic_arc_errors(art_arc_bad)) and
           artic_arc_errors(art_arc_ok) == [],
           "独立尺子抓出演奏法压住延音线，错开后零报错")
+    # #162：lyric_collision_errors / artic_arc_errors 是经 lyric_position_errors
+    # 与 compare_counts 间接汇入 keeper 132 素材对账与探针的——这条聚合链
+    # 一旦被改断，CI 与常规探针会静默漏掉整类碰撞（seed 51398 型）。钉住
+    # 「compare_counts 必须报得出这两类」，不只钉独立尺子本身。
+    _empty_xml = ET.fromstring("<score-partwise/>")
+    check(any("歌词压住artic" in e[0]
+              for e in compare_counts(_empty_xml, art_ly_bad)) and
+          any("演奏法压住tie" in e[0]
+              for e in compare_counts(_empty_xml, art_arc_bad)),
+          "compare_counts 聚合链覆盖歌词压artic与演奏法压tie（keeper/探针守护）")
     blk_xml = ET.fromstring(
         '<score-partwise><part id="P1"><measure number="1">'
         '<attributes><divisions>480</divisions></attributes>'
